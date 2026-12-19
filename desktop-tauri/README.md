@@ -1,37 +1,27 @@
-# Quick Cut Studio — Desktop-Build (Tauri v2)
+# Quick Cut Studio — Windows-Installer & Desktop-Build (Tauri v2)
 
-Dieses Verzeichnis enthält das schlanke **Tauri v2 (Rust)**-Desktop-Gerüst für Vantech Quick Cut Studio.
-Es nutzt den nativen System-WebView (WebView2 unter Windows, WebKit unter macOS/Linux) statt eines gebündelten Chromium-Browsers — typischerweise **unter 100 MB RAM** und **blitzschneller Start**.
+Dieses Verzeichnis enthält das schlanke **Tauri v2 (Rust)**-Desktop-Gerüst für **Vantech Quick Cut Studio** inklusive eigener **frameless Titelleiste** im kompakten Dark-Design (ohne Windows-Standardrahmen) und gebündelter Sidecar-Binaries.
 
-## Voraussetzungen auf dem PC
-1. **Rust** (`https://rustup.rs`)
-2. **Node.js 20+**
-3. **FFmpeg & FFprobe** (als Sidecar-Binaries für Hardware-Encoder `NVENC` / `AMF` / `QSV` / `VideoToolbox`)
+## Ein-Klick-Build für Windows
+Starte im Projekt-Hauptordner einfach:
 
-## Sidecar-Binaries ablegen
-Platziere die plattformspezifischen Binaries in `desktop-tauri/src-tauri/binaries/`:
-- Windows: `ffmpeg-x86_64-pc-windows-msvc.exe` und `ffprobe-x86_64-pc-windows-msvc.exe`
-- macOS (Apple Silicon): `ffmpeg-aarch64-apple-darwin` und `ffprobe-aarch64-apple-darwin`
-- Linux: `ffmpeg-x86_64-unknown-linux-gnu` und `ffprobe-x86_64-unknown-linux-gnu`
-
-## Desktop-App bauen
-```bash
-# 1. Web-Frontend produktiv bauen (im Projekt-Hauptordner)
-npm install
-npm run build
-
-# 2. Tauri CLI installieren (einmalig)
-cargo install tauri-cli --version "^2"
-
-# 3. Release-Binary / Installer erstellen
-cd desktop-tauri
-cargo tauri build
+```bat
+build-windows.bat
 ```
 
-Hinweis für Windows: Für `main.rs` kann `server.ts` vorab mit `esbuild`/`tsx` nach `server.mjs` kompiliert werden (`node server.mjs`), damit im fertigen Release kein TypeScript-Loader nötig ist.
+oder in PowerShell:
 
-## Enthaltene Performance-Features in Quick Cut Studio
-- **WebGL2-GPU-Shader-Compositor:** Farbfilter, Vignette und Übergänge laufen direkt auf der GPU (mit automatischem Canvas2D-Fallback).
-- **720p All-Intra Proxy-Cache:** Per Klick auf *All-I Proxy* (oder automatisch beim Import in den Einstellungen) erzeugt FFmpeg eine `-g 1` MP4-Kopie mit HTTP-Range-Seeking für verzögerungsfreies Scrubbing.
-- **Timeline Viewport-Culling:** Offscreen-Clips, Pop-ups, Untertitel und Skalen-Ticks außerhalb des sichtbaren Scrollbereichs werden ausgeblendet; Wellenformen werden gecacht.
-- **Lean Release-Profil:** `opt-level = "s"`, LTO, Strip und `panic = "abort"` halten die `.exe` / `.AppImage` / `.dmg` minimal.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build-windows.ps1
+```
+
+Das zentrale Skript erledigt automatisch alle Schritte:
+1. Prüft und installiert bei Bedarf **Node.js LTS** und **Rust (`rustup`)** über `winget`.
+2. Installiert Abhängigkeiten (`npm install`) und baut das Produktions-Frontend (`npm run build`).
+3. Bündelt `server.ts` zu einer eigenständigen `resources/server.cjs` (per `esbuild`) und kopiert `dist/` nach `resources/dist/`.
+4. Lädt automatisch die statischen Windows-Builds von **FFmpeg & FFprobe** (inkl. `NVENC`, `AMF`, `QSV`, `libx264`, `libx265`, `VP9`, `AV1`, `ProRes`) sowie eine portable **Node.js-Runtime** als Sidecars nach `desktop-tauri/src-tauri/binaries/`.
+5. Erstellt das **Vantech QC-App-Icon** (`icon.ico` + PNG-Größen), falls noch nicht vorhanden.
+6. Baut den fertigen Windows-Installer (`.exe` NSIS & `.msi`) über Tauri v2 und öffnet den Ausgabeordner:
+   `desktop-tauri/src-tauri/target/release/bundle/`
+
+> **Hinweis:** Für den ersten Rust-Build auf einem frischen Windows-PC werden zusätzlich die *Visual Studio C++ Build Tools* (MSVC) und *WebView2* benötigt (Windows 10/11 bringt WebView2 bereits vorinstalliert mit).

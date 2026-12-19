@@ -3,7 +3,9 @@ import fs from 'fs';
 import path from 'path';
 import type { EncoderAvailability, ExportEncoder } from '../src/types';
 
-export const DATA_DIR = path.resolve(process.cwd(), '.quickcut-data');
+export const DATA_DIR = process.env.QUICKCUT_DATA_DIR
+  ? path.resolve(process.env.QUICKCUT_DATA_DIR)
+  : path.resolve(process.cwd(), '.quickcut-data');
 export const MEDIA_DIR = path.join(DATA_DIR, 'media');
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const THUMBS_DIR = path.join(DATA_DIR, 'thumbs');

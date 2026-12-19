@@ -3,12 +3,16 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
+  Minus,
   Pause,
   Play,
   Settings,
   SkipBack,
+  Square,
   Undo2,
+  X,
 } from 'lucide-react';
 import {
   ASPECT_RATIOS,
@@ -46,6 +50,14 @@ import type {
   Track,
   VideoClip,
 } from './types';
+import {
+  isDesktopApp,
+  windowClose,
+  windowIsMaximized,
+  windowMinimize,
+  windowStartDragging,
+  windowToggleMaximize,
+} from './utils/desktopWindow';
 import { uploadFileInChunks } from './utils/upload';
 
 const makeInitialProject = (defaults?: Pick<AppSettings['workflow'], 'defaultAspectRatio' | 'defaultFitMode'>): ProjectState => ({
@@ -162,6 +174,45 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [renderVersion, setRenderVersion] = useState(0);
   const [draggingGutter, setDraggingGutter] = useState<string | null>(null);
+
+  const isDesktop = useMemo(() => isDesktopApp(), []);
+  const [isWinMaximized, setIsWinMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!isDesktop) return;
+    let active = true;
+    const syncMax = () => {
+      void windowIsMaximized().then((max) => {
+        if (active) setIsWinMaximized(max);
+      });
+    };
+    syncMax();
+    window.addEventListener('resize', syncMax);
+    return () => {
+      active = false;
+      window.removeEventListener('resize', syncMax);
+    };
+  }, [isDesktop]);
+
+  const handleHeaderPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      if (!isDesktop || e.button !== 0 || e.detail > 1) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, input, select, option, a, [data-no-drag="true"]')) return;
+      void windowStartDragging();
+    },
+    [isDesktop]
+  );
+
+  const handleHeaderDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLElement>) => {
+      if (!isDesktop) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, input, select, option, a, [data-no-drag="true"]')) return;
+      void windowToggleMaximize().then(() => windowIsMaximized().then(setIsWinMaximized));
+    },
+    [isDesktop]
+  );
 
   // Apply design CSS variables & persist settings locally
   useEffect(() => {
@@ -1086,7 +1137,12 @@ export default function App() {
   const previewOrderIdx = visiblePanels.indexOf('preview');
 
   const headerBar = (
-    <header className="studio-panel flex h-13 shrink-0 items-center justify-between gap-4 px-4 select-none">
+    <header
+      data-tauri-drag-region={isDesktop ? '' : undefined}
+      onPointerDown={handleHeaderPointerDown}
+      onDoubleClick={handleHeaderDoubleClick}
+      className="studio-panel flex h-13 shrink-0 items-center justify-between gap-4 px-4 select-none"
+    >
       <div className="flex items-center gap-3.5 min-w-0">
         {/* Playful QC Logo Tile: morphs into a Settings Gear on hover & toggles SettingsView */}
         <div className="flex items-center gap-2.5 shrink-0">
@@ -1208,6 +1264,50 @@ export default function App() {
               Exportieren
             </button>
           </>
+        )}
+
+        {isDesktop && (
+          <div
+            data-no-drag="true"
+            className="studio-well ml-1.5 flex items-center gap-1 rounded-xl p-1 shrink-0"
+            aria-label="Fenstersteuerung"
+          >
+            <button
+              type="button"
+              onClick={() => void windowMinimize()}
+              title="Minimieren"
+              aria-label="Fenster minimieren"
+              className="qc-win-btn"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void windowToggleMaximize().then(() =>
+                  windowIsMaximized().then(setIsWinMaximized)
+                )
+              }
+              title={isWinMaximized ? 'Wiederherstellen' : 'Maximieren'}
+              aria-label={isWinMaximized ? 'Fenster wiederherstellen' : 'Fenster maximieren'}
+              className="qc-win-btn"
+            >
+              {isWinMaximized ? (
+                <Copy className="h-3 w-3 -scale-x-100" />
+              ) : (
+                <Square className="h-3 w-3" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => void windowClose()}
+              title="Schließen"
+              aria-label="Fenster schließen"
+              className="qc-win-btn qc-win-close"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         )}
       </div>
     </header>
