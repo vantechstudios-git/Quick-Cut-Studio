@@ -663,7 +663,7 @@ export function mapXfadeTransition(requested: string, supported: string[]): stri
 }
 
 export function atempoChain(speed: number): string {
-  let s = Math.max(0.25, Math.min(4.0, Number.isFinite(speed) ? speed : 1));
+  let s = Math.max(0.25, Math.min(20.0, Number.isFinite(speed) ? speed : 1));
   const parts: string[] = [];
   while (s < 0.5) {
     parts.push('atempo=0.5');

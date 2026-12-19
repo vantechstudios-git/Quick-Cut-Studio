@@ -129,7 +129,17 @@ export type PopupTemplateId =
   | 'cta-pill'
   | 'sticker';
 
-export type KeyframeProperty = 'xPct' | 'yPct' | 'scale' | 'rotation' | 'opacity';
+export type KeyframeProperty =
+  | 'xPct'
+  | 'yPct'
+  | 'scale'
+  | 'rotation'
+  | 'opacity'
+  | 'brightness'
+  | 'contrast'
+  | 'saturation'
+  | 'vignette'
+  | 'blur';
 export type KeyframeEasing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
 
 export interface ClipKeyframe {

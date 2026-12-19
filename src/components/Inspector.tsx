@@ -1,5 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   Diamond,
   Download,
   Film,
@@ -15,10 +17,15 @@ import {
 } from 'lucide-react';
 import {
   AUDIO_FX_PRESETS,
+  clampClipSpeed,
   CLIP_ANIMATIONS,
+  CLIP_SPEED_PRESETS,
   COLOR_PRESETS,
   DEFAULT_AUDIO_FX,
   getClipDuration,
+  MAX_CLIP_SPEED,
+  MAX_PREVIEW_PLAYBACK_RATE,
+  MIN_CLIP_SPEED,
   POPUP_ANIMATIONS,
   POPUP_TEMPLATES,
   POPUP_THEMES,
@@ -45,6 +52,19 @@ import type {
   TransitionType,
   VideoClip,
 } from '../types';
+import {
+  buildAutoKeyframePatch,
+  COLOR_KF_PROPS,
+  evaluateClipKeyframes,
+  getKeyframeState,
+  getKeyframeTimes,
+  KF_TIME_EPS,
+  toggleKeyframeList,
+  TRANSFORM_KF_PROPS,
+  upsertKeyframeList,
+  type KeyframeDiamondState,
+} from '../utils/animations';
+import { clearActiveDragPayload, setTemplateDragData } from '../utils/dnd';
 import { downloadTextFile, parseSrt, serializeSrt } from '../utils/upload';
 
 export type InspectorTab =
@@ -86,7 +106,12 @@ const KF_PROPS: Array<{ id: KeyframeProperty; label: string; unit: string; min: 
   { id: 'yPct', label: 'Position Y', unit: '%', min: -100, max: 200, step: 1 },
   { id: 'scale', label: 'Skalierung', unit: 'x', min: 0.1, max: 3.0, step: 0.01 },
   { id: 'rotation', label: 'Rotation', unit: '°', min: -180, max: 180, step: 1 },
-  { id: 'opacity', label: 'Deckkraft', unit: '', min: 0.0, max: 1.0, step: 0.01 },
+  { id: 'opacity', label: 'Deckkraft', unit: '%', min: 0.0, max: 1.0, step: 0.01 },
+  { id: 'brightness', label: 'Helligkeit', unit: '', min: -0.5, max: 0.5, step: 0.01 },
+  { id: 'contrast', label: 'Kontrast', unit: '', min: 0.5, max: 2.0, step: 0.02 },
+  { id: 'saturation', label: 'Sättigung', unit: '', min: 0, max: 2.5, step: 0.02 },
+  { id: 'vignette', label: 'Vignette', unit: '%', min: 0, max: 1.0, step: 0.02 },
+  { id: 'blur', label: 'Blur', unit: 'px', min: 0, max: 20, step: 0.5 },
 ];
 
 const KF_EASINGS: Array<{ id: KeyframeEasing; label: string }> = [
@@ -105,11 +130,42 @@ const SliderRow: React.FC<{
   value: number;
   onChange: (v: number) => void;
   onStart?: () => void;
-}> = ({ label, valueLabel, min, max, step, value, onChange, onStart }) => (
+  kfState?: KeyframeDiamondState;
+  onToggleKf?: () => void;
+}> = ({ label, valueLabel, min, max, step, value, onChange, onStart, kfState, onToggleKf }) => (
   <div className="space-y-1.5">
-    <div className="flex items-center justify-between text-[11px]">
-      <span className="text-zinc-400">{label}</span>
-      <span className="font-mono font-medium tabular-nums text-zinc-200">{valueLabel}</span>
+    <div className="flex items-center justify-between gap-2 text-[11px]">
+      <span className={kfState && kfState !== 'none' ? 'text-amber-100 font-medium' : 'text-zinc-400'}>
+        {label}
+      </span>
+      <div className="flex items-center gap-1.5 shrink-0">
+        <span className="font-mono font-medium tabular-nums text-zinc-200">{valueLabel}</span>
+        {onToggleKf && kfState && (
+          <button
+            type="button"
+            onClick={onToggleKf}
+            className="flex h-4.5 w-4.5 items-center justify-center rounded transition-transform hover:scale-115 cursor-pointer"
+            title={
+              kfState === 'on'
+                ? 'Keyframe an dieser Stelle entfernen'
+                : kfState === 'between'
+                  ? 'Keyframe an aktueller Position hinzufügen'
+                  : 'Keyframe aktivieren & hier setzen'
+            }
+            aria-label={`Keyframe für ${label}`}
+          >
+            <Diamond
+              className={`h-3 w-3 transition-colors ${
+                kfState === 'on'
+                  ? 'fill-amber-300 text-amber-300 drop-shadow-[0_0_5px_rgba(251,191,36,0.9)]'
+                  : kfState === 'between'
+                    ? 'text-amber-300/80 hover:text-amber-200'
+                    : 'text-zinc-600 hover:text-zinc-300'
+              }`}
+            />
+          </button>
+        )}
+      </div>
     </div>
     <input
       type="range"
@@ -294,13 +350,9 @@ export const Inspector: React.FC<InspectorProps> = ({
   };
 
   const getCurrentPropValue = (clip: VideoClip, prop: KeyframeProperty): number => {
-    switch (prop) {
-      case 'xPct': return clip.xPct;
-      case 'yPct': return clip.yPct;
-      case 'scale': return clip.scale;
-      case 'rotation': return clip.rotation;
-      case 'opacity': return clip.opacity;
-    }
+    const localT = Math.max(0, Math.min(getClipDuration(clip), playheadTime - clip.start));
+    const ev = evaluateClipKeyframes(clip, localT);
+    return ev[prop];
   };
 
   const activeAudioFx = resolveAudioFx(selectedClip?.audioFx);
@@ -308,6 +360,143 @@ export const Inspector: React.FC<InspectorProps> = ({
   const clipLocalTime = vClip
     ? Math.max(0, Math.min(clipDuration, playheadTime - vClip.start))
     : 0;
+  const evaluated = vClip ? evaluateClipKeyframes(vClip, clipLocalTime) : null;
+
+  const toggleSingleKeyframe = (prop: KeyframeProperty) => {
+    if (!vClip || !evaluated) return;
+    const next = toggleKeyframeList(
+      vClip.keyframes ?? [],
+      clipLocalTime,
+      prop,
+      evaluated[prop],
+      kfEasing
+    );
+    onUpdateClip(vClip.id, { keyframes: next }, true);
+  };
+
+  const updateAnimatedSlider = (prop: KeyframeProperty, value: number) => {
+    if (!vClip) return;
+    const patch = buildAutoKeyframePatch(vClip, clipLocalTime, { [prop]: value }, kfEasing);
+    onUpdateClip(vClip.id, patch, false);
+  };
+
+  const toggleGroupKeyframes = (props: KeyframeProperty[]) => {
+    if (!vClip || !evaluated) return;
+    const existing = vClip.keyframes ?? [];
+    const allOn = props.every((prop) =>
+      existing.some((k) => k.property === prop && Math.abs(k.time - clipLocalTime) <= KF_TIME_EPS)
+    );
+    let next = existing;
+    if (allOn) {
+      next = existing.filter(
+        (k) => !(props.includes(k.property) && Math.abs(k.time - clipLocalTime) <= KF_TIME_EPS)
+      );
+    } else {
+      for (const prop of props) {
+        next = upsertKeyframeList(next, clipLocalTime, prop, evaluated[prop], kfEasing);
+      }
+    }
+    onUpdateClip(vClip.id, { keyframes: next }, true);
+  };
+
+  const jumpKeyframe = (direction: -1 | 1, props?: KeyframeProperty[]) => {
+    if (!vClip) return;
+    const times = getKeyframeTimes(vClip, props);
+    if (times.length === 0) return;
+    if (direction < 0) {
+      const prev = [...times].reverse().find((t) => t < clipLocalTime - KF_TIME_EPS);
+      if (prev !== undefined) onSeek(vClip.start + prev);
+    } else {
+      const next = times.find((t) => t > clipLocalTime + KF_TIME_EPS);
+      if (next !== undefined) onSeek(vClip.start + next);
+    }
+  };
+
+  const applyKeyframePreset = (preset: 'ken-burns-in' | 'ken-burns-out' | 'fade-in' | 'pan-lr') => {
+    if (!vClip) return;
+    const endT = Math.round(clipDuration * 100) / 100;
+    let kfs: ClipKeyframe[] = [];
+    if (preset === 'ken-burns-in') {
+      kfs = [
+        { id: `kf_${Date.now()}_1`, time: 0, property: 'scale', value: 1.0, easing: 'ease-in-out' },
+        { id: `kf_${Date.now()}_2`, time: endT, property: 'scale', value: 1.18, easing: 'ease-in-out' },
+      ];
+    } else if (preset === 'ken-burns-out') {
+      kfs = [
+        { id: `kf_${Date.now()}_1`, time: 0, property: 'scale', value: 1.2, easing: 'ease-in-out' },
+        { id: `kf_${Date.now()}_2`, time: endT, property: 'scale', value: 1.0, easing: 'ease-in-out' },
+      ];
+    } else if (preset === 'fade-in') {
+      const mid = Math.min(1.0, Math.max(0.3, endT * 0.35));
+      kfs = [
+        { id: `kf_${Date.now()}_1`, time: 0, property: 'opacity', value: 0, easing: 'ease-out' },
+        { id: `kf_${Date.now()}_2`, time: Math.round(mid * 100) / 100, property: 'opacity', value: 1, easing: 'ease-out' },
+      ];
+    } else {
+      kfs = [
+        { id: `kf_${Date.now()}_1`, time: 0, property: 'scale', value: 1.16, easing: 'ease-in-out' },
+        { id: `kf_${Date.now()}_2`, time: 0, property: 'xPct', value: 44, easing: 'ease-in-out' },
+        { id: `kf_${Date.now()}_3`, time: endT, property: 'xPct', value: 56, easing: 'ease-in-out' },
+      ];
+    }
+    const propSet = new Set(kfs.map((k) => k.property));
+    const kept = (vClip.keyframes ?? []).filter((k) => !propSet.has(k.property));
+    const merged = [...kept, ...kfs].sort((a, b) => a.time - b.time);
+    onUpdateClip(vClip.id, { keyframes: merged }, true);
+  };
+
+  const renderKeyframeNavBar = (props: KeyframeProperty[], label: string) => {
+    if (!vClip) return null;
+    const times = getKeyframeTimes(vClip, props);
+    const hasPrev = times.some((t) => t < clipLocalTime - KF_TIME_EPS);
+    const hasNext = times.some((t) => t > clipLocalTime + KF_TIME_EPS);
+    const hasOn = times.some((t) => Math.abs(t - clipLocalTime) <= KF_TIME_EPS);
+    const hasAny = times.length > 0;
+
+    return (
+      <div className="studio-surface flex items-center justify-between gap-2 rounded-xl px-2.5 py-2">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={!hasPrev}
+            onClick={() => jumpKeyframe(-1, props)}
+            className="studio-btn flex h-6 w-6 items-center justify-center rounded-md disabled:opacity-25 cursor-pointer"
+            title="Vorheriger Keyframe"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => toggleGroupKeyframes(props)}
+            className={`flex h-6 items-center gap-1 rounded-md px-2 text-[10px] font-semibold transition-all cursor-pointer ${
+              hasOn
+                ? 'bg-amber-400/20 text-amber-200 ring-1 ring-amber-300/60'
+                : hasAny
+                  ? 'studio-btn text-amber-200/80'
+                  : 'studio-btn text-zinc-300'
+            }`}
+            title={`Alle ${label}-Keyframes bei ${clipLocalTime.toFixed(2)}s umschalten`}
+          >
+            <Diamond className={`h-2.5 w-2.5 ${hasOn ? 'fill-amber-300 text-amber-300' : ''}`} />
+            {hasOn ? 'Entfernen' : 'Keyframe'}
+          </button>
+          <button
+            type="button"
+            disabled={!hasNext}
+            onClick={() => jumpKeyframe(1, props)}
+            className="studio-btn flex h-6 w-6 items-center justify-center rounded-md disabled:opacity-25 cursor-pointer"
+            title="Nächster Keyframe"
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <span className="font-mono text-[10px] tabular-nums text-zinc-400 shrink-0">
+          {clipLocalTime.toFixed(2)}s
+        </span>
+      </div>
+    );
+  };
 
   return (
     <aside className="studio-panel flex h-full w-full shrink-0 flex-col overflow-hidden select-none">
@@ -353,9 +542,11 @@ export const Inspector: React.FC<InspectorProps> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto px-3.5 pb-4 pt-1 space-y-3.5">
-        {/* ---- CLIP TAB (Video only) ---- */}
-        {effectiveTab === 'clip' && vClip && (
-          <div className="space-y-3.5">
+        {/* ---- CLIP TAB (Video only — Filmora-style inline keyframes) ---- */}
+        {effectiveTab === 'clip' && vClip && evaluated && (
+          <div className="space-y-3">
+            {renderKeyframeNavBar(TRANSFORM_KF_PROPS, 'Transform')}
+
             <div className="space-y-2">
               <span className="text-[11px] font-semibold text-zinc-300">Bild-in-Bild Presets</span>
               <div className="grid grid-cols-4 gap-1.5">
@@ -386,79 +577,125 @@ export const Inspector: React.FC<InspectorProps> = ({
             <div className="studio-surface space-y-3 rounded-xl p-3">
               <SliderRow
                 label="Position X"
-                valueLabel={`${vClip.xPct.toFixed(0)}%`}
+                valueLabel={`${evaluated.xPct.toFixed(0)}%`}
                 min={-100}
                 max={200}
                 step={1}
-                value={vClip.xPct}
+                value={evaluated.xPct}
                 onStart={onSnapshotHistory}
-                onChange={(xPct) => onUpdateClip(vClip.id, { xPct }, false)}
+                onChange={(v) => updateAnimatedSlider('xPct', v)}
+                kfState={getKeyframeState(vClip, clipLocalTime, 'xPct')}
+                onToggleKf={() => toggleSingleKeyframe('xPct')}
               />
               <SliderRow
                 label="Position Y"
-                valueLabel={`${vClip.yPct.toFixed(0)}%`}
+                valueLabel={`${evaluated.yPct.toFixed(0)}%`}
                 min={-100}
                 max={200}
                 step={1}
-                value={vClip.yPct}
+                value={evaluated.yPct}
                 onStart={onSnapshotHistory}
-                onChange={(yPct) => onUpdateClip(vClip.id, { yPct }, false)}
+                onChange={(v) => updateAnimatedSlider('yPct', v)}
+                kfState={getKeyframeState(vClip, clipLocalTime, 'yPct')}
+                onToggleKf={() => toggleSingleKeyframe('yPct')}
               />
               <SliderRow
                 label="Skalierung"
-                valueLabel={`${Math.round(vClip.scale * 100)}%`}
+                valueLabel={`${Math.round(evaluated.scale * 100)}%`}
                 min={0.1}
                 max={3.0}
                 step={0.01}
-                value={vClip.scale}
+                value={evaluated.scale}
                 onStart={onSnapshotHistory}
-                onChange={(scale) => onUpdateClip(vClip.id, { scale }, false)}
+                onChange={(v) => updateAnimatedSlider('scale', v)}
+                kfState={getKeyframeState(vClip, clipLocalTime, 'scale')}
+                onToggleKf={() => toggleSingleKeyframe('scale')}
               />
               <SliderRow
                 label="Rotation"
-                valueLabel={`${vClip.rotation.toFixed(0)}°`}
+                valueLabel={`${evaluated.rotation.toFixed(0)}°`}
                 min={-180}
                 max={180}
                 step={1}
-                value={vClip.rotation}
+                value={evaluated.rotation}
                 onStart={onSnapshotHistory}
-                onChange={(rotation) => onUpdateClip(vClip.id, { rotation }, false)}
+                onChange={(v) => updateAnimatedSlider('rotation', v)}
+                kfState={getKeyframeState(vClip, clipLocalTime, 'rotation')}
+                onToggleKf={() => toggleSingleKeyframe('rotation')}
               />
               <SliderRow
                 label="Deckkraft"
-                valueLabel={`${Math.round(vClip.opacity * 100)}%`}
-                min={0.05}
+                valueLabel={`${Math.round(evaluated.opacity * 100)}%`}
+                min={0.0}
                 max={1.0}
                 step={0.01}
-                value={vClip.opacity}
+                value={evaluated.opacity}
                 onStart={onSnapshotHistory}
-                onChange={(opacity) => onUpdateClip(vClip.id, { opacity }, false)}
+                onChange={(v) => updateAnimatedSlider('opacity', v)}
+                kfState={getKeyframeState(vClip, clipLocalTime, 'opacity')}
+                onToggleKf={() => toggleSingleKeyframe('opacity')}
               />
+              <p className="pt-0.5 text-[10px] leading-snug text-zinc-500">
+                Klicke auf <span className="text-amber-300">◆</span> neben einem Wert. Sobald ein Keyframe aktiv ist, erstellt jede Änderung automatisch einen neuen Keyframe an der Playhead-Position.
+              </p>
             </div>
 
             <div className="studio-surface space-y-2.5 rounded-xl p-3">
-              <SliderRow
-                label="Geschwindigkeit"
-                valueLabel={`${vClip.speed.toFixed(2)}x`}
-                min={0.5}
-                max={2.0}
-                step={0.05}
+              <SpeedControl
                 value={vClip.speed}
                 onStart={onSnapshotHistory}
                 onChange={(speed) => onUpdateClip(vClip.id, { speed }, false)}
+                onCommit={(speed) => onUpdateClip(vClip.id, { speed }, true)}
               />
             </div>
           </div>
         )}
 
-        {/* ---- KEYFRAMES TAB (Video only) ---- */}
-        {effectiveTab === 'keyframes' && vClip && (
-          <div className="space-y-3.5">
+        {/* ---- KEYFRAMES TAB (Manager, Quick Presets & Easing) ---- */}
+        {effectiveTab === 'keyframes' && vClip && evaluated && (
+          <div className="space-y-3">
+            {renderKeyframeNavBar(TRANSFORM_KF_PROPS, 'Transform')}
+
+            {/* Quick Filmora-style motion presets */}
+            <div className="studio-surface space-y-2 rounded-xl p-3">
+              <span className="text-[11px] font-semibold text-zinc-200">Schnell-Presets</span>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => applyKeyframePreset('ken-burns-in')}
+                  className="studio-btn rounded-lg px-2 py-1.5 text-[10px] font-semibold cursor-pointer"
+                >
+                  Ken Burns Rein
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyKeyframePreset('ken-burns-out')}
+                  className="studio-btn rounded-lg px-2 py-1.5 text-[10px] font-semibold cursor-pointer"
+                >
+                  Ken Burns Raus
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyKeyframePreset('fade-in')}
+                  className="studio-btn rounded-lg px-2 py-1.5 text-[10px] font-semibold cursor-pointer"
+                >
+                  Sanft Einblenden
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyKeyframePreset('pan-lr')}
+                  className="studio-btn rounded-lg px-2 py-1.5 text-[10px] font-semibold cursor-pointer"
+                >
+                  Schwenk L → R
+                </button>
+              </div>
+            </div>
+
             <div className="studio-surface space-y-3 rounded-xl p-3">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
                   <Diamond className="h-3.5 w-3.5" />
-                  Keyframes
+                  Manuell setzen
                 </span>
                 <span className="font-mono text-[10px] tabular-nums text-zinc-400">
                   {clipLocalTime.toFixed(2)}s / {clipDuration.toFixed(2)}s
@@ -467,34 +704,55 @@ export const Inspector: React.FC<InspectorProps> = ({
 
               {/* Property pills */}
               <div className="flex flex-wrap gap-1">
-                {KF_PROPS.map((prop) => (
-                  <button
-                    key={prop.id}
-                    type="button"
-                    onClick={() => setKfProp(prop.id)}
-                    className={`rounded-lg px-2 py-1 text-[10px] font-semibold cursor-pointer ${
-                      kfProp === prop.id ? 'studio-btn-active' : 'studio-well text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    {prop.label}
-                  </button>
-                ))}
+                {KF_PROPS.map((prop) => {
+                  const st = getKeyframeState(vClip, clipLocalTime, prop.id);
+                  return (
+                    <button
+                      key={prop.id}
+                      type="button"
+                      onClick={() => setKfProp(prop.id)}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold cursor-pointer ${
+                        kfProp === prop.id ? 'studio-btn-active' : 'studio-well text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {st !== 'none' && (
+                        <span
+                          className={`h-1.5 w-1.5 rotate-45 ${
+                            st === 'on' ? 'bg-amber-300' : 'bg-amber-300/50'
+                          }`}
+                        />
+                      )}
+                      {prop.label}
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Value slider for the active property */}
               {(() => {
                 const spec = KF_PROPS.find((p) => p.id === kfProp)!;
                 const val = getCurrentPropValue(vClip, kfProp);
+                const isPct = spec.unit === '%';
+                const displayVal =
+                  kfProp === 'scale'
+                    ? `${val.toFixed(2)}x`
+                    : isPct && kfProp !== 'xPct' && kfProp !== 'yPct'
+                      ? `${Math.round(val * 100)}%`
+                      : kfProp === 'brightness' || kfProp === 'contrast' || kfProp === 'saturation'
+                        ? val.toFixed(2)
+                        : `${val.toFixed(kfProp === 'blur' ? 1 : 0)}${spec.unit}`;
                 return (
                   <SliderRow
-                    label={`Wert (${spec.label})`}
-                    valueLabel={`${kfProp === 'scale' ? val.toFixed(2) : kfProp === 'opacity' ? `${Math.round(val * 100)}%` : val.toFixed(0)}${kfProp === 'opacity' ? '' : spec.unit}`}
+                    label={spec.label}
+                    valueLabel={displayVal}
                     min={spec.min}
                     max={spec.max}
                     step={spec.step}
                     value={val}
                     onStart={onSnapshotHistory}
-                    onChange={(nextVal) => onUpdateClip(vClip.id, { [kfProp]: nextVal } as Partial<VideoClip>, false)}
+                    onChange={(nextVal) => updateAnimatedSlider(kfProp, nextVal)}
+                    kfState={getKeyframeState(vClip, clipLocalTime, kfProp)}
+                    onToggleKf={() => toggleSingleKeyframe(kfProp)}
                   />
                 );
               })()}
@@ -533,12 +791,17 @@ export const Inspector: React.FC<InspectorProps> = ({
                 />
                 {(vClip.keyframes ?? []).map((kf) => {
                   const pct = Math.max(2, Math.min(98, (kf.time / Math.max(0.1, clipDuration)) * 100));
+                  const isAtPlayhead = Math.abs(kf.time - clipLocalTime) <= KF_TIME_EPS;
                   return (
                     <button
                       key={kf.id}
                       type="button"
                       onClick={() => onSeek(vClip.start + kf.time)}
-                      className="absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rotate-45 bg-amber-300 shadow-[0_0_8px_rgba(251,191,36,0.85)] transition-transform hover:scale-125 cursor-pointer"
+                      className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rotate-45 transition-transform hover:scale-125 cursor-pointer ${
+                        isAtPlayhead
+                          ? 'h-3 w-3 bg-amber-200 shadow-[0_0_10px_rgba(251,191,36,1)]'
+                          : 'h-2 w-2 bg-amber-400/80 shadow-[0_0_6px_rgba(251,191,36,0.7)]'
+                      }`}
                       style={{ left: `${pct}%` }}
                       title={`${kf.property} · ${kf.time.toFixed(2)}s`}
                     />
@@ -551,7 +814,7 @@ export const Inspector: React.FC<InspectorProps> = ({
             <div className="studio-surface space-y-2 rounded-xl p-3">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-zinc-200">
-                  Gesetzte Keyframes ({vClip.keyframes?.length ?? 0})
+                  Alle Keyframes ({vClip.keyframes?.length ?? 0})
                 </span>
                 {(vClip.keyframes?.length ?? 0) > 0 && (
                   <button
@@ -566,7 +829,7 @@ export const Inspector: React.FC<InspectorProps> = ({
 
               {(vClip.keyframes?.length ?? 0) === 0 ? (
                 <p className="text-[11px] text-zinc-500">
-                  Setze den Playhead an eine Stelle im Clip und füge Keyframes für fließende Zooms, Fahrten oder Blenden hinzu.
+                  Nutze die <span className="text-amber-300">◆</span> Symbole direkt neben den Reglern in <b>Clip</b> oder <b>Farbe</b> – oder ziehe Keyframes direkt auf dem Clip in der Timeline.
                 </p>
               ) : (
                 <div className="max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
@@ -574,6 +837,15 @@ export const Inspector: React.FC<InspectorProps> = ({
                     .sort((a, b) => a.time - b.time)
                     .map((kf) => {
                       const spec = KF_PROPS.find((p) => p.id === kf.property);
+                      const isPct = kf.property === 'opacity' || kf.property === 'vignette';
+                      const formattedVal =
+                        kf.property === 'scale'
+                          ? `${kf.value.toFixed(2)}x`
+                          : isPct
+                            ? `${Math.round(kf.value * 100)}%`
+                            : kf.property === 'brightness' || kf.property === 'contrast' || kf.property === 'saturation'
+                              ? kf.value.toFixed(2)
+                              : `${kf.value.toFixed(kf.property === 'blur' ? 1 : 0)}${spec?.unit ?? ''}`;
                       return (
                         <div
                           key={kf.id}
@@ -589,11 +861,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                               {spec?.label ?? kf.property}
                             </span>
                             <span className="font-mono text-[10px] tabular-nums text-zinc-400">
-                              {kf.property === 'scale'
-                                ? `${kf.value.toFixed(2)}x`
-                                : kf.property === 'opacity'
-                                  ? `${Math.round(kf.value * 100)}%`
-                                  : `${kf.value.toFixed(0)}${spec?.unit ?? ''}`}
+                              {formattedVal}
                             </span>
                           </button>
                           <span className="font-mono text-[10px] tabular-nums text-zinc-500 shrink-0">
@@ -665,12 +933,23 @@ export const Inspector: React.FC<InspectorProps> = ({
                   <button
                     key={tr.id}
                     type="button"
+                    draggable
+                    onDragStart={(e) =>
+                      setTemplateDragData(e, {
+                        kind: 'transition',
+                        id: tr.id,
+                        label: tr.label,
+                        color: '#6366f1',
+                      })
+                    }
+                    onDragEnd={clearActiveDragPayload}
                     onClick={() =>
                       onUpdateClip(vClip.id, { transitionIn: tr.id as TransitionType }, true)
                     }
-                    className={`truncate rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium cursor-pointer ${
+                    className={`truncate rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium cursor-grab active:cursor-grabbing ${
                       vClip.transitionIn === tr.id ? 'studio-btn-active' : 'studio-btn'
                     }`}
+                    title="Klicken oder auf einen Video-Clip ziehen"
                   >
                     {tr.label}
                   </button>
@@ -731,9 +1010,11 @@ export const Inspector: React.FC<InspectorProps> = ({
           </div>
         )}
 
-        {/* ---- FARBFILTER TAB (Video only) ---- */}
-        {effectiveTab === 'color' && vClip && (
-          <div className="space-y-3.5">
+        {/* ---- FARBFILTER TAB (Video only — with inline color keyframes) ---- */}
+        {effectiveTab === 'color' && vClip && evaluated && (
+          <div className="space-y-3">
+            {renderKeyframeNavBar(COLOR_KF_PROPS, 'Farb')}
+
             <div className="studio-surface space-y-2.5 rounded-xl p-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-zinc-100">Filter-Presets (12)</span>
@@ -769,6 +1050,16 @@ export const Inspector: React.FC<InspectorProps> = ({
                   <button
                     key={preset.id}
                     type="button"
+                    draggable
+                    onDragStart={(e) =>
+                      setTemplateDragData(e, {
+                        kind: 'color',
+                        id: preset.id,
+                        label: preset.label,
+                        color: '#a78bfa',
+                      })
+                    }
+                    onDragEnd={clearActiveDragPayload}
                     onClick={() =>
                       onUpdateClip(
                         vClip.id,
@@ -786,9 +1077,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                         true
                       )
                     }
-                    className={`truncate rounded-lg px-2.5 py-2 text-left text-[11px] font-semibold cursor-pointer ${
+                    className={`truncate rounded-lg px-2.5 py-2 text-left text-[11px] font-semibold cursor-grab active:cursor-grabbing ${
                       vClip.colorPreset === preset.id ? 'studio-btn-active' : 'studio-btn'
                     }`}
+                    title="Klicken oder auf einen Video-Clip ziehen"
                   >
                     {preset.label}
                   </button>
@@ -799,33 +1091,39 @@ export const Inspector: React.FC<InspectorProps> = ({
             <div className="studio-surface space-y-3 rounded-xl p-3">
               <SliderRow
                 label="Helligkeit"
-                valueLabel={vClip.brightness.toFixed(2)}
+                valueLabel={evaluated.brightness.toFixed(2)}
                 min={-0.5}
                 max={0.5}
                 step={0.01}
-                value={vClip.brightness}
+                value={evaluated.brightness}
                 onStart={onSnapshotHistory}
-                onChange={(brightness) => onUpdateClip(vClip.id, { brightness }, false)}
+                onChange={(v) => updateAnimatedSlider('brightness', v)}
+                kfState={getKeyframeState(vClip, clipLocalTime, 'brightness')}
+                onToggleKf={() => toggleSingleKeyframe('brightness')}
               />
               <SliderRow
                 label="Kontrast"
-                valueLabel={vClip.contrast.toFixed(2)}
+                valueLabel={evaluated.contrast.toFixed(2)}
                 min={0.5}
                 max={2.0}
                 step={0.02}
-                value={vClip.contrast}
+                value={evaluated.contrast}
                 onStart={onSnapshotHistory}
-                onChange={(contrast) => onUpdateClip(vClip.id, { contrast }, false)}
+                onChange={(v) => updateAnimatedSlider('contrast', v)}
+                kfState={getKeyframeState(vClip, clipLocalTime, 'contrast')}
+                onToggleKf={() => toggleSingleKeyframe('contrast')}
               />
               <SliderRow
                 label="Sättigung"
-                valueLabel={vClip.saturation.toFixed(2)}
+                valueLabel={evaluated.saturation.toFixed(2)}
                 min={0}
                 max={2.5}
                 step={0.02}
-                value={vClip.saturation}
+                value={evaluated.saturation}
                 onStart={onSnapshotHistory}
-                onChange={(saturation) => onUpdateClip(vClip.id, { saturation }, false)}
+                onChange={(v) => updateAnimatedSlider('saturation', v)}
+                kfState={getKeyframeState(vClip, clipLocalTime, 'saturation')}
+                onToggleKf={() => toggleSingleKeyframe('saturation')}
               />
               <SliderRow
                 label="Farbton"
@@ -859,13 +1157,15 @@ export const Inspector: React.FC<InspectorProps> = ({
               />
               <SliderRow
                 label="Vignette"
-                valueLabel={`${Math.round(vClip.vignette * 100)}%`}
+                valueLabel={`${Math.round(evaluated.vignette * 100)}%`}
                 min={0}
                 max={1.0}
                 step={0.02}
-                value={vClip.vignette}
+                value={evaluated.vignette}
                 onStart={onSnapshotHistory}
-                onChange={(vignette) => onUpdateClip(vClip.id, { vignette }, false)}
+                onChange={(v) => updateAnimatedSlider('vignette', v)}
+                kfState={getKeyframeState(vClip, clipLocalTime, 'vignette')}
+                onToggleKf={() => toggleSingleKeyframe('vignette')}
               />
             </div>
 
@@ -873,13 +1173,15 @@ export const Inspector: React.FC<InspectorProps> = ({
               <span className="text-xs font-semibold text-zinc-100">Video-Effekte</span>
               <SliderRow
                 label="Weichzeichner (Blur)"
-                valueLabel={`${(vClip.blur ?? 0).toFixed(1)} px`}
+                valueLabel={`${evaluated.blur.toFixed(1)} px`}
                 min={0}
                 max={20}
                 step={0.5}
-                value={vClip.blur ?? 0}
+                value={evaluated.blur}
                 onStart={onSnapshotHistory}
-                onChange={(blur) => onUpdateClip(vClip.id, { blur }, false)}
+                onChange={(v) => updateAnimatedSlider('blur', v)}
+                kfState={getKeyframeState(vClip, clipLocalTime, 'blur')}
+                onToggleKf={() => toggleSingleKeyframe('blur')}
               />
               <div className="grid grid-cols-3 gap-1.5 pt-0.5">
                 <button
@@ -943,16 +1245,14 @@ export const Inspector: React.FC<InspectorProps> = ({
                 onStart={onSnapshotHistory}
                 onChange={(volume) => onUpdateClip(selectedClip.id, { volume }, false)}
               />
-              <SliderRow
-                label="Geschwindigkeit"
-                valueLabel={`${selectedClip.speed.toFixed(2)}x`}
-                min={0.5}
-                max={2.0}
-                step={0.05}
-                value={selectedClip.speed}
-                onStart={onSnapshotHistory}
-                onChange={(speed) => onUpdateClip(selectedClip.id, { speed }, false)}
-              />
+              <div className="pt-0.5">
+                <SpeedControl
+                  value={selectedClip.speed}
+                  onStart={onSnapshotHistory}
+                  onChange={(speed) => onUpdateClip(selectedClip.id, { speed }, false)}
+                  onCommit={(speed) => onUpdateClip(selectedClip.id, { speed }, true)}
+                />
+              </div>
               <SliderRow
                 label="Audio Fade-In"
                 valueLabel={`${selectedClip.fadeInSec.toFixed(1)}s`}
@@ -992,12 +1292,23 @@ export const Inspector: React.FC<InspectorProps> = ({
                   <button
                     key={preset.id}
                     type="button"
+                    draggable
+                    onDragStart={(e) =>
+                      setTemplateDragData(e, {
+                        kind: 'audiofx',
+                        id: preset.id,
+                        label: preset.label,
+                        color: '#2dd4bf',
+                      })
+                    }
+                    onDragEnd={clearActiveDragPayload}
                     onClick={() =>
                       updateAudioFx({ ...DEFAULT_AUDIO_FX, ...preset.fx, preset: preset.id }, true)
                     }
-                    className={`truncate rounded-lg px-2.5 py-1.5 text-left text-[11px] font-semibold cursor-pointer ${
+                    className={`truncate rounded-lg px-2.5 py-1.5 text-left text-[11px] font-semibold cursor-grab active:cursor-grabbing ${
                       activeAudioFx.preset === preset.id ? 'studio-btn-active' : 'studio-btn'
                     }`}
+                    title="Klicken oder auf einen Clip ziehen"
                   >
                     {preset.label}
                   </button>
@@ -1146,18 +1457,30 @@ export const Inspector: React.FC<InspectorProps> = ({
                 <div className="grid grid-cols-2 gap-1.5">
                   {POPUP_TEMPLATES.map((tpl) => {
                     const th = POPUP_THEMES.find((x) => x.id === tpl.theme) ?? POPUP_THEMES[0];
+                    const accent = tpl.accentColor || th.accent;
                     return (
                       <button
                         key={tpl.id}
                         type="button"
+                        draggable
+                        onDragStart={(e) =>
+                          setTemplateDragData(e, {
+                            kind: 'popup',
+                            id: tpl.id,
+                            label: tpl.label,
+                            duration: tpl.duration,
+                            color: accent,
+                          })
+                        }
+                        onDragEnd={clearActiveDragPayload}
                         onClick={() => onAddPopup(tpl)}
-                        className="studio-well group flex flex-col items-start gap-1 rounded-xl p-2 text-left transition-all hover:bg-[#1e1e2c] cursor-pointer"
-                        title={tpl.desc}
+                        className="studio-well group flex flex-col items-start gap-1 rounded-xl p-2 text-left transition-all hover:bg-[#1e1e2c] cursor-grab active:cursor-grabbing"
+                        title={`${tpl.desc} · Klicken oder in die Timeline ziehen`}
                       >
                         <div className="flex w-full items-center justify-between gap-1">
                           <span
                             className="h-2.5 w-2.5 rounded-full shrink-0"
-                            style={{ backgroundColor: tpl.accentColor || th.accent }}
+                            style={{ backgroundColor: accent }}
                           />
                           <span className="truncate text-[10px] font-semibold text-zinc-100 flex-1">
                             {tpl.label}
@@ -1555,3 +1878,149 @@ export const Inspector: React.FC<InspectorProps> = ({
     </aside>
   );
 };
+
+interface SpeedControlProps {
+  value: number;
+  onStart: () => void;
+  onChange: (speed: number) => void;
+  onCommit: (speed: number) => void;
+}
+
+const speedToLogPos = (speed: number): number => {
+  const clamped = clampClipSpeed(speed);
+  const ratio = MAX_CLIP_SPEED / MIN_CLIP_SPEED;
+  return Math.round((Math.log(clamped / MIN_CLIP_SPEED) / Math.log(ratio)) * 1000);
+};
+
+const logPosToSpeed = (pos: number): number => {
+  const t = Math.max(0, Math.min(1, pos / 1000));
+  const raw = MIN_CLIP_SPEED * Math.pow(MAX_CLIP_SPEED / MIN_CLIP_SPEED, t);
+  if (raw < 2) return Math.round(raw * 20) / 20;
+  if (raw < 10) return Math.round(raw * 10) / 10;
+  return Math.round(raw * 2) / 2;
+};
+
+const formatSpeedLabel = (speed: number): string => {
+  const clamped = clampClipSpeed(speed);
+  if (Number.isInteger(clamped)) return `${clamped}`;
+  if (Math.abs(clamped * 10 - Math.round(clamped * 10)) < 0.01) return clamped.toFixed(1);
+  return clamped.toFixed(2);
+};
+
+const SpeedControl: React.FC<SpeedControlProps> = ({ value, onStart, onChange, onCommit }) => {
+  const safeVal = clampClipSpeed(value || 1);
+  const [draft, setDraft] = useState<string>(() => formatSpeedLabel(safeVal));
+  const [editing, setEditing] = useState(false);
+
+  const commitDraft = () => {
+    setEditing(false);
+    const parsed = Number(draft.replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setDraft(formatSpeedLabel(safeVal));
+      return;
+    }
+    const next = Math.round(clampClipSpeed(parsed) * 100) / 100;
+    setDraft(formatSpeedLabel(next));
+    if (Math.abs(next - safeVal) > 0.001) {
+      onCommit(next);
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2 text-[11px]">
+        <span className="text-zinc-400">Geschwindigkeit</span>
+        <div className="flex items-center gap-1.5">
+          {Math.abs(safeVal - 1) > 0.01 && (
+            <button
+              type="button"
+              onClick={() => {
+                setDraft('1');
+                onCommit(1);
+              }}
+              className="rounded px-1 py-0.5 font-mono text-[9px] text-zinc-500 hover:bg-white/5 hover:text-zinc-200 cursor-pointer"
+              title="Auf 1x zurücksetzen"
+            >
+              Reset
+            </button>
+          )}
+          <label className="flex items-center gap-0.5 rounded-md bg-[#12121a] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-zinc-100 ring-1 ring-white/10 focus-within:ring-rose-400/50">
+            <input
+              type="number"
+              min={MIN_CLIP_SPEED}
+              max={MAX_CLIP_SPEED}
+              step={0.05}
+              value={editing ? draft : formatSpeedLabel(safeVal)}
+              onFocus={() => {
+                setEditing(true);
+                setDraft(formatSpeedLabel(safeVal));
+              }}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                const parsed = Number(e.target.value.replace(',', '.'));
+                if (Number.isFinite(parsed) && parsed >= MIN_CLIP_SPEED && parsed <= MAX_CLIP_SPEED) {
+                  onChange(Math.round(parsed * 100) / 100);
+                }
+              }}
+              onBlur={commitDraft}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  (e.currentTarget as HTMLInputElement).blur();
+                } else if (e.key === 'Escape') {
+                  setEditing(false);
+                  setDraft(formatSpeedLabel(safeVal));
+                  (e.currentTarget as HTMLInputElement).blur();
+                }
+              }}
+              aria-label="Geschwindigkeit in x"
+              className="w-11 bg-transparent text-right text-[10px] outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            />
+            <span className="text-zinc-500">x</span>
+          </label>
+        </div>
+      </div>
+
+      <input
+        type="range"
+        min={0}
+        max={1000}
+        step={1}
+        value={speedToLogPos(safeVal)}
+        onPointerDown={onStart}
+        onChange={(e) => onChange(logPosToSpeed(Number(e.target.value)))}
+        className="w-full cursor-pointer"
+        aria-label="Geschwindigkeit Slider"
+      />
+
+      <div className="grid grid-cols-7 gap-1">
+        {CLIP_SPEED_PRESETS.map((preset) => {
+          const active = Math.abs(safeVal - preset) < 0.02;
+          return (
+            <button
+              key={preset}
+              type="button"
+              onClick={() => {
+                setDraft(formatSpeedLabel(preset));
+                onCommit(preset);
+              }}
+              className={`rounded-md py-1 font-mono text-[9px] font-semibold tabular-nums transition-colors cursor-pointer ${
+                active
+                  ? 'bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/50'
+                  : 'bg-[#12121a] text-zinc-400 hover:bg-[#1e1e2b] hover:text-zinc-100'
+              }`}
+            >
+              {preset}x
+            </button>
+          );
+        })}
+      </div>
+
+      {safeVal > MAX_PREVIEW_PLAYBACK_RATE && (
+        <p className="text-[10px] leading-snug text-amber-300/80">
+          Vorschau max. {MAX_PREVIEW_PLAYBACK_RATE}x · Export rendert exakt {formatSpeedLabel(safeVal)}x
+        </p>
+      )}
+    </div>
+  );
+};
+

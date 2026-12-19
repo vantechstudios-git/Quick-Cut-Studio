@@ -2,18 +2,39 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
   Film,
+  GripVertical,
   Loader2,
   Music,
+  Palette,
   Plus,
   Search,
   Sparkles,
+  Subtitles,
   Trash2,
   Upload,
+  Wand2,
   X,
   Zap,
 } from 'lucide-react';
-import { formatBytes, formatDurationShort } from '../catalog';
+import {
+  AUDIO_FX_PRESETS,
+  CLIP_ANIMATIONS,
+  COLOR_PRESETS,
+  formatBytes,
+  formatDurationShort,
+  POPUP_TEMPLATES,
+  POPUP_THEMES,
+  SUBTITLE_STYLES,
+  TRANSITIONS,
+  type PopupTemplateDef,
+} from '../catalog';
 import type { MediaAsset } from '../types';
+import {
+  clearActiveDragPayload,
+  setMediaDragData,
+  setTemplateDragData,
+  type TemplateDragPayload,
+} from '../utils/dnd';
 
 export interface ActiveUpload {
   id: string;
@@ -26,6 +47,8 @@ export interface ActiveUpload {
 
 type MediaFilter = 'all' | 'video' | 'audio';
 type MediaSort = 'recent' | 'name' | 'duration';
+type BinTab = 'media' | 'templates';
+type TemplateCategory = 'popups' | 'subtitles' | 'color' | 'transitions' | 'audiofx' | 'anim';
 
 interface MediaBinProps {
   media: MediaAsset[];
@@ -36,10 +59,20 @@ interface MediaBinProps {
   onDeleteMedia: (asset: MediaAsset) => void;
   onGenerateDemo: () => void;
   onOpenSubtitlesTab: () => void;
-  onAddPopup: () => void;
+  onAddPopup: (template?: PopupTemplateDef) => void;
+  onQuickApplyTemplate: (payload: Omit<TemplateDragPayload, 'type'>) => void;
   onGenerateProxy: (asset: MediaAsset) => void;
   onDeleteProxy: (asset: MediaAsset) => void;
 }
+
+const TEMPLATE_CATEGORIES: Array<{ id: TemplateCategory; label: string }> = [
+  { id: 'popups', label: 'Pop-ups' },
+  { id: 'subtitles', label: 'UT' },
+  { id: 'color', label: 'Farbe' },
+  { id: 'transitions', label: 'Überg.' },
+  { id: 'audiofx', label: 'Audio' },
+  { id: 'anim', label: 'Anim' },
+];
 
 export const MediaBin: React.FC<MediaBinProps> = ({
   media,
@@ -51,16 +84,26 @@ export const MediaBin: React.FC<MediaBinProps> = ({
   onGenerateDemo,
   onOpenSubtitlesTab,
   onAddPopup,
+  onQuickApplyTemplate,
   onGenerateProxy,
   onDeleteProxy,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const [activeTab, setActiveTab] = useState<BinTab>('media');
+  const [tplCat, setTplCat] = useState<TemplateCategory>('popups');
   const [isDragging, setIsDragging] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<MediaFilter>('all');
   const [sortBy, setSortBy] = useState<MediaSort>('recent');
 
+  const isFileDrag = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer.types || []).includes('Files');
+
   const handleDrop = (e: React.DragEvent) => {
+    if (!isFileDrag(e)) {
+      setIsDragging(false);
+      return;
+    }
     e.preventDefault();
     setIsDragging(false);
     const files = Array.from(e.dataTransfer.files);
@@ -99,34 +142,52 @@ export const MediaBin: React.FC<MediaBinProps> = ({
     <aside
       className="studio-panel flex h-full w-full shrink-0 flex-col overflow-hidden select-none"
       onDragOver={(e) => {
+        if (!isFileDrag(e)) return;
         e.preventDefault();
         setIsDragging(true);
       }}
-      onDragLeave={() => setIsDragging(false)}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setIsDragging(false);
+        }
+      }}
       onDrop={handleDrop}
     >
       {/* Header */}
-      <div className="flex items-center justify-between px-4 pt-3.5 pb-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className="text-sm font-semibold tracking-tight text-zinc-100"
-            style={{ fontFamily: 'var(--font-display)' }}
+      <div className="flex items-center justify-between px-3.5 pt-3 pb-2 gap-2">
+        <div className="studio-well flex flex-1 items-center gap-0.5 rounded-xl p-0.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab('media')}
+            className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-all whitespace-nowrap cursor-pointer ${
+              activeTab === 'media'
+                ? 'bg-[#242436] text-zinc-50 shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
+                : 'text-zinc-500 hover:text-zinc-200'
+            }`}
           >
-            Medien
-          </span>
-          {media.length > 0 && (
-            <span className="font-mono text-[10px] tabular-nums text-zinc-500">
-              {media.length}
-            </span>
-          )}
+            Medien{media.length > 0 ? ` (${media.length})` : ''}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('templates')}
+            className={`flex-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition-all whitespace-nowrap cursor-pointer ${
+              activeTab === 'templates'
+                ? 'bg-[#242436] text-zinc-50 shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
+                : 'text-zinc-500 hover:text-zinc-200'
+            }`}
+          >
+            Vorlagen
+          </button>
         </div>
+
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
           className="studio-btn flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          title="Video oder Audio importieren"
         >
           <Plus className="h-3 w-3" />
-          Importieren
+          Import
         </button>
         <input
           ref={inputRef}
@@ -136,290 +197,550 @@ export const MediaBin: React.FC<MediaBinProps> = ({
           className="hidden"
           onChange={(e) => {
             const list = e.target.files ? Array.from(e.target.files) : [];
-            if (list.length > 0) onFilesSelected(list);
+            if (list.length > 0) {
+              setActiveTab('media');
+              onFilesSelected(list);
+            }
             e.target.value = '';
           }}
         />
       </div>
 
-      {/* Search & filter controls when media exists */}
-      {media.length > 0 && (
-        <div className="px-3 pb-2.5 space-y-2">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Suchen…"
-              className="studio-well w-full rounded-lg py-1.5 pl-8 pr-7 text-[11px] text-zinc-100 placeholder:text-zinc-500 outline-none focus:ring-1 focus:ring-[var(--qc-accent-ring)]"
-            />
-            {searchQuery && (
+      {activeTab === 'media' ? (
+        <>
+          {/* Search & filter controls when media exists */}
+          {media.length > 0 && (
+            <div className="px-3 pb-2.5 space-y-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Suchen…"
+                  className="studio-well w-full rounded-lg py-1.5 pl-8 pr-7 text-[11px] text-zinc-100 placeholder:text-zinc-500 outline-none focus:ring-1 focus:ring-[var(--qc-accent-ring)]"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                    aria-label="Suche leeren"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="studio-well flex items-center gap-0.5 rounded-lg p-0.5">
+                  {(
+                    [
+                      ['all', `Alle`],
+                      ['video', `Video ${videoCount}`],
+                      ['audio', `Audio ${audioCount}`],
+                    ] as Array<[MediaFilter, string]>
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setFilter(id)}
+                      className={`rounded-md px-2 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        filter === id
+                          ? 'bg-[#252536] text-zinc-50 shadow-[0_2px_6px_rgba(0,0,0,0.4)]'
+                          : 'text-zinc-500 hover:text-zinc-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={cycleSort}
+                  className="studio-btn flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold text-zinc-300 whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Sortierung wechseln"
+                >
+                  <ArrowUpDown className="h-2.5 w-2.5" />
+                  {sortLabel}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-2.5">
+            {/* Soft recessed drop zone */}
+            <button
+              type="button"
+              onClick={() => inputRef.current?.click()}
+              className={`flex w-full flex-col items-center justify-center gap-1 rounded-xl px-3 text-center transition-all cursor-pointer ${
+                media.length === 0 ? 'py-5' : 'py-2.5'
+              } ${
+                isDragging
+                  ? 'bg-[var(--qc-accent-soft)] text-zinc-100 shadow-[inset_0_0_0_1.5px_var(--qc-accent)]'
+                  : 'studio-well text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              <div
+                className={`flex items-center justify-center rounded-xl bg-[#181822] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                  media.length === 0 ? 'h-9 w-9' : 'h-7 w-7'
+                }`}
+              >
+                <Upload className={media.length === 0 ? 'h-4 w-4 text-zinc-300' : 'h-3.5 w-3.5 text-zinc-300'} />
+              </div>
+              <span className="mt-0.5 text-[11px] font-medium">
+                {media.length === 0 ? 'Video oder Audio hier ablegen' : 'Weitere Dateien ablegen'}
+              </span>
+              {media.length === 0 && (
+                <span className="text-[10px] text-zinc-500">Bis 16 GB · MP4, MOV, MKV, MP3, WAV</span>
+              )}
+            </button>
+
+            {/* Active uploads progress */}
+            {uploads.length > 0 && (
+              <div className="space-y-2">
+                {uploads.map((u) => (
+                  <div key={u.id} className="studio-surface rounded-xl p-2.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="truncate font-medium text-zinc-200">{u.filename}</span>
+                      <span className="font-mono tabular-nums text-zinc-300 shrink-0">{u.pct}%</span>
+                    </div>
+                    <div className="studio-well mt-2 h-2 w-full overflow-hidden rounded-full">
+                      <div
+                        className={`h-full rounded-full transition-all duration-150 ${
+                          u.error ? 'bg-rose-500' : 'bg-gradient-to-r from-indigo-400 to-rose-400'
+                        }`}
+                        style={{ width: `${Math.max(4, u.pct)}%` }}
+                      />
+                    </div>
+                    {u.error ? (
+                      <p className="mt-1.5 text-[10px] text-rose-400">{u.error}</p>
+                    ) : (
+                      <p className="mt-1.5 font-mono text-[10px] tabular-nums text-zinc-500">
+                        Chunk {u.chunkIndex}/{u.totalChunks}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Quick actions */}
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
-                aria-label="Suche leeren"
+                onClick={() => onAddPopup()}
+                className="studio-btn rounded-xl px-2.5 py-2 text-[11px] font-semibold text-rose-200 whitespace-nowrap cursor-pointer"
               >
-                <X className="h-3 w-3" />
+                + Pop-up
               </button>
+              <button
+                type="button"
+                onClick={onOpenSubtitlesTab}
+                className="studio-btn rounded-xl px-2.5 py-2 text-[11px] font-semibold text-amber-200 whitespace-nowrap cursor-pointer"
+              >
+                Untertitel
+              </button>
+            </div>
+
+            {/* Media list */}
+            {media.length === 0 ? (
+              <div className="pt-2 text-center space-y-2">
+                <p className="text-[11px] leading-relaxed text-zinc-500 px-2">
+                  Ziehe eigene Clips rein oder nutze eine kurze Vorlage zum Testen.
+                </p>
+                <button
+                  type="button"
+                  onClick={onGenerateDemo}
+                  disabled={isGeneratingDemo}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200 transition-colors disabled:opacity-45 cursor-pointer"
+                >
+                  <Sparkles className="h-3 w-3 opacity-70" />
+                  {isGeneratingDemo ? 'Erstelle Testprojekt…' : 'Testprojekt laden'}
+                </button>
+              </div>
+            ) : filteredMedia.length === 0 ? (
+              <div className="studio-well rounded-xl p-4 text-center text-[11px] text-zinc-500">
+                Keine Treffer für diesen Filter.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {filteredMedia.map((asset) => (
+                  <div
+                    key={asset.id}
+                    draggable
+                    onDragStart={(e) => setMediaDragData(e, asset)}
+                    onDragEnd={clearActiveDragPayload}
+                    onDoubleClick={() => onAddMediaToTimeline(asset)}
+                    className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                    title="In eine Timeline-Spur ziehen oder doppelklicken"
+                  >
+                    <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 transition-colors group-hover:text-zinc-400" />
+                    <div
+                      className={`relative flex h-11 w-14 shrink-0 items-center justify-center overflow-hidden rounded-lg shadow-[inset_0_2px_6px_rgba(0,0,0,0.6)] pointer-events-none ${
+                        asset.type === 'video' ? 'bg-[#171929]' : 'bg-[#122220]'
+                      }`}
+                    >
+                      {asset.thumbnailUrl ? (
+                        <img
+                          src={asset.thumbnailUrl}
+                          alt={asset.name}
+                          draggable={false}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : asset.type === 'video' ? (
+                        <Film className="h-4 w-4 text-indigo-300/70" />
+                      ) : (
+                        <Music className="h-4 w-4 text-teal-300/80" />
+                      )}
+                      <span className="absolute bottom-1 right-1 rounded-md bg-black/75 px-1 font-mono text-[9px] tabular-nums text-zinc-100">
+                        {formatDurationShort(asset.duration)}
+                      </span>
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-semibold text-zinc-100">{asset.name}</p>
+                      <div className="mt-0.5 flex items-center gap-1.5">
+                        <p className="truncate font-mono text-[10px] tabular-nums text-zinc-500">
+                          {asset.type === 'video' && asset.width > 0
+                            ? `${asset.width}×${asset.height}`
+                            : 'Audio'}
+                          {' · '}
+                          {formatBytes(asset.size)}
+                        </p>
+                      </div>
+                      {asset.type === 'video' && (
+                        <div className="mt-1 flex items-center gap-1.5">
+                          {asset.proxyStatus === 'generating' ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[9px] font-medium tabular-nums text-indigo-200">
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              Proxy {asset.proxyProgress ?? 0}%
+                            </span>
+                          ) : asset.proxyStatus === 'ready' ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteProxy(asset);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300 hover:bg-rose-500/15 hover:text-rose-200 transition-colors cursor-pointer"
+                              title="720p All-Intra Proxy aktiv (Klicken zum Löschen)"
+                            >
+                              <Zap className="h-2.5 w-2.5" />
+                              Proxy aktiv
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onGenerateProxy(asset);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#12121b] px-1.5 py-0.5 font-mono text-[9px] font-medium text-zinc-400 hover:bg-indigo-500/20 hover:text-indigo-200 transition-colors cursor-pointer"
+                              title="720p All-Intra Proxy für blitzschnelles Scrubbing erzeugen"
+                            >
+                              <Zap className="h-2.5 w-2.5" />
+                              All-I Proxy
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col gap-1 shrink-0 opacity-0 transition-opacity group-hover:opacity-100">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onAddMediaToTimeline(asset);
+                        }}
+                        className="studio-btn flex h-6 w-6 items-center justify-center rounded-md cursor-pointer"
+                        title="Zur Timeline hinzufügen"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteMedia(asset);
+                        }}
+                        className="studio-btn flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:text-rose-400 cursor-pointer"
+                        title="Aus Medienlager entfernen"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
 
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="studio-well flex items-center gap-0.5 rounded-lg p-0.5">
-              {(
-                [
-                  ['all', `Alle`],
-                  ['video', `Video ${videoCount}`],
-                  ['audio', `Audio ${audioCount}`],
-                ] as Array<[MediaFilter, string]>
-              ).map(([id, label]) => (
+          {/* Subtle footer test-project trigger when media list already has items */}
+          {media.length > 0 && (
+            <div className="flex items-center justify-center px-3 py-1.5">
+              <button
+                type="button"
+                onClick={onGenerateDemo}
+                disabled={isGeneratingDemo}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium text-zinc-600 hover:text-zinc-300 transition-colors disabled:opacity-40 cursor-pointer"
+              >
+                <Sparkles className="h-2.5 w-2.5 opacity-60" />
+                {isGeneratingDemo ? 'Erstelle Testprojekt…' : 'Testprojekt'}
+              </button>
+            </div>
+          )}
+        </>
+      ) : (
+        /* ---- DRAGGABLE TEMPLATES LIBRARY ---- */
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="px-3 pb-2">
+            <div className="studio-well flex flex-wrap items-center gap-0.5 rounded-xl p-1">
+              {TEMPLATE_CATEGORIES.map((cat) => (
                 <button
-                  key={id}
+                  key={cat.id}
                   type="button"
-                  onClick={() => setFilter(id)}
-                  className={`rounded-md px-2 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                    filter === id
+                  onClick={() => setTplCat(cat.id)}
+                  className={`flex-1 rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    tplCat === cat.id
                       ? 'bg-[#252536] text-zinc-50 shadow-[0_2px_6px_rgba(0,0,0,0.4)]'
                       : 'text-zinc-500 hover:text-zinc-200'
                   }`}
                 >
-                  {label}
+                  {cat.label}
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={cycleSort}
-              className="studio-btn flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold text-zinc-300 whitespace-nowrap shrink-0 cursor-pointer"
-              title="Sortierung wechseln"
-            >
-              <ArrowUpDown className="h-2.5 w-2.5" />
-              {sortLabel}
-            </button>
-          </div>
-        </div>
-      )}
-
-      <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-2.5">
-        {/* Soft recessed drop zone */}
-        <button
-          type="button"
-          onClick={() => inputRef.current?.click()}
-          className={`flex w-full flex-col items-center justify-center gap-1 rounded-xl px-3 text-center transition-all cursor-pointer ${
-            media.length === 0 ? 'py-5' : 'py-2.5'
-          } ${
-            isDragging
-              ? 'bg-[var(--qc-accent-soft)] text-zinc-100 shadow-[inset_0_0_0_1.5px_var(--qc-accent)]'
-              : 'studio-well text-zinc-400 hover:text-zinc-100'
-          }`}
-        >
-          <div className={`flex items-center justify-center rounded-xl bg-[#181822] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
-            media.length === 0 ? 'h-9 w-9' : 'h-7 w-7'
-          }`}>
-            <Upload className={media.length === 0 ? 'h-4 w-4 text-zinc-300' : 'h-3.5 w-3.5 text-zinc-300'} />
-          </div>
-          <span className="mt-0.5 text-[11px] font-medium">
-            {media.length === 0 ? 'Video oder Audio hier ablegen' : 'Weitere Dateien ablegen'}
-          </span>
-          {media.length === 0 && (
-            <span className="text-[10px] text-zinc-500">Bis 16 GB · MP4, MOV, MKV, MP3, WAV</span>
-          )}
-        </button>
-
-        {/* Active uploads progress */}
-        {uploads.length > 0 && (
-          <div className="space-y-2">
-            {uploads.map((u) => (
-              <div key={u.id} className="studio-surface rounded-xl p-2.5">
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="truncate font-medium text-zinc-200">{u.filename}</span>
-                  <span className="font-mono tabular-nums text-zinc-300 shrink-0">{u.pct}%</span>
-                </div>
-                <div className="studio-well mt-2 h-2 w-full overflow-hidden rounded-full">
-                  <div
-                    className={`h-full rounded-full transition-all duration-150 ${
-                      u.error ? 'bg-rose-500' : 'bg-gradient-to-r from-indigo-400 to-rose-400'
-                    }`}
-                    style={{ width: `${Math.max(4, u.pct)}%` }}
-                  />
-                </div>
-                {u.error ? (
-                  <p className="mt-1.5 text-[10px] text-rose-400">{u.error}</p>
-                ) : (
-                  <p className="mt-1.5 font-mono text-[10px] tabular-nums text-zinc-500">
-                    Chunk {u.chunkIndex}/{u.totalChunks}
-                  </p>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Quick actions */}
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={onAddPopup}
-            className="studio-btn rounded-xl px-2.5 py-2 text-[11px] font-semibold text-rose-200 whitespace-nowrap cursor-pointer"
-          >
-            + Pop-up
-          </button>
-          <button
-            type="button"
-            onClick={onOpenSubtitlesTab}
-            className="studio-btn rounded-xl px-2.5 py-2 text-[11px] font-semibold text-amber-200 whitespace-nowrap cursor-pointer"
-          >
-            Untertitel
-          </button>
-        </div>
-
-        {/* Media list */}
-        {media.length === 0 ? (
-          <div className="pt-2 text-center space-y-2">
-            <p className="text-[11px] leading-relaxed text-zinc-500 px-2">
-              Ziehe eigene Clips rein oder nutze eine kurze Vorlage zum Testen.
+            <p className="mt-2 px-0.5 text-[10px] text-zinc-500">
+              {tplCat === 'popups' || tplCat === 'subtitles'
+                ? 'Direkt an die gewünschte Stelle in eine Spur ziehen.'
+                : 'Direkt auf einen passenden Clip in der Timeline ziehen.'}
             </p>
-            <button
-              type="button"
-              onClick={onGenerateDemo}
-              disabled={isGeneratingDemo}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200 transition-colors disabled:opacity-45 cursor-pointer"
-            >
-              <Sparkles className="h-3 w-3 opacity-70" />
-              {isGeneratingDemo ? 'Erstelle Testprojekt…' : 'Testprojekt laden'}
-            </button>
           </div>
-        ) : filteredMedia.length === 0 ? (
-          <div className="studio-well rounded-xl p-4 text-center text-[11px] text-zinc-500">
-            Keine Treffer für diesen Filter.
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {filteredMedia.map((asset) => (
-              <div
-                key={asset.id}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('application/x-quickcut-media', asset.id);
-                  e.dataTransfer.effectAllowed = 'copy';
-                }}
-                onDoubleClick={() => onAddMediaToTimeline(asset)}
-                className="studio-surface group flex cursor-pointer items-center gap-2.5 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
-                title="Doppelklick oder auf eine Timeline-Spur ziehen"
-              >
-                <div
-                  className={`relative flex h-11 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg shadow-[inset_0_2px_6px_rgba(0,0,0,0.6)] ${
-                    asset.type === 'video' ? 'bg-[#171929]' : 'bg-[#122220]'
-                  }`}
-                >
-                  {asset.thumbnailUrl ? (
-                    <img
-                      src={asset.thumbnailUrl}
-                      alt={asset.name}
-                      className="h-full w-full object-cover"
+
+          <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-1.5">
+            {tplCat === 'popups' &&
+              POPUP_TEMPLATES.map((tpl) => {
+                const th = POPUP_THEMES.find((x) => x.id === tpl.theme) ?? POPUP_THEMES[0];
+                const accent = tpl.accentColor || th.accent;
+                return (
+                  <div
+                    key={tpl.id}
+                    draggable
+                    onDragStart={(e) =>
+                      setTemplateDragData(e, {
+                        kind: 'popup',
+                        id: tpl.id,
+                        label: tpl.label,
+                        duration: tpl.duration,
+                        color: accent,
+                      })
+                    }
+                    onDragEnd={clearActiveDragPayload}
+                    onDoubleClick={() => onAddPopup(tpl)}
+                    className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                    title={`${tpl.desc} · Auf eine Spur ziehen oder doppelklicken`}
+                  >
+                    <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
+                    <span
+                      className="h-7 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: accent }}
                     />
-                  ) : asset.type === 'video' ? (
-                    <Film className="h-4 w-4 text-indigo-300/70" />
-                  ) : (
-                    <Music className="h-4 w-4 text-teal-300/80" />
-                  )}
-                  <span className="absolute bottom-1 right-1 rounded-md bg-black/75 px-1 font-mono text-[9px] tabular-nums text-zinc-100">
-                    {formatDurationShort(asset.duration)}
-                  </span>
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-xs font-semibold text-zinc-100">{asset.name}</p>
-                  <div className="mt-0.5 flex items-center gap-1.5">
-                    <p className="truncate font-mono text-[10px] tabular-nums text-zinc-500">
-                      {asset.type === 'video' && asset.width > 0
-                        ? `${asset.width}×${asset.height}`
-                        : 'Audio'}
-                      {' · '}
-                      {formatBytes(asset.size)}
-                    </p>
-                  </div>
-                  {asset.type === 'video' && (
-                    <div className="mt-1 flex items-center gap-1.5">
-                      {asset.proxyStatus === 'generating' ? (
-                        <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[9px] font-medium tabular-nums text-indigo-200">
-                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                          Proxy {asset.proxyProgress ?? 0}%
-                        </span>
-                      ) : asset.proxyStatus === 'ready' ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteProxy(asset);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300 hover:bg-rose-500/15 hover:text-rose-200 transition-colors cursor-pointer"
-                          title="720p All-Intra Proxy aktiv (Klicken zum Löschen)"
-                        >
-                          <Zap className="h-2.5 w-2.5" />
-                          Proxy aktiv
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onGenerateProxy(asset);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md bg-[#12121b] px-1.5 py-0.5 font-mono text-[9px] font-medium text-zinc-400 hover:bg-indigo-500/20 hover:text-indigo-200 transition-colors cursor-pointer"
-                          title="720p All-Intra Proxy für blitzschnelles Scrubbing erzeugen"
-                        >
-                          <Zap className="h-2.5 w-2.5" />
-                          All-I Proxy
-                        </button>
-                      )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[11px] font-semibold text-zinc-100">{tpl.label}</p>
+                      <p className="truncate text-[10px] text-zinc-500">{tpl.defaultText}</p>
                     </div>
-                  )}
-                </div>
+                    <span className="font-mono text-[9px] tabular-nums text-zinc-500 shrink-0">
+                      {tpl.duration.toFixed(1)}s
+                    </span>
+                  </div>
+                );
+              })}
 
-                <div className="flex flex-col gap-1 shrink-0 opacity-0 transition-opacity group-hover:opacity-100">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onAddMediaToTimeline(asset);
-                    }}
-                    className="studio-btn flex h-6 w-6 items-center justify-center rounded-md cursor-pointer"
-                    title="Zur Timeline hinzufügen"
-                  >
-                    <Plus className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteMedia(asset);
-                    }}
-                    className="studio-btn flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:text-rose-400 cursor-pointer"
-                    title="Aus Medienlager entfernen"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
+            {tplCat === 'subtitles' &&
+              SUBTITLE_STYLES.map((st) => (
+                <div
+                  key={st.id}
+                  draggable
+                  onDragStart={(e) =>
+                    setTemplateDragData(e, {
+                      kind: 'subtitle',
+                      id: st.id,
+                      label: `Untertitel · ${st.label}`,
+                      duration: 3,
+                      color: '#f59e0b',
+                    })
+                  }
+                  onDragEnd={clearActiveDragPayload}
+                  onDoubleClick={() =>
+                    onQuickApplyTemplate({
+                      kind: 'subtitle',
+                      id: st.id,
+                      label: `Untertitel · ${st.label}`,
+                      duration: 3,
+                      color: '#f59e0b',
+                    })
+                  }
+                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2.5 transition-transform duration-150 hover:-translate-y-0.5"
+                  title="Auf die Untertitel-Spur (oder eine beliebige Spur) ziehen"
+                >
+                  <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-300">
+                    <Subtitles className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[11px] font-semibold text-zinc-100">
+                      Untertitel · {st.label}
+                    </p>
+                    <p className="truncate text-[10px] text-zinc-500">3.0s Block einfügen</p>
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
+
+            {tplCat === 'color' &&
+              COLOR_PRESETS.map((preset) => (
+                <div
+                  key={preset.id}
+                  draggable
+                  onDragStart={(e) =>
+                    setTemplateDragData(e, {
+                      kind: 'color',
+                      id: preset.id,
+                      label: preset.label,
+                      color: '#a78bfa',
+                    })
+                  }
+                  onDragEnd={clearActiveDragPayload}
+                  onDoubleClick={() =>
+                    onQuickApplyTemplate({
+                      kind: 'color',
+                      id: preset.id,
+                      label: preset.label,
+                      color: '#a78bfa',
+                    })
+                  }
+                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                  title="Auf einen Video-Clip in der Timeline ziehen"
+                >
+                  <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-violet-500/15 text-violet-300">
+                    <Palette className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[11px] font-semibold text-zinc-100">{preset.label}</p>
+                    <p className="truncate text-[10px] text-zinc-500">Farbfilter-Preset</p>
+                  </div>
+                </div>
+              ))}
+
+            {tplCat === 'transitions' &&
+              TRANSITIONS.map((tr) => (
+                <div
+                  key={tr.id}
+                  draggable
+                  onDragStart={(e) =>
+                    setTemplateDragData(e, {
+                      kind: 'transition',
+                      id: tr.id,
+                      label: tr.label,
+                      color: '#6366f1',
+                    })
+                  }
+                  onDragEnd={clearActiveDragPayload}
+                  onDoubleClick={() =>
+                    onQuickApplyTemplate({
+                      kind: 'transition',
+                      id: tr.id,
+                      label: tr.label,
+                      color: '#6366f1',
+                    })
+                  }
+                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                  title="Auf einen Video-Clip in der Timeline ziehen"
+                >
+                  <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500/15 text-indigo-300">
+                    <Wand2 className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[11px] font-semibold text-zinc-100">{tr.label}</p>
+                    <p className="truncate text-[10px] text-zinc-500 capitalize">{tr.category}</p>
+                  </div>
+                </div>
+              ))}
+
+            {tplCat === 'audiofx' &&
+              AUDIO_FX_PRESETS.map((preset) => (
+                <div
+                  key={preset.id}
+                  draggable
+                  onDragStart={(e) =>
+                    setTemplateDragData(e, {
+                      kind: 'audiofx',
+                      id: preset.id,
+                      label: preset.label,
+                      color: '#2dd4bf',
+                    })
+                  }
+                  onDragEnd={clearActiveDragPayload}
+                  onDoubleClick={() =>
+                    onQuickApplyTemplate({
+                      kind: 'audiofx',
+                      id: preset.id,
+                      label: preset.label,
+                      color: '#2dd4bf',
+                    })
+                  }
+                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                  title="Auf einen Video- oder Audio-Clip in der Timeline ziehen"
+                >
+                  <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-teal-500/15 text-teal-300">
+                    <Music className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[11px] font-semibold text-zinc-100">{preset.label}</p>
+                    <p className="truncate text-[10px] text-zinc-500">Audio-Effekt-Preset</p>
+                  </div>
+                </div>
+              ))}
+
+            {tplCat === 'anim' &&
+              CLIP_ANIMATIONS.map((anim) => (
+                <div
+                  key={anim.id}
+                  draggable
+                  onDragStart={(e) =>
+                    setTemplateDragData(e, {
+                      kind: 'anim',
+                      id: anim.id,
+                      label: anim.label,
+                      color: '#f472b6',
+                    })
+                  }
+                  onDragEnd={clearActiveDragPayload}
+                  onDoubleClick={() =>
+                    onQuickApplyTemplate({
+                      kind: 'anim',
+                      id: anim.id,
+                      label: anim.label,
+                      color: '#f472b6',
+                    })
+                  }
+                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                  title="Auf einen Video-Clip in der Timeline ziehen"
+                >
+                  <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-pink-500/15 text-pink-300">
+                    <Sparkles className="h-3.5 w-3.5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[11px] font-semibold text-zinc-100">{anim.label}</p>
+                    <p className="truncate text-[10px] text-zinc-500">{anim.group}</p>
+                  </div>
+                </div>
+              ))}
           </div>
-        )}
-      </div>
-
-      {/* Subtle footer test-project trigger when media list already has items */}
-      {media.length > 0 && (
-        <div className="flex items-center justify-center px-3 py-1.5">
-          <button
-            type="button"
-            onClick={onGenerateDemo}
-            disabled={isGeneratingDemo}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium text-zinc-600 hover:text-zinc-300 transition-colors disabled:opacity-40 cursor-pointer"
-          >
-            <Sparkles className="h-2.5 w-2.5 opacity-60" />
-            {isGeneratingDemo ? 'Erstelle Testprojekt…' : 'Testprojekt'}
-          </button>
         </div>
       )}
     </aside>

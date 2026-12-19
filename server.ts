@@ -24,6 +24,7 @@ import {
 } from './server/ffmpegUtils';
 import { buildRenderCommand } from './server/renderPipeline';
 import { streamProjectArchive, unpackProjectArchive } from './server/projectArchive';
+import { importExternalProject } from './server/importers';
 
 ensureDataDirs();
 
@@ -118,7 +119,8 @@ const exportMimeByFormat: Record<'mp4' | 'mov' | 'mkv' | 'webm', string> = {
 app.use((req, res, next) => {
   if (
     (req.path.startsWith('/api/uploads/') && req.method === 'PUT') ||
-    (req.path === '/api/project/import' && req.method === 'PUT')
+    (req.path === '/api/project/import' && req.method === 'PUT') ||
+    (req.path === '/api/project/import-external' && req.method === 'PUT')
   ) {
     next();
     return;
@@ -986,6 +988,108 @@ app.put('/api/project/import', (req: Request, res: Response) => {
       if (!res.headersSent) {
         res.status(422).json({
           error: err instanceof Error ? err.message : '.qcs-Datei konnte nicht geöffnet werden.',
+        });
+      }
+    }
+  });
+});
+
+// ---- Externer Projekt-Import: Filmora (.wfp, .wfpbundle, .wve, .xml, .json) & Camtasia (.tscproj, .camproj, .cmproj) ----
+app.put('/api/project/import-external', (req: Request, res: Response) => {
+  const MAX_EXTERNAL_IMPORT_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+  const rawName = typeof req.query.filename === 'string' ? req.query.filename : 'projekt';
+  const safeOriginalName = sanitizeBaseName(rawName);
+  const ext = path.extname(safeOriginalName).toLowerCase();
+  const allowedProjectExts = new Set([
+    '.tscproj',
+    '.camproj',
+    '.cmproj',
+    '.wfp',
+    '.wfpbundle',
+    '.wve',
+    '.xml',
+    '.json',
+    '.zip',
+  ]);
+  if (ext && !allowedProjectExts.has(ext)) {
+    res.status(400).json({
+      error: `Dateityp „${ext}“ wird nicht unterstützt. Bitte Camtasia- (.tscproj, .camproj, .cmproj) oder Filmora-Projekt (.wfp, .wfpbundle, .wve, .xml, .json, .zip) wählen.`,
+    });
+    return;
+  }
+
+  const tempName = `extimp_${crypto.randomBytes(8).toString('hex')}${ext || '.bin'}`;
+  const tempPath = resolveInside(UPLOADS_DIR, tempName);
+  if (!tempPath) {
+    res.status(400).json({ error: 'Ungültiger Import-Pfad.' });
+    return;
+  }
+
+  let totalBytes = 0;
+  let aborted = false;
+  const ws = fs.createWriteStream(tempPath);
+
+  const cleanup = () => {
+    try {
+      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+    } catch {
+      // ignore
+    }
+  };
+
+  ws.on('error', (err) => {
+    if (aborted) return;
+    aborted = true;
+    cleanup();
+    if (!res.headersSent) res.status(500).json({ error: err.message });
+  });
+
+  req.on('data', (chunk: Buffer) => {
+    if (aborted) return;
+    totalBytes += chunk.length;
+    if (totalBytes > MAX_EXTERNAL_IMPORT_BYTES) {
+      aborted = true;
+      ws.destroy();
+      cleanup();
+      if (!res.headersSent) {
+        res.status(413).json({ error: 'Projektdatei überschreitet das Limit von 2 GiB.' });
+      }
+      return;
+    }
+    if (!ws.write(chunk)) {
+      req.pause();
+      ws.once('drain', () => {
+        if (!aborted) req.resume();
+      });
+    }
+  });
+
+  req.on('end', () => {
+    if (!aborted) ws.end();
+  });
+
+  req.on('error', (err) => {
+    if (aborted) return;
+    aborted = true;
+    ws.destroy();
+    cleanup();
+    if (!res.headersSent) res.status(500).json({ error: err.message });
+  });
+
+  ws.on('finish', async () => {
+    if (aborted) return;
+    try {
+      const result = await importExternalProject(tempPath, safeOriginalName);
+      cleanup();
+      res.json(result);
+    } catch (err) {
+      cleanup();
+      if (!res.headersSent) {
+        res.status(422).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Projektdatei konnte nicht analysiert werden.',
         });
       }
     }

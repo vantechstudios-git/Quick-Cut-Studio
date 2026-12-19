@@ -424,9 +424,19 @@ export const formatBytes = (bytes: number): string => {
   return `${value.toFixed(value >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
 };
 
+export const MIN_CLIP_SPEED = 0.25;
+export const MAX_CLIP_SPEED = 20;
+export const MAX_PREVIEW_PLAYBACK_RATE = 16;
+export const CLIP_SPEED_PRESETS = [0.5, 1, 2, 4, 8, 15, 20] as const;
+
+export const clampClipSpeed = (speed: number): number => {
+  const safe = Number.isFinite(speed) ? speed : 1;
+  return Math.max(MIN_CLIP_SPEED, Math.min(MAX_CLIP_SPEED, safe));
+};
+
 export const getClipDuration = (clip: { trimStart: number; trimEnd: number; speed: number }): number => {
   const sourceLen = Math.max(0.1, clip.trimEnd - clip.trimStart);
-  const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
+  const speed = clampClipSpeed(clip.speed || 1);
   return sourceLen / speed;
 };
 

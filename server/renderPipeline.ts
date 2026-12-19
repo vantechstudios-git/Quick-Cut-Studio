@@ -340,7 +340,7 @@ export function buildRenderCommand(
   };
 
   const getClipDur = (c: { trimStart: number; trimEnd: number; speed: number }) =>
-    Math.max(0.1, (c.trimEnd - c.trimStart) / Math.max(0.25, Math.min(4, c.speed || 1)));
+    Math.max(0.1, (c.trimEnd - c.trimStart) / Math.max(0.25, Math.min(20, c.speed || 1)));
 
   let totalDuration = 0;
   for (const c of project.clips) {
@@ -413,7 +413,7 @@ export function buildRenderCommand(
       const clip = primaryClips[i];
       const inIdx = inputIndexByClip.get(clip.id)!;
       const dur = getClipDur(clip);
-      const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
+      const speed = Math.max(0.25, Math.min(20, clip.speed || 1));
       const colorFilters = getColorFilterChain(clip);
       const rawLabel = `p_raw_${i}`;
       const fitLabel = `p_fit_${i}`;
@@ -511,7 +511,7 @@ export function buildRenderCommand(
       const clip = clips[i];
       const inIdx = inputIndexByClip.get(clip.id)!;
       const dur = getClipDur(clip);
-      const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
+      const speed = Math.max(0.25, Math.min(20, clip.speed || 1));
       const start = Math.max(0, clip.start);
       const end = start + dur;
       const scaleVal = Math.max(0.1, Math.min(3.0, clip.scale || 1));

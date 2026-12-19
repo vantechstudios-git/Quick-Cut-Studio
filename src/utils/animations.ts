@@ -1,4 +1,4 @@
-import type { ClipAnimationType, KeyframeEasing, KeyframeProperty, PopupItem, TransitionType, VideoClip } from '../types';
+import type { ClipAnimationType, ClipKeyframe, KeyframeEasing, KeyframeProperty, PopupItem, TransitionType, VideoClip } from '../types';
 
 export interface AnimTransform {
   offsetX: number; // fraction of canvas width
@@ -117,14 +117,17 @@ export function computeClipAnimTransform(clip: VideoClip, localTime: number, cli
   return res;
 }
 
-export function buildCssFilter(clip: VideoClip): string {
+export function buildCssFilter(
+  clip: VideoClip,
+  overrides?: Partial<Pick<VideoClip, 'brightness' | 'contrast' | 'saturation' | 'blur'>>
+): string {
   const parts: string[] = [];
-  const brightness = 1 + (clip.brightness || 0);
-  const contrast = clip.contrast ?? 1;
-  const saturation = clip.saturation ?? 1;
+  const brightness = 1 + ((overrides?.brightness ?? clip.brightness) || 0);
+  const contrast = overrides?.contrast ?? clip.contrast ?? 1;
+  const saturation = overrides?.saturation ?? clip.saturation ?? 1;
   const sepia = Math.max(0, Math.min(1, clip.sepia ?? (clip.colorPreset === 'vintage' ? 0.38 : 0)));
   const hue = Number.isFinite(clip.hue) ? (clip.hue ?? 0) : 0;
-  const blur = Math.max(0, Math.min(20, clip.blur ?? 0));
+  const blur = Math.max(0, Math.min(20, overrides?.blur ?? clip.blur ?? 0));
 
   if (Math.abs(brightness - 1) > 0.005) parts.push(`brightness(${brightness.toFixed(3)})`);
   if (Math.abs(contrast - 1) > 0.005) parts.push(`contrast(${contrast.toFixed(3)})`);
@@ -145,22 +148,70 @@ function applyKfEasing(t: number, easing: KeyframeEasing): number {
   return c;
 }
 
+export const KF_TIME_EPS = 0.08;
+
+export interface EvaluatedKeyframes {
+  xPct: number;
+  yPct: number;
+  scale: number;
+  rotation: number;
+  opacity: number;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  vignette: number;
+  blur: number;
+}
+
+export const ALL_KF_PROPS: KeyframeProperty[] = [
+  'xPct',
+  'yPct',
+  'scale',
+  'rotation',
+  'opacity',
+  'brightness',
+  'contrast',
+  'saturation',
+  'vignette',
+  'blur',
+];
+
+export const TRANSFORM_KF_PROPS: KeyframeProperty[] = [
+  'xPct',
+  'yPct',
+  'scale',
+  'rotation',
+  'opacity',
+];
+
+export const COLOR_KF_PROPS: KeyframeProperty[] = [
+  'brightness',
+  'contrast',
+  'saturation',
+  'vignette',
+  'blur',
+];
+
 export function evaluateClipKeyframes(
   clip: VideoClip,
   localTime: number
-): { xPct: number; yPct: number; scale: number; rotation: number; opacity: number } {
-  const base = {
+): EvaluatedKeyframes {
+  const base: EvaluatedKeyframes = {
     xPct: clip.xPct,
     yPct: clip.yPct,
     scale: clip.scale,
     rotation: clip.rotation,
     opacity: clip.opacity ?? 1,
+    brightness: clip.brightness ?? 0,
+    contrast: clip.contrast ?? 1,
+    saturation: clip.saturation ?? 1,
+    vignette: clip.vignette ?? 0,
+    blur: clip.blur ?? 0,
   };
   const kfs = clip.keyframes;
   if (!kfs || kfs.length === 0) return base;
 
-  const props: KeyframeProperty[] = ['xPct', 'yPct', 'scale', 'rotation', 'opacity'];
-  for (const prop of props) {
+  for (const prop of ALL_KF_PROPS) {
     const list = kfs.filter((k) => k.property === prop).sort((a, b) => a.time - b.time);
     if (list.length === 0) continue;
     if (localTime <= list[0].time) {
@@ -183,6 +234,115 @@ export function evaluateClipKeyframes(
     }
   }
   return base;
+}
+
+export type KeyframeDiamondState = 'none' | 'on' | 'between';
+
+export function getKeyframeState(
+  clip: VideoClip,
+  localTime: number,
+  prop: KeyframeProperty
+): KeyframeDiamondState {
+  const list = (clip.keyframes ?? []).filter((k) => k.property === prop);
+  if (list.length === 0) return 'none';
+  if (list.some((k) => Math.abs(k.time - localTime) <= KF_TIME_EPS)) return 'on';
+  return 'between';
+}
+
+export function getKeyframeTimes(clip: VideoClip, props?: KeyframeProperty[]): number[] {
+  const kfs = clip.keyframes ?? [];
+  const filtered = props ? kfs.filter((k) => props.includes(k.property)) : kfs;
+  const sorted = filtered.map((k) => k.time).sort((a, b) => a - b);
+  const unique: number[] = [];
+  for (const t of sorted) {
+    if (unique.length === 0 || Math.abs(t - unique[unique.length - 1]) > KF_TIME_EPS) {
+      unique.push(t);
+    }
+  }
+  return unique;
+}
+
+export function upsertKeyframeList(
+  existing: ClipKeyframe[],
+  time: number,
+  property: KeyframeProperty,
+  value: number,
+  easing: KeyframeEasing = 'ease-in-out'
+): ClipKeyframe[] {
+  const roundedT = Math.round(Math.max(0, time) * 100) / 100;
+  const idx = existing.findIndex(
+    (k) => k.property === property && Math.abs(k.time - roundedT) <= KF_TIME_EPS
+  );
+  let next: ClipKeyframe[];
+  if (idx >= 0) {
+    next = existing.map((k, i) => (i === idx ? { ...k, time: roundedT, value, easing } : k));
+  } else {
+    next = [
+      ...existing,
+      {
+        id: `kf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        time: roundedT,
+        property,
+        value,
+        easing,
+      },
+    ];
+  }
+  next.sort((a, b) => a.time - b.time);
+  return next;
+}
+
+export function toggleKeyframeList(
+  existing: ClipKeyframe[],
+  time: number,
+  property: KeyframeProperty,
+  value: number,
+  easing: KeyframeEasing = 'ease-in-out'
+): ClipKeyframe[] {
+  const hasOn = existing.some(
+    (k) => k.property === property && Math.abs(k.time - time) <= KF_TIME_EPS
+  );
+  if (hasOn) {
+    return existing.filter(
+      (k) => !(k.property === property && Math.abs(k.time - time) <= KF_TIME_EPS)
+    );
+  }
+  return upsertKeyframeList(existing, time, property, value, easing);
+}
+
+/**
+ * Filmora-style auto-keyframe patch builder:
+ * If a property in `values` already has keyframes on `clip`, moving the slider or
+ * dragging on the canvas updates/adds a keyframe at `localTime` instead of overwriting
+ * the clip's static base value.
+ */
+export function buildAutoKeyframePatch(
+  clip: VideoClip,
+  localTime: number,
+  values: Partial<Record<KeyframeProperty, number>>,
+  easing: KeyframeEasing = 'ease-in-out'
+): Partial<VideoClip> {
+  const kfs = clip.keyframes ?? [];
+  const patch: Partial<VideoClip> = {};
+  let nextKfs = kfs;
+  let kfsChanged = false;
+
+  for (const [rawKey, val] of Object.entries(values)) {
+    if (val === undefined) continue;
+    const prop = rawKey as KeyframeProperty;
+    const isAnimated = kfs.some((k) => k.property === prop);
+    if (isAnimated) {
+      nextKfs = upsertKeyframeList(nextKfs, localTime, prop, val, easing);
+      kfsChanged = true;
+    } else {
+      (patch as Record<string, number>)[prop] = val;
+    }
+  }
+
+  if (kfsChanged) {
+    patch.keyframes = nextKfs;
+  }
+  return patch;
 }
 
 export function renderTransitionFrame(

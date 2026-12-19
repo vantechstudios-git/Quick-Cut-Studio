@@ -6,7 +6,9 @@ import {
   ChevronRight,
   Copy,
   Download,
+  FileArchive,
   FileJson,
+  FileWarning,
   FolderOpen,
   HardDrive,
   Loader2,
@@ -24,18 +26,25 @@ import {
 } from 'lucide-react';
 import {
   ASPECT_RATIOS,
+  AUDIO_FX_PRESETS,
+  CLIP_ANIMATIONS,
+  COLOR_PRESETS,
+  DEFAULT_AUDIO_FX,
   formatTimecode,
   getClipDuration,
   getProjectDuration,
+  POPUP_TEMPLATES,
   type PopupTemplateDef,
 } from './catalog';
 import { ExportModal } from './components/ExportModal';
 import { Inspector, type InspectorTab } from './components/Inspector';
 import { MediaBin, type ActiveUpload } from './components/MediaBin';
 import { PreviewCanvas } from './components/PreviewCanvas';
+import { ProjectImportModal } from './components/ProjectImportModal';
 import { SettingsView } from './components/SettingsView';
 import { SplashIntro } from './components/SplashIntro';
 import { Timeline } from './components/Timeline';
+import type { ProjectImportResult } from './types/projectImport';
 import {
   applyDesignCssVars,
   DEFAULT_SETTINGS,
@@ -49,16 +58,20 @@ import {
 import type {
   AspectRatioId,
   AudioClip,
+  ClipAnimationType,
   EncoderAvailability,
   FitMode,
   MediaAsset,
   PopupItem,
   ProjectState,
   SubtitleItem,
+  SubtitleStyleId,
   TimelineClip,
   Track,
+  TransitionType,
   VideoClip,
 } from './types';
+import type { TemplateDragPayload } from './utils/dnd';
 import {
   isDesktopApp,
   windowClose,
@@ -188,6 +201,9 @@ export default function App() {
   const [includeAllMediaOnSave, setIncludeAllMediaOnSave] = useState(false);
   const [isArchivingProject, setIsArchivingProject] = useState(false);
   const [isImportingArchive, setIsImportingArchive] = useState(false);
+  const [externalImportOpen, setExternalImportOpen] = useState(false);
+  const [reportViewOnly, setReportViewOnly] = useState(false);
+  const [lastImportReport, setLastImportReport] = useState<ProjectImportResult | null>(null);
   const previewStageRef = useRef<HTMLDivElement | null>(null);
   const saveMenuRef = useRef<HTMLDivElement | null>(null);
   const projectFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -796,6 +812,8 @@ export default function App() {
 
   const addMediaToTimeline = useCallback(
     (asset: MediaAsset, targetTrackId?: string, startOverride?: number) => {
+      let createdId: string | null = null;
+      let redirectedNote: string | null = null;
       snapshotHistory();
       setProject((prev) => {
         const videoTracks = prev.tracks
@@ -805,13 +823,30 @@ export default function App() {
           .filter((t) => t.kind === 'audio')
           .sort((a, b) => a.order - b.order);
 
-        const trId =
-          targetTrackId ||
-          (asset.type === 'video' ? videoTracks[0]?.id : audioTracks[0]?.id);
-        if (!trId) return prev;
+        let targetTrack = targetTrackId
+          ? prev.tracks.find((t) => t.id === targetTrackId)
+          : undefined;
 
-        const targetTrack = prev.tracks.find((t) => t.id === trId);
-        const existingOnTrack = prev.clips.filter((c) => c.trackId === trId);
+        if (!targetTrack) {
+          targetTrack = asset.type === 'video' ? videoTracks[0] : audioTracks[0];
+        } else if (asset.type === 'audio' && targetTrack.kind === 'video') {
+          const fallback = audioTracks.find((t) => !t.locked) ?? audioTracks[0];
+          if (fallback) {
+            targetTrack = fallback;
+            redirectedNote = `Audio wurde auf „${fallback.name}“ abgelegt.`;
+          }
+        }
+        if (!targetTrack) return prev;
+
+        if (asset.type === 'video' && targetTrack.kind === 'audio' && !asset.hasAudio) {
+          const fallback = videoTracks.find((t) => !t.locked) ?? videoTracks[0];
+          if (fallback) {
+            targetTrack = fallback;
+            redirectedNote = `Clip ohne Tonspur – auf „${fallback.name}“ abgelegt.`;
+          }
+        }
+
+        const existingOnTrack = prev.clips.filter((c) => c.trackId === targetTrack!.id);
         const defaultStart =
           existingOnTrack.length > 0
             ? Math.max(...existingOnTrack.map((c) => c.start + getClipDuration(c)))
@@ -819,16 +854,24 @@ export default function App() {
         const start = startOverride !== undefined ? startOverride : defaultStart;
 
         const newClip =
-          targetTrack?.kind === 'audio' || asset.type === 'audio'
-            ? makeAudioClip(asset, trId, start)
-            : makeVideoClip(asset, trId, start, (targetTrack?.order ?? 0) > 0);
+          targetTrack.kind === 'audio' || asset.type === 'audio'
+            ? makeAudioClip(asset, targetTrack.id, start)
+            : makeVideoClip(asset, targetTrack.id, start, targetTrack.order > 0);
 
-        setSelectedClipIds([newClip.id]);
+        createdId = newClip.id;
         return { ...prev, clips: [...prev.clips, newClip] };
       });
+      if (createdId) {
+        setSelectedClipIds([createdId]);
+        setSelectedPopupId(null);
+        setSelectedSubtitleId(null);
+      }
+      if (redirectedNote) {
+        showToast(redirectedNote, 'info');
+      }
       setRenderVersion((v) => v + 1);
     },
-    [snapshotHistory]
+    [showToast, snapshotHistory]
   );
 
   const handleDropMediaOnTrack = useCallback(
@@ -1081,9 +1124,9 @@ export default function App() {
   );
 
   // Subtitles & Pop-ups helpers
-  const addSubtitleItem = useCallback(() => {
+  const addSubtitleItem = useCallback((styleOverride?: SubtitleStyleId, startOverride?: number) => {
     snapshotHistory();
-    const start = Math.round(playheadRef.current * 100) / 100;
+    const start = Math.round((startOverride !== undefined ? startOverride : playheadRef.current) * 100) / 100;
     const item: SubtitleItem = {
       id: `sub_${Date.now()}`,
       start,
@@ -1092,18 +1135,25 @@ export default function App() {
     };
     setProject((prev) => ({
       ...prev,
-      subtitles: { ...prev.subtitles, enabled: true, showTrack: true, items: [...prev.subtitles.items, item] },
+      subtitles: {
+        ...prev.subtitles,
+        enabled: true,
+        showTrack: true,
+        ...(styleOverride ? { style: styleOverride } : {}),
+        items: [...prev.subtitles.items, item],
+      },
     }));
     setSelectedClipIds([]);
     setSelectedPopupId(null);
     setSelectedSubtitleId(item.id);
     setInspectorTab('subtitles');
+    if (startOverride !== undefined) seekTo(start + 0.15);
     setRenderVersion((v) => v + 1);
-  }, [snapshotHistory]);
+  }, [seekTo, snapshotHistory]);
 
-  const addPopup = useCallback((template?: PopupTemplateDef) => {
+  const addPopup = useCallback((template?: PopupTemplateDef, startOverride?: number) => {
     snapshotHistory();
-    const start = Math.round(playheadRef.current * 100) / 100;
+    const start = Math.round((startOverride !== undefined ? startOverride : playheadRef.current) * 100) / 100;
     const item: PopupItem = template
       ? {
           id: `pop_${Date.now()}`,
@@ -1138,8 +1188,118 @@ export default function App() {
     setSelectedSubtitleId(null);
     setSelectedPopupId(item.id);
     setInspectorTab('popups');
+    if (startOverride !== undefined) seekTo(start + 0.15);
     setRenderVersion((v) => v + 1);
-  }, [snapshotHistory]);
+  }, [seekTo, snapshotHistory]);
+
+  const handleDropTemplateOnTimeline = useCallback(
+    (payload: TemplateDragPayload, ctx: { trackId?: string; clipId?: string; time: number }) => {
+      if (payload.kind === 'popup') {
+        const tpl = POPUP_TEMPLATES.find((p) => p.id === payload.id);
+        addPopup(tpl, ctx.time);
+        showToast(`Pop-up „${tpl?.label ?? payload.label}“ bei ${formatTimecode(ctx.time)} eingefügt.`);
+        return;
+      }
+
+      if (payload.kind === 'subtitle') {
+        addSubtitleItem(payload.id as SubtitleStyleId, ctx.time);
+        showToast(`Untertitel (${payload.label}) bei ${formatTimecode(ctx.time)} eingefügt.`);
+        return;
+      }
+
+      const targetClipId = ctx.clipId ?? selectedClipIds[0];
+      const clip = targetClipId
+        ? projectRef.current.clips.find((c) => c.id === targetClipId)
+        : undefined;
+      if (!clip) {
+        showToast('Ziehe diese Vorlage direkt auf einen passenden Clip.', 'info');
+        return;
+      }
+
+      if (payload.kind === 'color') {
+        if (clip.kind !== 'video') {
+          showToast('Farbfilter können nur auf Video-Clips angewendet werden.', 'info');
+          return;
+        }
+        const preset = COLOR_PRESETS.find((p) => p.id === payload.id);
+        if (!preset) return;
+        updateClip(
+          clip.id,
+          {
+            colorPreset: preset.id,
+            brightness: preset.brightness,
+            contrast: preset.contrast,
+            saturation: preset.saturation,
+            sharpness: preset.sharpness,
+            vignette: preset.vignette,
+            sepia: preset.sepia ?? 0,
+            hue: preset.hue ?? 0,
+            blur: preset.blur ?? 0,
+          },
+          true
+        );
+        setSelectedClipIds([clip.id]);
+        setSelectedPopupId(null);
+        setSelectedSubtitleId(null);
+        setInspectorTab('color');
+        showToast(`Farbfilter „${preset.label}“ angewendet.`);
+        return;
+      }
+
+      if (payload.kind === 'transition') {
+        if (clip.kind !== 'video') {
+          showToast('Übergänge können nur auf Video-Clips angewendet werden.', 'info');
+          return;
+        }
+        updateClip(clip.id, { transitionIn: payload.id as TransitionType }, true);
+        setSelectedClipIds([clip.id]);
+        setSelectedPopupId(null);
+        setSelectedSubtitleId(null);
+        setInspectorTab('fx');
+        showToast(`Übergang „${payload.label}“ angewendet.`);
+        return;
+      }
+
+      if (payload.kind === 'anim') {
+        if (clip.kind !== 'video') {
+          showToast('Animationen können nur auf Video-Clips angewendet werden.', 'info');
+          return;
+        }
+        const anim = CLIP_ANIMATIONS.find((a) => a.id === payload.id);
+        if (!anim) return;
+        updateClip(clip.id, { animIn: anim.id as ClipAnimationType }, true);
+        setSelectedClipIds([clip.id]);
+        setSelectedPopupId(null);
+        setSelectedSubtitleId(null);
+        setInspectorTab('fx');
+        showToast(`Animation „${anim.label}“ angewendet.`);
+        return;
+      }
+
+      if (payload.kind === 'audiofx') {
+        const preset = AUDIO_FX_PRESETS.find((p) => p.id === payload.id);
+        if (!preset) return;
+        updateClip(
+          clip.id,
+          { audioFx: { ...DEFAULT_AUDIO_FX, ...preset.fx, preset: preset.id } },
+          true
+        );
+        setSelectedClipIds([clip.id]);
+        setSelectedPopupId(null);
+        setSelectedSubtitleId(null);
+        setInspectorTab('audio');
+        showToast(`Audio-Preset „${preset.label}“ angewendet.`);
+      }
+    },
+    [addPopup, addSubtitleItem, selectedClipIds, showToast, updateClip]
+  );
+
+  const handleQuickApplyTemplate = useCallback(
+    (payload: Omit<TemplateDragPayload, 'type'>) => {
+      handleDropTemplateOnTimeline({ type: 'template', ...payload }, { time: playheadRef.current });
+    },
+    [handleDropTemplateOnTimeline]
+  );
 
   // Compact .qcs project archive save / open / local snapshot
   const handleSaveProjectArchive = useCallback(async () => {
@@ -1542,6 +1702,44 @@ export default function App() {
                   <span>{isImportingArchive ? 'Entpacke…' : 'Projekt öffnen (.qcs)'}</span>
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSaveMenuOpen(false);
+                    setReportViewOnly(false);
+                    setExternalImportOpen(true);
+                  }}
+                  className="studio-btn flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold cursor-pointer"
+                >
+                  <FileArchive className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                  <div className="min-w-0">
+                    <div>Filmora / Camtasia importieren…</div>
+                    <div className="text-[9px] font-normal text-zinc-500">
+                      .tscproj, .camproj, .wfp, .wfpbundle
+                    </div>
+                  </div>
+                </button>
+
+                {lastImportReport && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSaveMenuOpen(false);
+                      setReportViewOnly(true);
+                      setExternalImportOpen(true);
+                    }}
+                    className="studio-btn flex w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-[11px] font-semibold text-amber-200 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <FileWarning className="h-3.5 w-3.5 shrink-0" />
+                      Letzter Import-Bericht
+                    </span>
+                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9px]">
+                      {lastImportReport.issues.length}
+                    </span>
+                  </button>
+                )}
+
                 <div className="pt-1 flex gap-1.5">
                   <button
                     type="button"
@@ -1573,6 +1771,21 @@ export default function App() {
               </div>
             )}
           </div>
+
+          {lastImportReport && (
+            <button
+              type="button"
+              onClick={() => {
+                setReportViewOnly(true);
+                setExternalImportOpen(true);
+              }}
+              className="studio-btn hidden lg:flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 whitespace-nowrap cursor-pointer"
+              title="Import-Bericht anzeigen & zu Stellen springen"
+            >
+              <FileWarning className="h-3.5 w-3.5 text-amber-300" />
+              <span>Bericht ({lastImportReport.issues.length})</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1708,7 +1921,8 @@ export default function App() {
               setSelectedPopupId(null);
               setInspectorTab('subtitles');
             }}
-            onAddPopup={() => addPopup()}
+            onAddPopup={(tpl) => addPopup(tpl)}
+            onQuickApplyTemplate={handleQuickApplyTemplate}
             onGenerateProxy={handleGenerateProxy}
             onDeleteProxy={handleDeleteProxy}
           />
@@ -1832,6 +2046,8 @@ export default function App() {
             renderVersion={renderVersion}
             seekVersion={seekVersion}
             renderEngine={settings.workflow.renderEngine}
+            isFullscreen={isPreviewFullscreen}
+            onToggleFullscreen={togglePreviewFullscreen}
           />
         </div>
 
@@ -1977,6 +2193,7 @@ export default function App() {
           setRenderVersion((v) => v + 1);
         }}
         onDropMediaOnTrack={handleDropMediaOnTrack}
+        onDropTemplateOnTimeline={handleDropTemplateOnTimeline}
       />
     </div>
   ) : null;
@@ -2101,6 +2318,28 @@ export default function App() {
             encoder: settings.workflow.defaultExportEncoder,
             qualityPreset: settings.workflow.defaultExportQuality,
           }}
+        />
+
+        <ProjectImportModal
+          open={externalImportOpen}
+          onClose={() => setExternalImportOpen(false)}
+          existingMedia={project.media}
+          initialReport={reportViewOnly ? lastImportReport : null}
+          isReportViewOnly={reportViewOnly}
+          onApplyImport={(importedProject, report) => {
+            snapshotHistory();
+            setProject(importedProject);
+            setLastImportReport(report);
+            setSelectedClipIds([]);
+            setSelectedPopupId(null);
+            setSelectedSubtitleId(null);
+            setRenderVersion((v) => v + 1);
+            seekTo(0);
+            showToast(
+              `„${importedProject.name}“ importiert (${importedProject.clips.length} Clips, ${report.issues.length} Hinweise im Bericht).`
+            );
+          }}
+          onJumpToTime={(timeSec) => seekTo(timeSec)}
         />
 
         {/* Soft Floating Toast */}
