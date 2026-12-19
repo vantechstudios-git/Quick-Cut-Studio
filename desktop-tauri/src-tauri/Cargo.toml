@@ -1,8 +1,8 @@
 [package]
 name = "vantech-quick-cut"
 version = "1.0.0"
-description = "Vantech Quick Cut Studio – ressourcenschonender Multi-Track-Videoeditor"
-authors = ["Vantech"]
+description = "Vantech Studios Quick Cut Studio – ressourcenschonender Multi-Track-Videoeditor"
+authors = ["Vantech Studios"]
 edition = "2021"
 
 [build-dependencies]

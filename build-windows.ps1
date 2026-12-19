@@ -1,8 +1,8 @@
 #requires -Version 5.1
 <#
-  Quick Cut Studio (Vantech) — Zentrales Windows-Installer-Build-Skript
-  Holt automatisch alle benötigten Abhängigkeiten (Node.js, Rust, FFmpeg, FFprobe,
-  portable Node-Runtime, App-Icons), bündelt Frontend + Backend und baut den
+  Quick Cut Studio (Vantech Studios) - Zentrales Windows-Installer-Build-Skript
+  Holt automatisch alle benoetigten Abhaengigkeiten (Node.js, Rust, FFmpeg, FFprobe,
+  portable Node-Runtime, App-Icons), buendelt Frontend + Backend und baut den
   fertigen Windows-Installer (.exe NSIS & .msi) mit eigener frameless Titelleiste.
 #>
 
@@ -51,10 +51,10 @@ function Ensure-Command([string]$CmdName, [string]$WingetId, [string]$Label) {
   }
 
   if (-not (Get-Command 'winget' -ErrorAction SilentlyContinue)) {
-    throw "$Label wurde nicht gefunden und 'winget' ist nicht verfügbar. Bitte installiere $Label manuell und starte das Skript erneut."
+    throw "$Label wurde nicht gefunden und 'winget' ist nicht verfuegbar. Bitte installiere $Label manuell und starte das Skript erneut."
   }
 
-  Write-Info "$Label fehlt — wird über winget installiert ($WingetId)..."
+  Write-Info "$Label fehlt - wird ueber winget installiert ($WingetId)..."
   & winget install -e --id $WingetId --accept-source-agreements --accept-package-agreements
   if ($LASTEXITCODE -ne 0) {
     throw "Installation von $Label fehlgeschlagen (Exit-Code $LASTEXITCODE)."
@@ -62,7 +62,7 @@ function Ensure-Command([string]$CmdName, [string]$WingetId, [string]$Label) {
 
   Refresh-EnvPath
   if (-not (Get-Command $CmdName -ErrorAction SilentlyContinue)) {
-    throw "$Label wurde installiert, ist aber noch nicht im PATH. Bitte schließe dieses Fenster und starte build-windows.bat erneut."
+    throw "$Label wurde installiert, ist aber noch nicht im PATH. Bitte schliesse dieses Fenster und starte build-windows.bat erneut."
   }
   Write-Ok "$Label installiert."
 }
@@ -71,7 +71,7 @@ function Download-File([string]$Url, [string]$Destination) {
   Write-Info "Lade herunter: $Url"
   Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing
   if (-not (Test-Path $Destination) -or (Get-Item $Destination).Length -lt 1024) {
-    throw "Download unvollständig oder leer: $Url"
+    throw "Download unvollstaendig oder leer: $Url"
   }
 }
 
@@ -140,13 +140,13 @@ function New-VantechIconPng([string]$OutputPath) {
 
 try {
   Write-Host "=========================================================" -ForegroundColor DarkGray
-  Write-Host "  Vantech Quick Cut Studio — Windows Installer Build" -ForegroundColor White
+  Write-Host "  Vantech Studios Quick Cut Studio - Windows Installer Build" -ForegroundColor White
   Write-Host "=========================================================" -ForegroundColor DarkGray
 
   New-Item -ItemType Directory -Force -Path $BinariesDir, $ResourcesDir, $IconsDir, $TempDir | Out-Null
 
-  # 1. Voraussetzungen prüfen / installieren
-  Write-Step '1/7' 'Systemvoraussetzungen prüfen (Node.js LTS, Rust, C++ Build Tools)'
+  # 1. Voraussetzungen pruefen / installieren
+  Write-Step '1/7' 'Systemvoraussetzungen pruefen (Node.js LTS, Rust, C++ Build Tools)'
   Ensure-Command 'node'   'OpenJS.NodeJS.LTS' 'Node.js LTS'
   Ensure-Command 'rustup' 'Rustlang.Rustup'   'Rust (rustup)'
 
@@ -166,14 +166,14 @@ try {
   }
   if (-not $hasMsvc) {
     Write-Host "    HINWEIS: Visual Studio C++ Build Tools wurden nicht automatisch erkannt." -ForegroundColor Yellow
-    Write-Host "    Falls der Rust-Build fehlschlägt, installiere sie mit:" -ForegroundColor Yellow
+    Write-Host "    Falls der Rust-Build fehlschlaegt, installiere sie mit:" -ForegroundColor Yellow
     Write-Host "    winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override `"--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended`"" -ForegroundColor DarkYellow
   } else {
     Write-Ok 'Visual Studio C++ Build Tools gefunden.'
   }
 
   # 2. Frontend installieren & bauen
-  Write-Step '2/7' 'Frontend-Abhängigkeiten installieren & Produktions-Build erstellen'
+  Write-Step '2/7' 'Frontend-Abhaengigkeiten installieren & Produktions-Build erstellen'
   Push-Location $RootDir
   try {
     & npm install --no-audit --no-fund
@@ -186,8 +186,8 @@ try {
   }
   Write-Ok 'Frontend nach dist/ gebaut.'
 
-  # 3. Frontend + Server-Backend in Tauri-Ressourcen bündeln
-  Write-Step '3/7' 'Backend (server.ts) bündeln und dist/ als Ressource verpacken'
+  # 3. Frontend + Server-Backend in Tauri-Ressourcen buendeln
+  Write-Step '3/7' 'Backend (server.ts) buendeln und dist/ als Ressource verpacken'
   $distTarget = Join-Path $ResourcesDir 'dist'
   if (Test-Path $distTarget) {
     Remove-Item -Path $distTarget -Recurse -Force
@@ -198,14 +198,14 @@ try {
   Push-Location $RootDir
   try {
     & npx --yes esbuild server.ts --bundle --platform=node --format=cjs --outfile="$serverOut" --external:vite
-    if ($LASTEXITCODE -ne 0) { throw 'esbuild-Bündelung von server.ts fehlgeschlagen.' }
+    if ($LASTEXITCODE -ne 0) { throw 'esbuild-Buendelung von server.ts fehlgeschlagen.' }
   } finally {
     Pop-Location
   }
   Write-Ok "server.cjs & resources/dist/ bereit."
 
   # 4. Statische FFmpeg & FFprobe Windows-Sidecars herunterladen
-  Write-Step '4/7' 'FFmpeg & FFprobe Sidecars prüfen / herunterladen (inkl. NVENC, AMF, QSV)'
+  Write-Step '4/7' 'FFmpeg & FFprobe Sidecars pruefen / herunterladen (inkl. NVENC, AMF, QSV)'
   $ffmpegTarget  = Join-Path $BinariesDir 'ffmpeg-x86_64-pc-windows-msvc.exe'
   $ffprobeTarget = Join-Path $BinariesDir 'ffprobe-x86_64-pc-windows-msvc.exe'
 
@@ -228,7 +228,7 @@ try {
   }
 
   # 5. Portable Node.js-Runtime als Sidecar herunterladen (Endnutzer braucht kein Node)
-  Write-Step '5/7' 'Portable Node.js-Runtime als Sidecar prüfen / herunterladen'
+  Write-Step '5/7' 'Portable Node.js-Runtime als Sidecar pruefen / herunterladen'
   $nodeTarget = Join-Path $BinariesDir 'node-x86_64-pc-windows-msvc.exe'
   if ($ForceRedownload -or -not (Test-Path $nodeTarget)) {
     $nodeVersion = 'v22.14.0'
@@ -255,11 +255,11 @@ try {
   }
 
   # 6. App-Icons erzeugen (falls icon.ico fehlt)
-  Write-Step '6/7' 'Vantech QC App-Icons prüfen / erzeugen'
+  Write-Step '6/7' 'Vantech Studios QC App-Icons pruefen / erzeugen'
   $iconIco = Join-Path $IconsDir 'icon.ico'
   if ($ForceRedownload -or -not (Test-Path $iconIco)) {
     $sourcePng = Join-Path $TempDir 'qc-icon-512.png'
-    Write-Info 'Erzeuge 512x512 Vantech QC Quell-Icon...'
+    Write-Info 'Erzeuge 512x512 Vantech Studios QC Quell-Icon...'
     New-VantechIconPng $sourcePng
     Push-Location $TauriDir
     try {
@@ -268,7 +268,7 @@ try {
     } finally {
       Pop-Location
     }
-    Write-Ok 'Icon-Set (icon.ico & PNG-Größen) erstellt.'
+    Write-Ok 'Icon-Set (icon.ico & PNG-Groessen) erstellt.'
   } else {
     Write-Ok 'Icon-Set bereits vorhanden.'
   }

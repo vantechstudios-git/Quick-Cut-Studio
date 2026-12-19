@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title Quick Cut Studio — Windows Installer Build
+title Quick Cut Studio - Windows Installer Build
 cd /d "%~dp0"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0build-windows.ps1" %*
 set "EXIT_CODE=%ERRORLEVEL%"

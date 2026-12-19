@@ -69,7 +69,7 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
       }`}
       onClick={finish}
       role="presentation"
-      aria-label="Vantech Quick Cut Studio Intro"
+      aria-label="Vantech Studios Quick Cut Studio Intro"
     >
       {/* Top & bottom obsidian shutter panels that glide apart to reveal the live studio */}
       <div
@@ -83,7 +83,7 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
         }`}
       />
 
-      {/* Subtle ambient glow behind the Vantech mark */}
+      {/* Subtle ambient glow behind the Vantech Studios mark */}
       <div
         className={`pointer-events-none absolute left-1/2 top-1/2 h-[420px] w-[620px] -translate-x-1/2 -translate-y-1/2 rounded-full transition-opacity duration-500 ${
           isReveal ? 'opacity-0' : 'opacity-100'
@@ -95,7 +95,7 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
         }}
       />
 
-      {/* Crisp fast woosh light sweep passing BEHIND the Vantech logo */}
+      {/* Crisp fast woosh light sweep passing BEHIND the Vantech Studios logo */}
       <div
         className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-300 ${
           isReveal ? 'opacity-0' : 'opacity-100'
@@ -119,71 +119,30 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
         />
       </div>
 
-      {/* Foreground Vantech Emblem & Wordmark */}
+      {/* Foreground Vantech Studios Emblem & Wordmark */}
       <div
-        className={`relative z-10 flex flex-col items-center gap-4 ${
+        className={`relative z-10 flex flex-col items-center gap-3 ${
           isReveal ? 'qc-vantech-out' : 'qc-vantech-in'
         }`}
       >
-        <div className="relative flex h-20 w-20 items-center justify-center">
-          {/* Outer soft ring pulse during woosh */}
-          <div
-            className={`absolute inset-0 rounded-[24px] transition-all duration-700 ${
-              isWooshOrLater ? 'scale-125 opacity-0' : 'scale-100 opacity-50'
-            }`}
-            style={{
-              boxShadow: '0 0 0 1.5px var(--qc-accent-ring), 0 0 32px var(--qc-accent-glow)',
-            }}
-          />
-          <div
-            className="flex h-20 w-20 items-center justify-center rounded-[22px] bg-[#12121a]/95"
-            style={{
-              boxShadow:
-                '0 22px 48px rgba(0,0,0,0.75), 0 4px 14px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.1)',
-            }}
-          >
-            {/* Geometric Vantech V-Blade Logo */}
-            <svg
-              viewBox="0 0 64 64"
-              className="h-12 w-12"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              aria-hidden="true"
-            >
-              <path
-                d="M11 14L27.2 50H34.5L19.8 14H11Z"
-                fill="url(#vt_left)"
-              />
-              <path
-                d="M53 14L35.4 50H28.4L44.2 14H53Z"
-                fill="url(#vt_right)"
-              />
-              <path
-                d="M32 34L40.5 14H46.2L34.4 41.2L32 34Z"
-                fill="var(--qc-accent)"
-                opacity="0.92"
-              />
-              <defs>
-                <linearGradient id="vt_left" x1="11" y1="14" x2="34.5" y2="50" gradientUnits="userSpaceOnUse">
-                  <stop stopColor="#FFFFFF" />
-                  <stop offset="1" stopColor="#A1A1B5" />
-                </linearGradient>
-                <linearGradient id="vt_right" x1="53" y1="14" x2="28.4" y2="50" gradientUnits="userSpaceOnUse">
-                  <stop stopColor="#E4E4F0" />
-                  <stop offset="1" stopColor="#7C7C96" />
-                </linearGradient>
-              </defs>
-            </svg>
-          </div>
-        </div>
+        <img
+          src="/assets/aistudio/vantechstudios4_0776ccd6.png"
+          alt="Vantech Studios Logo"
+          className="h-36 w-36 sm:h-40 sm:w-40 object-contain select-none"
+          style={{
+            filter:
+              'drop-shadow(0 0 2px rgba(255, 255, 255, 0.52)) drop-shadow(0 0 22px rgba(255, 255, 255, 0.18)) drop-shadow(0 16px 34px rgba(0, 0, 0, 0.72))',
+          }}
+          draggable={false}
+        />
 
         <div className="flex flex-col items-center gap-1.5 text-center">
           <div className="flex items-baseline gap-2">
             <span
-              className="text-[28px] font-extrabold tracking-[0.26em] text-zinc-50 pl-[0.26em]"
+              className="text-[26px] font-extrabold tracking-[0.22em] text-zinc-50 pl-[0.22em]"
               style={{ fontFamily: 'var(--font-display)' }}
             >
-              VANTECH
+              VANTECH STUDIOS
             </span>
           </div>
           <div className="flex items-center gap-2.5 text-[11px] font-semibold tracking-[0.22em] text-zinc-400 uppercase pl-[0.22em]">
