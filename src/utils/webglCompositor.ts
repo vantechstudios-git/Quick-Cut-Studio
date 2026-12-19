@@ -1,0 +1,505 @@
+import type { TransitionType, VideoClip } from '../types';
+
+const VERT_SRC = `#version 300 es
+in vec2 a_pos;
+out vec2 v_uv;
+void main() {
+  v_uv = a_pos * 0.5 + 0.5;
+  v_uv.y = 1.0 - v_uv.y;
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+}
+`;
+
+// GPU color grading + vignette shader
+const GRADE_FRAG_SRC = `#version 300 es
+precision mediump float;
+in vec2 v_uv;
+uniform sampler2D u_tex;
+uniform float u_brightness;
+uniform float u_contrast;
+uniform float u_saturation;
+uniform float u_sepia;
+uniform float u_hueRad;
+uniform float u_invert;
+uniform float u_vignette;
+uniform float u_opacity;
+out vec4 outColor;
+
+vec3 applyHue(vec3 col, float angle) {
+  float cosA = cos(angle);
+  float sinA = sin(angle);
+  vec3 k = vec3(0.57735);
+  return col * cosA + cross(k, col) * sinA + k * dot(k, col) * (1.0 - cosA);
+}
+
+void main() {
+  vec4 src = texture(u_tex, v_uv);
+  vec3 col = src.rgb;
+
+  col = col * (1.0 + u_brightness);
+  col = (col - 0.5) * u_contrast + 0.5;
+
+  float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  col = mix(vec3(luma), col, u_saturation);
+
+  if (u_sepia > 0.005) {
+    vec3 sep = vec3(
+      dot(col, vec3(0.393, 0.769, 0.189)),
+      dot(col, vec3(0.349, 0.686, 0.168)),
+      dot(col, vec3(0.272, 0.534, 0.131))
+    );
+    col = mix(col, sep, u_sepia);
+  }
+
+  if (abs(u_hueRad) > 0.005) {
+    col = applyHue(col, u_hueRad);
+  }
+
+  if (u_invert > 0.5) {
+    col = 1.0 - col;
+  }
+
+  if (u_vignette > 0.02) {
+    vec2 d = v_uv - 0.5;
+    float r = length(d) * 1.45;
+    float vig = smoothstep(0.35, 1.15, r);
+    col *= (1.0 - vig * min(0.88, u_vignette * 0.88));
+  }
+
+  col = clamp(col, 0.0, 1.0);
+  outColor = vec4(col, src.a * u_opacity);
+}
+`;
+
+// GPU transition shader (mode IDs mapped cleanly from TransitionType)
+const TRANS_FRAG_SRC = `#version 300 es
+precision mediump float;
+in vec2 v_uv;
+uniform sampler2D u_from;
+uniform sampler2D u_to;
+uniform float u_progress;
+uniform float u_aspect;
+uniform int u_mode;
+out vec4 outColor;
+
+float easeInOutQuad(float p) {
+  return p < 0.5 ? 2.0 * p * p : 1.0 - pow(-2.0 * p + 2.0, 2.0) / 2.0;
+}
+
+vec4 sampleClamped(sampler2D tex, vec2 uv) {
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.035, 0.035, 0.043, 1.0);
+  return texture(tex, uv);
+}
+
+void main() {
+  float p = clamp(u_progress, 0.0, 1.0);
+  float e = easeInOutQuad(p);
+  vec2 uv = v_uv;
+  vec4 a = texture(u_from, uv);
+  vec4 b = texture(u_to, uv);
+
+  // 0: fade / dissolve
+  if (u_mode == 0) {
+    outColor = mix(a, b, e);
+    return;
+  }
+  // 1: fadeblack
+  if (u_mode == 1) {
+    if (p < 0.5) outColor = mix(a, vec4(0.0, 0.0, 0.0, 1.0), p * 2.0);
+    else outColor = mix(vec4(0.0, 0.0, 0.0, 1.0), b, (p - 0.5) * 2.0);
+    return;
+  }
+  // 2: fadewhite
+  if (u_mode == 2) {
+    if (p < 0.5) outColor = mix(a, vec4(1.0), p * 2.0);
+    else outColor = mix(vec4(1.0), b, (p - 0.5) * 2.0);
+    return;
+  }
+  // 3: fadegrays
+  if (u_mode == 3) {
+    vec4 mixC = mix(a, b, e);
+    float gray = dot(mixC.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float amt = sin(p * 3.1415926);
+    outColor = vec4(mix(mixC.rgb, vec3(gray), amt), 1.0);
+    return;
+  }
+  // 4: slideleft / smoothleft
+  if (u_mode == 4) {
+    vec2 fUv = vec2(uv.x + e, uv.y);
+    vec2 tUv = vec2(uv.x - (1.0 - e), uv.y);
+    outColor = (uv.x < 1.0 - e) ? sampleClamped(u_from, fUv) : sampleClamped(u_to, tUv);
+    return;
+  }
+  // 5: slideright / smoothright
+  if (u_mode == 5) {
+    vec2 fUv = vec2(uv.x - e, uv.y);
+    vec2 tUv = vec2(uv.x + (1.0 - e), uv.y);
+    outColor = (uv.x > e) ? sampleClamped(u_from, fUv) : sampleClamped(u_to, tUv);
+    return;
+  }
+  // 6: slideup / smoothup
+  if (u_mode == 6) {
+    vec2 fUv = vec2(uv.x, uv.y + e);
+    vec2 tUv = vec2(uv.x, uv.y - (1.0 - e));
+    outColor = (uv.y < 1.0 - e) ? sampleClamped(u_from, fUv) : sampleClamped(u_to, tUv);
+    return;
+  }
+  // 7: slidedown / smoothdown
+  if (u_mode == 7) {
+    vec2 fUv = vec2(uv.x, uv.y - e);
+    vec2 tUv = vec2(uv.x, uv.y + (1.0 - e));
+    outColor = (uv.y > e) ? sampleClamped(u_from, fUv) : sampleClamped(u_to, tUv);
+    return;
+  }
+  // 8: wipeleft
+  if (u_mode == 8) {
+    float mask = smoothstep(1.0 - p - 0.015, 1.0 - p + 0.015, uv.x);
+    outColor = mix(a, b, mask);
+    return;
+  }
+  // 9: wiperight
+  if (u_mode == 9) {
+    float mask = 1.0 - smoothstep(p - 0.015, p + 0.015, uv.x);
+    outColor = mix(a, b, mask);
+    return;
+  }
+  // 10: wipeup
+  if (u_mode == 10) {
+    float mask = smoothstep(1.0 - p - 0.015, 1.0 - p + 0.015, uv.y);
+    outColor = mix(a, b, mask);
+    return;
+  }
+  // 11: wipedown
+  if (u_mode == 11) {
+    float mask = 1.0 - smoothstep(p - 0.015, p + 0.015, uv.y);
+    outColor = mix(a, b, mask);
+    return;
+  }
+  // 12: circleopen
+  if (u_mode == 12) {
+    vec2 d = (uv - 0.5) * vec2(u_aspect, 1.0);
+    float maxR = length(vec2(0.5 * u_aspect, 0.5)) * 1.05;
+    float r = e * maxR;
+    float mask = 1.0 - smoothstep(r - 0.02, r + 0.02, length(d));
+    outColor = mix(a, b, mask);
+    return;
+  }
+  // 13: circleclose
+  if (u_mode == 13) {
+    vec2 d = (uv - 0.5) * vec2(u_aspect, 1.0);
+    float maxR = length(vec2(0.5 * u_aspect, 0.5)) * 1.05;
+    float r = (1.0 - e) * maxR;
+    float mask = 1.0 - smoothstep(r - 0.02, r + 0.02, length(d));
+    outColor = mix(b, a, mask);
+    return;
+  }
+  // 14: radial
+  if (u_mode == 14) {
+    vec2 d = uv - 0.5;
+    float ang = atan(d.y, d.x) + 1.5707963;
+    if (ang < 0.0) ang += 6.2831853;
+    float frac = ang / 6.2831853;
+    float mask = 1.0 - smoothstep(e - 0.01, e + 0.01, frac);
+    outColor = mix(a, b, mask);
+    return;
+  }
+  // 15: zoomin
+  if (u_mode == 15) {
+    float sA = 1.0 + e * 0.65;
+    vec2 uvA = (uv - 0.5) / sA + 0.5;
+    outColor = mix(sampleClamped(u_from, uvA), b, e);
+    return;
+  }
+  // 16: pixelize (true GPU mosaic!)
+  if (u_mode == 16) {
+    float amt = sin(p * 3.1415926);
+    float cells = mix(420.0, 20.0, amt);
+    vec2 grid = vec2(cells * u_aspect, cells);
+    vec2 puv = (floor(uv * grid) + 0.5) / grid;
+    outColor = mix(texture(u_from, puv), texture(u_to, puv), e);
+    return;
+  }
+  // 17: distance
+  if (u_mode == 17) {
+    vec2 uvA = (uv - 0.5) / max(0.2, 1.0 - e * 0.25) + 0.5;
+    vec2 uvB = (uv - 0.5) / (1.25 - e * 0.25) + 0.5;
+    outColor = mix(sampleClamped(u_from, uvA), sampleClamped(u_to, uvB), e);
+    return;
+  }
+  // 18: horzopen
+  if (u_mode == 18) {
+    float dist = abs(uv.x - 0.5) * 2.0;
+    float mask = 1.0 - smoothstep(e - 0.015, e + 0.015, dist);
+    outColor = mix(a, b, mask);
+    return;
+  }
+  // 19: vertopen
+  if (u_mode == 19) {
+    float dist = abs(uv.y - 0.5) * 2.0;
+    float mask = 1.0 - smoothstep(e - 0.015, e + 0.015, dist);
+    outColor = mix(a, b, mask);
+    return;
+  }
+
+  outColor = mix(a, b, e);
+}
+`;
+
+const GPU_TRANSITION_MODE: Partial<Record<TransitionType, number>> = {
+  fade: 0,
+  dissolve: 0,
+  fadeblack: 1,
+  fadewhite: 2,
+  fadegrays: 3,
+  slideleft: 4,
+  smoothleft: 4,
+  slideright: 5,
+  smoothright: 5,
+  slideup: 6,
+  smoothup: 6,
+  slidedown: 7,
+  smoothdown: 7,
+  wipeleft: 8,
+  wiperight: 9,
+  wipeup: 10,
+  wipedown: 11,
+  circleopen: 12,
+  circleclose: 13,
+  radial: 14,
+  zoomin: 15,
+  pixelize: 16,
+  distance: 17,
+  horzopen: 18,
+  vertopen: 19,
+};
+
+function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
+  const sh = gl.createShader(type);
+  if (!sh) return null;
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+    gl.deleteShader(sh);
+    return null;
+  }
+  return sh;
+}
+
+function linkProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: string): WebGLProgram | null {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+  if (!vs || !fs) return null;
+  const prog = gl.createProgram();
+  if (!prog) return null;
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    gl.deleteProgram(prog);
+    return null;
+  }
+  return prog;
+}
+
+export class WebGLCompositor {
+  public readonly canvas: HTMLCanvasElement;
+  private gl: WebGL2RenderingContext | null = null;
+  private gradeProg: WebGLProgram | null = null;
+  private transProg: WebGLProgram | null = null;
+  private vao: WebGLVertexArrayObject | null = null;
+  private texA: WebGLTexture | null = null;
+  private texB: WebGLTexture | null = null;
+  private ready = false;
+  public rendererName = 'Canvas2D';
+
+  constructor() {
+    this.canvas = document.createElement('canvas');
+    this.init();
+  }
+
+  private init(): void {
+    try {
+      const gl = this.canvas.getContext('webgl2', {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: false,
+        powerPreference: 'high-performance',
+        preserveDrawingBuffer: true,
+      });
+      if (!gl) return;
+
+      const gradeProg = linkProgram(gl, VERT_SRC, GRADE_FRAG_SRC);
+      const transProg = linkProgram(gl, VERT_SRC, TRANS_FRAG_SRC);
+      if (!gradeProg || !transProg) return;
+
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      const vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+        gl.STATIC_DRAW
+      );
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+      const makeTex = () => {
+        const t = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        return t;
+      };
+
+      this.texA = makeTex();
+      this.texB = makeTex();
+      this.gl = gl;
+      this.gradeProg = gradeProg;
+      this.transProg = transProg;
+      this.vao = vao;
+      this.ready = true;
+
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      this.rendererName = dbg
+        ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || 'WebGL2 GPU')
+        : 'WebGL2 GPU';
+    } catch {
+      this.ready = false;
+    }
+  }
+
+  public isAvailable(): boolean {
+    return this.ready && this.gl !== null && !this.gl.isContextLost();
+  }
+
+  public supportsTransition(type: TransitionType): boolean {
+    return this.isAvailable() && GPU_TRANSITION_MODE[type] !== undefined;
+  }
+
+  public gradeSource(
+    source: TexImageSource,
+    w: number,
+    h: number,
+    clip: VideoClip
+  ): HTMLCanvasElement | null {
+    const gl = this.gl;
+    if (!this.isAvailable() || !gl || !this.gradeProg || !this.texA || !this.vao) return null;
+    if ((clip.blur ?? 0) > 0.1) return null; // keep blur on Canvas2D filter path
+
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
+
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(this.gradeProg);
+    gl.bindVertexArray(this.vao);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.texA);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+
+    gl.uniform1i(gl.getUniformLocation(this.gradeProg, 'u_tex'), 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_brightness'), clip.brightness || 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_contrast'), clip.contrast ?? 1);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_saturation'), clip.saturation ?? 1);
+    gl.uniform1f(
+      gl.getUniformLocation(this.gradeProg, 'u_sepia'),
+      Math.max(0, Math.min(1, clip.sepia ?? (clip.colorPreset === 'vintage' ? 0.38 : 0)))
+    );
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_hueRad'), ((clip.hue ?? 0) * Math.PI) / 180);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_invert'), clip.invert ? 1 : 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_vignette'), clip.vignette || 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_opacity'), 1);
+
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    return this.canvas;
+  }
+
+  public renderTransition(
+    fromCanvas: HTMLCanvasElement,
+    toCanvas: HTMLCanvasElement,
+    w: number,
+    h: number,
+    type: TransitionType,
+    progress: number
+  ): HTMLCanvasElement | null {
+    const gl = this.gl;
+    const mode = GPU_TRANSITION_MODE[type];
+    if (
+      !this.isAvailable() ||
+      mode === undefined ||
+      !gl ||
+      !this.transProg ||
+      !this.texA ||
+      !this.texB ||
+      !this.vao
+    ) {
+      return null;
+    }
+
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
+
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0.035, 0.035, 0.043, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(this.transProg);
+    gl.bindVertexArray(this.vao);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.texA);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, fromCanvas);
+
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.texB);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, toCanvas);
+
+    gl.uniform1i(gl.getUniformLocation(this.transProg, 'u_from'), 0);
+    gl.uniform1i(gl.getUniformLocation(this.transProg, 'u_to'), 1);
+    gl.uniform1f(gl.getUniformLocation(this.transProg, 'u_progress'), Math.max(0, Math.min(1, progress)));
+    gl.uniform1f(gl.getUniformLocation(this.transProg, 'u_aspect'), w / Math.max(1, h));
+    gl.uniform1i(gl.getUniformLocation(this.transProg, 'u_mode'), mode);
+
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    return this.canvas;
+  }
+
+  public dispose(): void {
+    const gl = this.gl;
+    if (!gl) return;
+    if (this.gradeProg) gl.deleteProgram(this.gradeProg);
+    if (this.transProg) gl.deleteProgram(this.transProg);
+    if (this.texA) gl.deleteTexture(this.texA);
+    if (this.texB) gl.deleteTexture(this.texB);
+    if (this.vao) gl.deleteVertexArray(this.vao);
+    this.gl = null;
+    this.ready = false;
+  }
+}
+
+export function detectWebGL2Info(): { supported: boolean; renderer: string } {
+  try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2');
+    if (!gl) return { supported: false, renderer: 'Nicht verfügbar (Canvas2D Fallback)' };
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = dbg
+      ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || 'WebGL2 GPU')
+      : 'WebGL2 GPU';
+    const loseExt = gl.getExtension('WEBGL_lose_context');
+    loseExt?.loseContext();
+    return { supported: true, renderer };
+  } catch {
+    return { supported: false, renderer: 'Nicht verfügbar (Canvas2D Fallback)' };
+  }
+}

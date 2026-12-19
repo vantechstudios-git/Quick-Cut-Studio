@@ -1,0 +1,556 @@
+import type {
+  AspectRatioId,
+  ExportCodec,
+  ExportEncoder,
+  ExportFormat,
+  ExportFps,
+  ExportQualityPreset,
+  ExportResolution,
+  FitMode,
+} from './types';
+
+export type HotkeyAction =
+  | 'playPause'
+  | 'split'
+  | 'razor'
+  | 'delete'
+  | 'undo'
+  | 'duplicate'
+  | 'stepBack'
+  | 'stepForward'
+  | 'jumpStart'
+  | 'toggleSnap'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'openExport'
+  | 'openSettings';
+
+export type AccentId = 'rose' | 'indigo' | 'teal' | 'amber' | 'sky' | 'violet';
+export type SurfaceThemeId = 'midnight' | 'obsidian' | 'slate' | 'espresso';
+export type RadiusId = 'sharp' | 'studio' | 'soft';
+export type ShadowDepthId = 'subtle' | 'normal' | 'deep';
+export type PanelKey = 'media' | 'preview' | 'inspector';
+export type PlaybackEndBehavior = 'stop-reset' | 'loop' | 'stop-end';
+
+export interface DesignSettings {
+  accent: AccentId;
+  surface: SurfaceThemeId;
+  radius: RadiusId;
+  shadowDepth: ShadowDepthId;
+  uiScale: number;
+  reducedMotion: boolean;
+  showShortcutHints: boolean;
+}
+
+export interface LayoutSettings {
+  panelOrder: [PanelKey, PanelKey, PanelKey];
+  headerPosition: 'top' | 'bottom';
+  timelinePosition: 'bottom' | 'top';
+  mediaWidth: number;
+  inspectorWidth: number;
+  timelineHeight: number;
+  panelGap: number;
+  showMedia: boolean;
+  showInspector: boolean;
+  showTimeline: boolean;
+  showTransport: boolean;
+}
+
+export interface WorkflowSettings {
+  defaultAspectRatio: AspectRatioId;
+  defaultFitMode: FitMode;
+  defaultPxPerSec: number;
+  defaultSnapping: boolean;
+  autoPlaceFirstImport: boolean;
+  stepSeconds: number;
+  playbackEndBehavior: PlaybackEndBehavior;
+  defaultExportFormat: ExportFormat;
+  defaultExportResolution: ExportResolution;
+  defaultExportFps: ExportFps;
+  defaultExportCodec: ExportCodec;
+  defaultExportEncoder: ExportEncoder;
+  defaultExportQuality: ExportQualityPreset;
+  renderEngine: 'webgl2' | 'canvas2d';
+  autoGenerateProxy: boolean;
+}
+
+export interface AppSettings {
+  hotkeys: Record<HotkeyAction, string>;
+  design: DesignSettings;
+  layout: LayoutSettings;
+  workflow: WorkflowSettings;
+}
+
+export const SETTINGS_STORAGE_KEY = 'quickcut.settings.v1';
+
+export interface HotkeyMeta {
+  id: HotkeyAction;
+  label: string;
+  description: string;
+  category: 'Wiedergabe' | 'Schnitt' | 'Ansicht' | 'Studio';
+}
+
+export const HOTKEY_META: HotkeyMeta[] = [
+  { id: 'playPause', label: 'Abspielen / Pause', description: 'Wiedergabe starten oder anhalten', category: 'Wiedergabe' },
+  { id: 'stepBack', label: 'Schritt zurück', description: 'Playhead um einen kleinen Schritt zurück', category: 'Wiedergabe' },
+  { id: 'stepForward', label: 'Schritt vorwärts', description: 'Playhead um einen kleinen Schritt vorwärts', category: 'Wiedergabe' },
+  { id: 'jumpStart', label: 'Zum Anfang', description: 'Playhead direkt auf 00:00.00 setzen', category: 'Wiedergabe' },
+  { id: 'split', label: 'Clip teilen', description: 'Ausgewählten Clip am Playhead schneiden', category: 'Schnitt' },
+  { id: 'razor', label: 'Rasierklinge', description: 'Klingen-Werkzeug ein- oder ausschalten', category: 'Schnitt' },
+  { id: 'delete', label: 'Auswahl löschen', description: 'Clips, Pop-up oder Untertitel entfernen', category: 'Schnitt' },
+  { id: 'duplicate', label: 'Duplizieren', description: 'Ausgewählte Clips dahinter kopieren', category: 'Schnitt' },
+  { id: 'undo', label: 'Rückgängig', description: 'Letzte Änderung zurücknehmen', category: 'Schnitt' },
+  { id: 'toggleSnap', label: 'Einrasten', description: 'Magnetisches Snapping umschalten', category: 'Ansicht' },
+  { id: 'zoomIn', label: 'Reinzoomen', description: 'Timeline-Skala vergrößern', category: 'Ansicht' },
+  { id: 'zoomOut', label: 'Rauszoomen', description: 'Timeline-Skala verkleinern', category: 'Ansicht' },
+  { id: 'openExport', label: 'Export öffnen', description: 'Export-Dialog sofort aufrufen', category: 'Studio' },
+  { id: 'openSettings', label: 'Einstellungen', description: 'Zwischen Studio und Settings wechseln', category: 'Studio' },
+];
+
+export const DEFAULT_HOTKEYS: Record<HotkeyAction, string> = {
+  playPause: 'Space',
+  split: 'S',
+  razor: 'B',
+  delete: 'Delete',
+  undo: 'Ctrl+Z',
+  duplicate: 'Ctrl+D',
+  stepBack: 'ArrowLeft',
+  stepForward: 'ArrowRight',
+  jumpStart: 'Home',
+  toggleSnap: 'N',
+  zoomIn: '=',
+  zoomOut: '-',
+  openExport: 'Ctrl+E',
+  openSettings: 'Ctrl+,',
+};
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  hotkeys: { ...DEFAULT_HOTKEYS },
+  design: {
+    accent: 'rose',
+    surface: 'midnight',
+    radius: 'studio',
+    shadowDepth: 'normal',
+    uiScale: 1,
+    reducedMotion: false,
+    showShortcutHints: true,
+  },
+  layout: {
+    panelOrder: ['media', 'preview', 'inspector'],
+    headerPosition: 'top',
+    timelinePosition: 'bottom',
+    mediaWidth: 272,
+    inspectorWidth: 320,
+    timelineHeight: 292,
+    panelGap: 10,
+    showMedia: true,
+    showInspector: true,
+    showTimeline: true,
+    showTransport: true,
+  },
+  workflow: {
+    defaultAspectRatio: '16:9',
+    defaultFitMode: 'contain',
+    defaultPxPerSec: 72,
+    defaultSnapping: true,
+    autoPlaceFirstImport: true,
+    stepSeconds: 0.1,
+    playbackEndBehavior: 'stop-reset',
+    defaultExportFormat: 'mp4',
+    defaultExportResolution: '1080p',
+    defaultExportFps: 30,
+    defaultExportCodec: 'h264',
+    defaultExportEncoder: 'auto',
+    defaultExportQuality: 'high',
+    renderEngine: 'webgl2',
+    autoGenerateProxy: false,
+  },
+};
+
+export interface AccentSpec {
+  id: AccentId;
+  label: string;
+  swatch: string;
+  strong: string;
+  soft: string;
+  text: string;
+  glow: string;
+  ring: string;
+}
+
+export const ACCENT_SPECS: AccentSpec[] = [
+  {
+    id: 'rose',
+    label: 'Studio Rose',
+    swatch: '#f43f5e',
+    strong: '#e11d48',
+    soft: 'rgba(244, 63, 94, 0.18)',
+    text: '#fda4af',
+    glow: 'rgba(244, 63, 94, 0.36)',
+    ring: 'rgba(244, 63, 94, 0.32)',
+  },
+  {
+    id: 'indigo',
+    label: 'Indigo',
+    swatch: '#6366f1',
+    strong: '#4f46e5',
+    soft: 'rgba(99, 102, 241, 0.18)',
+    text: '#a5b4fc',
+    glow: 'rgba(99, 102, 241, 0.36)',
+    ring: 'rgba(99, 102, 241, 0.34)',
+  },
+  {
+    id: 'teal',
+    label: 'Smaragd',
+    swatch: '#14b8a6',
+    strong: '#0d9488',
+    soft: 'rgba(20, 184, 166, 0.18)',
+    text: '#5eead4',
+    glow: 'rgba(20, 184, 166, 0.34)',
+    ring: 'rgba(20, 184, 166, 0.34)',
+  },
+  {
+    id: 'amber',
+    label: 'Bernstein',
+    swatch: '#f59e0b',
+    strong: '#d97706',
+    soft: 'rgba(245, 158, 11, 0.18)',
+    text: '#fcd34d',
+    glow: 'rgba(245, 158, 11, 0.34)',
+    ring: 'rgba(245, 158, 11, 0.34)',
+  },
+  {
+    id: 'sky',
+    label: 'Himmel',
+    swatch: '#0ea5e9',
+    strong: '#0284c7',
+    soft: 'rgba(14, 165, 233, 0.18)',
+    text: '#7dd3fc',
+    glow: 'rgba(14, 165, 233, 0.34)',
+    ring: 'rgba(14, 165, 233, 0.34)',
+  },
+  {
+    id: 'violet',
+    label: 'Violett',
+    swatch: '#8b5cf6',
+    strong: '#7c3aed',
+    soft: 'rgba(139, 92, 246, 0.18)',
+    text: '#c4b5fd',
+    glow: 'rgba(139, 92, 246, 0.36)',
+    ring: 'rgba(139, 92, 246, 0.34)',
+  },
+];
+
+export interface SurfaceSpec {
+  id: SurfaceThemeId;
+  label: string;
+  description: string;
+  appBg: string;
+  panelBg: string;
+  surfaceBg: string;
+  wellBg: string;
+  btnBg: string;
+  btnHover: string;
+  popoverBg: string;
+}
+
+export const SURFACE_SPECS: SurfaceSpec[] = [
+  {
+    id: 'midnight',
+    label: 'Mitternacht',
+    description: 'Kühles Studio-Schwarzblau',
+    appBg: '#0b0b10',
+    panelBg: '#121218',
+    surfaceBg: '#181822',
+    wellBg: '#0d0d13',
+    btnBg: '#1b1b26',
+    btnHover: '#232332',
+    popoverBg: '#16161f',
+  },
+  {
+    id: 'obsidian',
+    label: 'Obsidian',
+    description: 'Tiefdunkler OLED-Kontrast',
+    appBg: '#060608',
+    panelBg: '#0d0d10',
+    surfaceBg: '#141419',
+    wellBg: '#07070a',
+    btnBg: '#18181f',
+    btnHover: '#22222c',
+    popoverBg: '#121217',
+  },
+  {
+    id: 'slate',
+    label: 'Schiefer',
+    description: 'Sanftes Blau-Grau',
+    appBg: '#0a1019',
+    panelBg: '#111a27',
+    surfaceBg: '#172233',
+    wellBg: '#0b121d',
+    btnBg: '#1b283b',
+    btnHover: '#24344c',
+    popoverBg: '#141e2d',
+  },
+  {
+    id: 'espresso',
+    label: 'Graphit Warm',
+    description: 'Warmes dunkles Atelier',
+    appBg: '#0f0d0c',
+    panelBg: '#171412',
+    surfaceBg: '#201c19',
+    wellBg: '#0d0b0a',
+    btnBg: '#24201c',
+    btnHover: '#2e2924',
+    popoverBg: '#1c1816',
+  },
+];
+
+export interface LayoutPreset {
+  id: string;
+  label: string;
+  description: string;
+  patch: Partial<LayoutSettings>;
+}
+
+export const LAYOUT_PRESETS: LayoutPreset[] = [
+  {
+    id: 'standard',
+    label: 'Standard',
+    description: 'Medien links, Vorschau mittig, Inspector rechts',
+    patch: {
+      panelOrder: ['media', 'preview', 'inspector'],
+      headerPosition: 'top',
+      timelinePosition: 'bottom',
+      mediaWidth: 272,
+      inspectorWidth: 320,
+      timelineHeight: 292,
+      panelGap: 10,
+      showMedia: true,
+      showInspector: true,
+      showTimeline: true,
+      showTransport: true,
+    },
+  },
+  {
+    id: 'right-media',
+    label: 'Inspector links',
+    description: 'Bearbeitung links, Vorschau mittig, Medien rechts',
+    patch: {
+      panelOrder: ['inspector', 'preview', 'media'],
+      headerPosition: 'top',
+      timelinePosition: 'bottom',
+      mediaWidth: 268,
+      inspectorWidth: 320,
+      timelineHeight: 280,
+      panelGap: 10,
+      showMedia: true,
+      showInspector: true,
+      showTimeline: true,
+      showTransport: true,
+    },
+  },
+  {
+    id: 'reels',
+    label: 'Hochformat / Reels',
+    description: 'Medien & Inspector links neben großer Vorschau',
+    patch: {
+      panelOrder: ['media', 'inspector', 'preview'],
+      headerPosition: 'top',
+      timelinePosition: 'bottom',
+      mediaWidth: 240,
+      inspectorWidth: 290,
+      timelineHeight: 240,
+      panelGap: 10,
+      showMedia: true,
+      showInspector: true,
+      showTimeline: true,
+      showTransport: true,
+    },
+  },
+  {
+    id: 'timeline-top',
+    label: 'Timeline oben',
+    description: 'Schnittspuren direkt oben, Vorschau darunter',
+    patch: {
+      panelOrder: ['media', 'preview', 'inspector'],
+      headerPosition: 'top',
+      timelinePosition: 'top',
+      mediaWidth: 260,
+      inspectorWidth: 300,
+      timelineHeight: 250,
+      panelGap: 10,
+      showMedia: true,
+      showInspector: true,
+      showTimeline: true,
+      showTransport: true,
+    },
+  },
+  {
+    id: 'cinema',
+    label: 'Kino-Fokus',
+    description: 'Maximale Vorschau mit kompakter Timeline',
+    patch: {
+      panelOrder: ['media', 'preview', 'inspector'],
+      headerPosition: 'top',
+      timelinePosition: 'bottom',
+      mediaWidth: 224,
+      inspectorWidth: 264,
+      timelineHeight: 205,
+      panelGap: 8,
+      showMedia: false,
+      showInspector: true,
+      showTimeline: true,
+      showTransport: true,
+    },
+  },
+];
+
+export function applyDesignCssVars(design: DesignSettings): void {
+  const root = document.documentElement;
+  const accent = ACCENT_SPECS.find((a) => a.id === design.accent) ?? ACCENT_SPECS[0];
+  const surface = SURFACE_SPECS.find((s) => s.id === design.surface) ?? SURFACE_SPECS[0];
+  const radiusPx = design.radius === 'sharp' ? 8 : design.radius === 'soft' ? 22 : 16;
+  const shadowAlpha = design.shadowDepth === 'subtle' ? 0.34 : design.shadowDepth === 'deep' ? 0.78 : 0.56;
+
+  root.style.setProperty('--qc-app-bg', surface.appBg);
+  root.style.setProperty('--qc-panel-bg', surface.panelBg);
+  root.style.setProperty('--qc-surface-bg', surface.surfaceBg);
+  root.style.setProperty('--qc-well-bg', surface.wellBg);
+  root.style.setProperty('--qc-btn-bg', surface.btnBg);
+  root.style.setProperty('--qc-btn-hover', surface.btnHover);
+  root.style.setProperty('--qc-popover-bg', surface.popoverBg);
+
+  root.style.setProperty('--qc-accent', accent.swatch);
+  root.style.setProperty('--qc-accent-strong', accent.strong);
+  root.style.setProperty('--qc-accent-soft', accent.soft);
+  root.style.setProperty('--qc-accent-text', accent.text);
+  root.style.setProperty('--qc-accent-glow', accent.glow);
+  root.style.setProperty('--qc-accent-ring', accent.ring);
+
+  root.style.setProperty('--qc-radius', `${radiusPx}px`);
+  root.style.setProperty('--qc-shadow-alpha', String(shadowAlpha));
+  root.style.fontSize = `${Math.round(design.uiScale * 100)}%`;
+
+  if (design.reducedMotion) {
+    root.dataset.reducedMotion = 'true';
+  } else {
+    delete root.dataset.reducedMotion;
+  }
+}
+
+export function loadAppSettings(): AppSettings {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return structuredClone(DEFAULT_SETTINGS);
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const mergedOrder: PanelKey[] = Array.isArray(parsed.layout?.panelOrder)
+      ? parsed.layout!.panelOrder.filter(
+          (k): k is PanelKey => k === 'media' || k === 'preview' || k === 'inspector'
+        )
+      : [];
+    const validOrder: [PanelKey, PanelKey, PanelKey] =
+      mergedOrder.length === 3 && new Set(mergedOrder).size === 3
+        ? [mergedOrder[0], mergedOrder[1], mergedOrder[2]]
+        : ['media', 'preview', 'inspector'];
+
+    return {
+      hotkeys: { ...DEFAULT_HOTKEYS, ...(parsed.hotkeys ?? {}) },
+      design: {
+        accent: parsed.design?.accent ?? DEFAULT_SETTINGS.design.accent,
+        surface: parsed.design?.surface ?? DEFAULT_SETTINGS.design.surface,
+        radius: parsed.design?.radius ?? DEFAULT_SETTINGS.design.radius,
+        shadowDepth: parsed.design?.shadowDepth ?? DEFAULT_SETTINGS.design.shadowDepth,
+        uiScale:
+          typeof parsed.design?.uiScale === 'number'
+            ? Math.max(0.88, Math.min(1.12, parsed.design.uiScale))
+            : DEFAULT_SETTINGS.design.uiScale,
+        reducedMotion: Boolean(parsed.design?.reducedMotion),
+        showShortcutHints: parsed.design?.showShortcutHints ?? true,
+      },
+      layout: {
+        panelOrder: validOrder,
+        headerPosition: parsed.layout?.headerPosition === 'bottom' ? 'bottom' : 'top',
+        timelinePosition: parsed.layout?.timelinePosition === 'top' ? 'top' : 'bottom',
+        mediaWidth:
+          typeof parsed.layout?.mediaWidth === 'number'
+            ? Math.max(200, Math.min(460, parsed.layout.mediaWidth))
+            : DEFAULT_SETTINGS.layout.mediaWidth,
+        inspectorWidth:
+          typeof parsed.layout?.inspectorWidth === 'number'
+            ? Math.max(220, Math.min(480, parsed.layout.inspectorWidth))
+            : DEFAULT_SETTINGS.layout.inspectorWidth,
+        timelineHeight:
+          typeof parsed.layout?.timelineHeight === 'number'
+            ? Math.max(180, Math.min(480, parsed.layout.timelineHeight))
+            : DEFAULT_SETTINGS.layout.timelineHeight,
+        panelGap:
+          typeof parsed.layout?.panelGap === 'number'
+            ? Math.max(4, Math.min(20, parsed.layout.panelGap))
+            : DEFAULT_SETTINGS.layout.panelGap,
+        showMedia: parsed.layout?.showMedia ?? true,
+        showInspector: parsed.layout?.showInspector ?? true,
+        showTimeline: parsed.layout?.showTimeline ?? true,
+        showTransport: parsed.layout?.showTransport ?? true,
+      },
+      workflow: {
+        ...DEFAULT_SETTINGS.workflow,
+        ...(parsed.workflow ?? {}),
+      },
+    };
+  } catch {
+    return structuredClone(DEFAULT_SETTINGS);
+  }
+}
+
+export function saveAppSettings(settings: AppSettings): void {
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore quota/private mode errors
+  }
+}
+
+export function serializeKeyboardEvent(e: KeyboardEvent): string | null {
+  const rawKey = e.key;
+  if (rawKey === 'Control' || rawKey === 'Shift' || rawKey === 'Alt' || rawKey === 'Meta') {
+    return null;
+  }
+
+  const parts: string[] = [];
+  if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
+  if (e.altKey) parts.push('Alt');
+  if (e.shiftKey && rawKey.length > 1) parts.push('Shift');
+  if (e.shiftKey && rawKey.length === 1 && (e.ctrlKey || e.metaKey || e.altKey)) {
+    parts.push('Shift');
+  }
+
+  let keyName = rawKey;
+  if (e.code === 'Space' || rawKey === ' ') keyName = 'Space';
+  else if (rawKey.length === 1) keyName = rawKey.toUpperCase();
+  parts.push(keyName);
+  return parts.join('+');
+}
+
+export function matchesHotkey(e: KeyboardEvent, binding: string): boolean {
+  if (!binding) return false;
+  const pressed = serializeKeyboardEvent(e);
+  if (!pressed) return false;
+  if (pressed.toLowerCase() === binding.toLowerCase()) return true;
+  // Treat Backspace as secondary alias for Delete when Delete is bound
+  if (binding === 'Delete' && pressed === 'Backspace') return true;
+  return false;
+}
+
+export function formatHotkeyDisplay(binding: string): string {
+  if (!binding) return '—';
+  return binding
+    .replace(/\bSpace\b/g, 'Leertaste')
+    .replace(/\bDelete\b/g, 'Entf')
+    .replace(/\bArrowLeft\b/g, '←')
+    .replace(/\bArrowRight\b/g, '→')
+    .replace(/\bArrowUp\b/g, '↑')
+    .replace(/\bArrowDown\b/g, '↓')
+    .replace(/\bHome\b/g, 'Pos1')
+    .replace(/\bEnd\b/g, 'Ende')
+    .replace(/\bCtrl\b/g, 'Strg');
+}

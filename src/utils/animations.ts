@@ -1,0 +1,720 @@
+import type { ClipAnimationType, PopupItem, TransitionType, VideoClip } from '../types';
+
+export interface AnimTransform {
+  offsetX: number; // fraction of canvas width
+  offsetY: number; // fraction of canvas height
+  scale: number;
+  scaleX: number;
+  rotationDeg: number;
+  opacity: number;
+}
+
+const IDENTITY_TRANSFORM: AnimTransform = {
+  offsetX: 0,
+  offsetY: 0,
+  scale: 1,
+  scaleX: 1,
+  rotationDeg: 0,
+  opacity: 1,
+};
+
+function easeOutCubic(t: number): number {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+function easeOutBack(t: number): number {
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+}
+
+function easeOutElastic(t: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  const c4 = (2 * Math.PI) / 3;
+  return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * c4) + 1;
+}
+
+function evalSingleAnim(type: ClipAnimationType, p: number): AnimTransform {
+  if (type === 'none' || p >= 1) return IDENTITY_TRANSFORM;
+  const cp = Math.max(0, Math.min(1, p));
+  const e = easeOutCubic(cp);
+  const inv = 1 - e;
+
+  switch (type) {
+    case 'fly-left':
+      return { offsetX: -1.1 * inv, offsetY: 0, scale: 1, scaleX: 1, rotationDeg: 0, opacity: 1 };
+    case 'fly-right':
+      return { offsetX: 1.1 * inv, offsetY: 0, scale: 1, scaleX: 1, rotationDeg: 0, opacity: 1 };
+    case 'fly-top':
+      return { offsetX: 0, offsetY: -1.1 * inv, scale: 1, scaleX: 1, rotationDeg: 0, opacity: 1 };
+    case 'fly-bottom':
+      return { offsetX: 0, offsetY: 1.1 * inv, scale: 1, scaleX: 1, rotationDeg: 0, opacity: 1 };
+    case 'slide-fade-left':
+      return { offsetX: -0.22 * inv, offsetY: 0, scale: 1, scaleX: 1, rotationDeg: 0, opacity: e };
+    case 'slide-fade-right':
+      return { offsetX: 0.22 * inv, offsetY: 0, scale: 1, scaleX: 1, rotationDeg: 0, opacity: e };
+    case 'slide-fade-up':
+      return { offsetX: 0, offsetY: 0.2 * inv, scale: 1, scaleX: 1, rotationDeg: 0, opacity: e };
+    case 'slide-fade-down':
+      return { offsetX: 0, offsetY: -0.2 * inv, scale: 1, scaleX: 1, rotationDeg: 0, opacity: e };
+    case 'fade':
+      return { offsetX: 0, offsetY: 0, scale: 1, scaleX: 1, rotationDeg: 0, opacity: e };
+    case 'pop-bounce': {
+      const b = easeOutBack(cp);
+      return { offsetX: 0, offsetY: 0, scale: 0.25 + 0.75 * b, scaleX: 1, rotationDeg: 0, opacity: Math.min(1, cp * 3) };
+    }
+    case 'zoom-in':
+      return { offsetX: 0, offsetY: 0, scale: 0.55 + 0.45 * e, scaleX: 1, rotationDeg: 0, opacity: e };
+    case 'zoom-out':
+      return { offsetX: 0, offsetY: 0, scale: 1.45 - 0.45 * e, scaleX: 1, rotationDeg: 0, opacity: e };
+    case 'drop-in':
+      return { offsetX: 0, offsetY: -0.45 * inv, scale: 1.15 - 0.15 * e, scaleX: 1, rotationDeg: 0, opacity: Math.min(1, cp * 2.5) };
+    case 'spin-in':
+      return { offsetX: 0, offsetY: 0, scale: 0.35 + 0.65 * e, scaleX: 1, rotationDeg: -140 * inv, opacity: e };
+    case 'swing-in': {
+      const swing = Math.sin(cp * Math.PI * 3) * (1 - cp) * 18;
+      return { offsetX: 0, offsetY: -0.1 * inv, scale: 0.9 + 0.1 * e, scaleX: 1, rotationDeg: swing, opacity: Math.min(1, cp * 2.5) };
+    }
+    case 'elastic-in': {
+      const el = easeOutElastic(cp);
+      return { offsetX: 0, offsetY: 0, scale: 0.3 + 0.7 * el, scaleX: 1, rotationDeg: 0, opacity: Math.min(1, cp * 4) };
+    }
+    case 'shake-in': {
+      const sh = Math.sin(cp * Math.PI * 6) * (1 - cp) * 0.04;
+      return { offsetX: sh, offsetY: 0, scale: 1, scaleX: 1, rotationDeg: sh * 90, opacity: Math.min(1, cp * 3) };
+    }
+    case 'flip-h-in':
+      return { offsetX: 0, offsetY: 0, scale: 1, scaleX: Math.max(0.05, e), rotationDeg: 0, opacity: e };
+    case 'tilt-in':
+      return { offsetX: -0.12 * inv, offsetY: 0.12 * inv, scale: 0.85 + 0.15 * e, scaleX: 1, rotationDeg: -14 * inv, opacity: e };
+    default:
+      return IDENTITY_TRANSFORM;
+  }
+}
+
+export function computeClipAnimTransform(clip: VideoClip, localTime: number, clipDuration: number): AnimTransform {
+  const dur = Math.max(0.15, Math.min(2.0, clip.animDuration || 0.4));
+  const safeDur = Math.min(dur, clipDuration * 0.45);
+  if (safeDur <= 0.02) return IDENTITY_TRANSFORM;
+
+  let res = IDENTITY_TRANSFORM;
+  if (clip.animIn !== 'none' && localTime < safeDur) {
+    res = evalSingleAnim(clip.animIn, localTime / safeDur);
+  }
+  if (clip.animOut !== 'none' && localTime > clipDuration - safeDur) {
+    const outProgress = (clipDuration - localTime) / safeDur;
+    const outT = evalSingleAnim(clip.animOut, outProgress);
+    res = {
+      offsetX: res.offsetX + outT.offsetX,
+      offsetY: res.offsetY + outT.offsetY,
+      scale: res.scale * outT.scale,
+      scaleX: res.scaleX * outT.scaleX,
+      rotationDeg: res.rotationDeg + outT.rotationDeg,
+      opacity: res.opacity * outT.opacity,
+    };
+  }
+  return res;
+}
+
+export function buildCssFilter(clip: VideoClip): string {
+  const parts: string[] = [];
+  const brightness = 1 + (clip.brightness || 0);
+  const contrast = clip.contrast ?? 1;
+  const saturation = clip.saturation ?? 1;
+  const sepia = Math.max(0, Math.min(1, clip.sepia ?? (clip.colorPreset === 'vintage' ? 0.38 : 0)));
+  const hue = Number.isFinite(clip.hue) ? (clip.hue ?? 0) : 0;
+  const blur = Math.max(0, Math.min(20, clip.blur ?? 0));
+
+  if (Math.abs(brightness - 1) > 0.005) parts.push(`brightness(${brightness.toFixed(3)})`);
+  if (Math.abs(contrast - 1) > 0.005) parts.push(`contrast(${contrast.toFixed(3)})`);
+  if (Math.abs(saturation - 1) > 0.005) parts.push(`saturate(${saturation.toFixed(3)})`);
+  if (sepia > 0.01) parts.push(`sepia(${sepia.toFixed(3)})`);
+  if (Math.abs(hue) > 0.5) parts.push(`hue-rotate(${hue.toFixed(1)}deg)`);
+  if (blur > 0.1) parts.push(`blur(${blur.toFixed(1)}px)`);
+  if (clip.invert) parts.push('invert(1)');
+
+  return parts.length > 0 ? parts.join(' ') : 'none';
+}
+
+export function renderTransitionFrame(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  type: TransitionType,
+  rawProgress: number,
+  drawFrom: (c: CanvasRenderingContext2D) => void,
+  drawTo: (c: CanvasRenderingContext2D) => void
+): void {
+  const p = Math.max(0, Math.min(1, rawProgress));
+  const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+
+  if (type === 'none') {
+    drawTo(ctx);
+    return;
+  }
+
+  switch (type) {
+    case 'fade':
+    case 'dissolve':
+    case 'hlwind':
+    case 'hrwind': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.globalAlpha = ease;
+      if (type === 'hlwind') ctx.translate((1 - ease) * w * 0.06, 0);
+      if (type === 'hrwind') ctx.translate(-(1 - ease) * w * 0.06, 0);
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'distance': {
+      ctx.save();
+      ctx.globalAlpha = 1 - ease;
+      ctx.translate(w / 2, h / 2);
+      const sFrom = 1 - ease * 0.25;
+      ctx.scale(sFrom, sFrom);
+      ctx.translate(-w / 2, -h / 2);
+      drawFrom(ctx);
+      ctx.restore();
+      ctx.save();
+      ctx.globalAlpha = ease;
+      ctx.translate(w / 2, h / 2);
+      const sTo = 1.25 - ease * 0.25;
+      ctx.scale(sTo, sTo);
+      ctx.translate(-w / 2, -h / 2);
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'fadeblack': {
+      if (p < 0.5) {
+        drawFrom(ctx);
+        ctx.fillStyle = `rgba(0,0,0,${(p * 2).toFixed(3)})`;
+        ctx.fillRect(0, 0, w, h);
+      } else {
+        drawTo(ctx);
+        ctx.fillStyle = `rgba(0,0,0,${((1 - p) * 2).toFixed(3)})`;
+        ctx.fillRect(0, 0, w, h);
+      }
+      break;
+    }
+    case 'fadewhite': {
+      if (p < 0.5) {
+        drawFrom(ctx);
+        ctx.fillStyle = `rgba(255,255,255,${(p * 2).toFixed(3)})`;
+        ctx.fillRect(0, 0, w, h);
+      } else {
+        drawTo(ctx);
+        ctx.fillStyle = `rgba(255,255,255,${((1 - p) * 2).toFixed(3)})`;
+        ctx.fillRect(0, 0, w, h);
+      }
+      break;
+    }
+    case 'hblur': {
+      const blurPx = Math.sin(p * Math.PI) * 18;
+      ctx.save();
+      ctx.filter = blurPx > 0.4 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
+      ctx.globalAlpha = 1;
+      drawFrom(ctx);
+      ctx.globalAlpha = ease;
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'fadegrays': {
+      const gray = Math.sin(p * Math.PI) * 100;
+      ctx.save();
+      ctx.filter = `grayscale(${gray.toFixed(0)}%)`;
+      drawFrom(ctx);
+      ctx.globalAlpha = ease;
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'slideleft':
+    case 'smoothleft': {
+      const t = type === 'smoothleft' ? ease : p;
+      ctx.save();
+      ctx.translate(-t * w, 0);
+      drawFrom(ctx);
+      ctx.restore();
+      ctx.save();
+      ctx.translate((1 - t) * w, 0);
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'slideright':
+    case 'smoothright': {
+      const t = type === 'smoothright' ? ease : p;
+      ctx.save();
+      ctx.translate(t * w, 0);
+      drawFrom(ctx);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(-(1 - t) * w, 0);
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'slideup':
+    case 'smoothup': {
+      const t = type === 'smoothup' ? ease : p;
+      ctx.save();
+      ctx.translate(0, -t * h);
+      drawFrom(ctx);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(0, (1 - t) * h);
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'slidedown':
+    case 'smoothdown': {
+      const t = type === 'smoothdown' ? ease : p;
+      ctx.save();
+      ctx.translate(0, t * h);
+      drawFrom(ctx);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(0, -(1 - t) * h);
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'coverleft': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.translate((1 - ease) * w, 0);
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'coverright': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.translate(-(1 - ease) * w, 0);
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'revealleft': {
+      drawTo(ctx);
+      ctx.save();
+      ctx.translate(-ease * w, 0);
+      drawFrom(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'wipeleft': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(w * (1 - p), 0, w * p, h);
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'wiperight': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, w * p, h);
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'wipeup': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, h * (1 - p), w, h * p);
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'wipedown': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, w, h * p);
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'wipetl': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, w * ease, h * ease);
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'wipetr': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(w * (1 - ease), 0, w * ease, h * ease);
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'wipebl': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, h * (1 - ease), w * ease, h * ease);
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'wipebr': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(w * (1 - ease), h * (1 - ease), w * ease, h * ease);
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'diagtl': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      const s = p * (w + h);
+      ctx.moveTo(0, 0);
+      ctx.lineTo(s, 0);
+      ctx.lineTo(0, s);
+      ctx.closePath();
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'diagtr': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      const s = p * (w + h);
+      ctx.moveTo(w, 0);
+      ctx.lineTo(w - s, 0);
+      ctx.lineTo(w, s);
+      ctx.closePath();
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'diagbl': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      const s = p * (w + h);
+      ctx.moveTo(0, h);
+      ctx.lineTo(s, h);
+      ctx.lineTo(0, h - s);
+      ctx.closePath();
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'diagbr': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      const s = p * (w + h);
+      ctx.moveTo(w, h);
+      ctx.lineTo(w - s, h);
+      ctx.lineTo(w, h - s);
+      ctx.closePath();
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'circleopen': {
+      drawFrom(ctx);
+      const maxR = Math.hypot(w / 2, h / 2);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, ease * maxR, 0, Math.PI * 2);
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'circleclose': {
+      drawTo(ctx);
+      const maxR = Math.hypot(w / 2, h / 2);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, (1 - ease) * maxR, 0, Math.PI * 2);
+      ctx.clip();
+      drawFrom(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'circlecrop': {
+      const maxR = Math.hypot(w / 2, h / 2);
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(0, 0, w, h);
+      ctx.save();
+      ctx.beginPath();
+      const r = p < 0.5 ? (1 - p * 2) * maxR : (p - 0.5) * 2 * maxR;
+      ctx.arc(w / 2, h / 2, r, 0, Math.PI * 2);
+      ctx.clip();
+      if (p < 0.5) drawFrom(ctx);
+      else drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'rectcrop': {
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(0, 0, w, h);
+      const k = p < 0.5 ? 1 - p * 2 : (p - 0.5) * 2;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect((w - w * k) / 2, (h - h * k) / 2, w * k, h * k);
+      ctx.clip();
+      if (p < 0.5) drawFrom(ctx);
+      else drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'horzopen': {
+      drawFrom(ctx);
+      const rw = w * ease;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect((w - rw) / 2, 0, rw, h);
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'horzclose': {
+      drawTo(ctx);
+      const rw = w * (1 - ease);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect((w - rw) / 2, 0, rw, h);
+      ctx.clip();
+      drawFrom(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'vertopen': {
+      drawFrom(ctx);
+      const rh = h * ease;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, (h - rh) / 2, w, rh);
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'vertclose': {
+      drawTo(ctx);
+      const rh = h * (1 - ease);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, (h - rh) / 2, w, rh);
+      ctx.clip();
+      drawFrom(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'hlslice':
+    case 'hrslice': {
+      drawFrom(ctx);
+      const slices = 8;
+      const sh = h / slices;
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i < slices; i++) {
+        const delay = (i / slices) * 0.35;
+        const lp = Math.max(0, Math.min(1, (p - delay) / 0.65));
+        const sw = w * lp;
+        const sx = type === 'hlslice' ? w - sw : 0;
+        ctx.rect(sx, i * sh, sw, sh + 1);
+      }
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'vuslice':
+    case 'vdslice': {
+      drawFrom(ctx);
+      const slices = 10;
+      const sw = w / slices;
+      ctx.save();
+      ctx.beginPath();
+      for (let i = 0; i < slices; i++) {
+        const delay = (i / slices) * 0.35;
+        const lp = Math.max(0, Math.min(1, (p - delay) / 0.65));
+        const sh = h * lp;
+        const sy = type === 'vuslice' ? h - sh : 0;
+        ctx.rect(i * sw, sy, sw + 1, sh);
+      }
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'radial': {
+      drawFrom(ctx);
+      const maxR = Math.hypot(w / 2, h / 2) * 1.1;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(w / 2, h / 2);
+      ctx.arc(w / 2, h / 2, maxR, -Math.PI / 2, -Math.PI / 2 + ease * Math.PI * 2);
+      ctx.closePath();
+      ctx.clip();
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'zoomin': {
+      ctx.save();
+      ctx.translate(w / 2, h / 2);
+      const s = 1 + ease * 0.55;
+      ctx.scale(s, s);
+      ctx.translate(-w / 2, -h / 2);
+      drawFrom(ctx);
+      ctx.restore();
+      ctx.save();
+      ctx.globalAlpha = ease;
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'pixelize': {
+      const amt = Math.sin(p * Math.PI);
+      const block = Math.max(1, Math.round(amt * 34));
+      if (block <= 2) {
+        if (p < 0.5) drawFrom(ctx);
+        else drawTo(ctx);
+      } else {
+        const sw = Math.max(12, Math.round(w / block));
+        const sh = Math.max(8, Math.round(h / block));
+        const tmp = document.createElement('canvas');
+        tmp.width = w;
+        tmp.height = h;
+        const tctx = tmp.getContext('2d');
+        const small = document.createElement('canvas');
+        small.width = sw;
+        small.height = sh;
+        const sctx = small.getContext('2d');
+        if (tctx && sctx) {
+          drawFrom(tctx);
+          tctx.save();
+          tctx.globalAlpha = ease;
+          drawTo(tctx);
+          tctx.restore();
+          sctx.drawImage(tmp, 0, 0, sw, sh);
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(small, 0, 0, sw, sh, 0, 0, w, h);
+          ctx.restore();
+        } else {
+          if (p < 0.5) drawFrom(ctx);
+          else drawTo(ctx);
+        }
+      }
+      break;
+    }
+    case 'squeezeh': {
+      ctx.save();
+      ctx.translate(w / 2, 0);
+      ctx.scale(Math.max(0.01, 1 - ease), 1);
+      ctx.translate(-w / 2, 0);
+      drawFrom(ctx);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(w / 2, 0);
+      ctx.scale(Math.max(0.01, ease), 1);
+      ctx.translate(-w / 2, 0);
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'squeezev': {
+      ctx.save();
+      ctx.translate(0, h / 2);
+      ctx.scale(1, Math.max(0.01, 1 - ease));
+      ctx.translate(0, -h / 2);
+      drawFrom(ctx);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(0, h / 2);
+      ctx.scale(1, Math.max(0.01, ease));
+      ctx.translate(0, -h / 2);
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+    default: {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.globalAlpha = ease;
+      drawTo(ctx);
+      ctx.restore();
+      break;
+    }
+  }
+}
+
+export function computePopupVisualState(popup: PopupItem, currentTime: number): {
+  visibleText: string;
+  opacity: number;
+  scale: number;
+  translateY: number;
+} {
+  const dur = Math.max(0.1, popup.end - popup.start);
+  const localT = currentTime - popup.start;
+  const animDur = Math.max(0.15, Math.min(dur * 0.45, popup.animDuration || 0.35));
+
+  let opacity = 1;
+  let scale = 1;
+  let translateY = 0;
+  let visibleText = popup.text;
+
+  const inP = Math.max(0, Math.min(1, localT / animDur));
+  const outP = Math.max(0, Math.min(1, (popup.end - currentTime) / animDur));
+
+  if (popup.animation === 'typewriter') {
+    const chars = Math.max(1, Math.round(popup.text.length * Math.min(1, localT / Math.max(0.35, animDur * 1.8))));
+    visibleText = popup.text.slice(0, chars);
+    opacity = Math.min(1, outP * 1.5);
+  } else if (popup.animation === 'pop') {
+    const b = inP < 1 ? easeOutBack(inP) : 1;
+    scale = (0.35 + 0.65 * b) * (outP < 1 ? 0.8 + 0.2 * outP : 1);
+    opacity = Math.min(inP * 3, outP * 2, 1);
+  } else if (popup.animation === 'slide-up') {
+    const e = easeOutCubic(inP);
+    translateY = (1 - e) * 28 + (1 - outP) * -12;
+    opacity = Math.min(e, outP);
+  } else if (popup.animation === 'zoom-pulse') {
+    const pulse = 1 + Math.sin(localT * 5) * 0.035;
+    scale = (0.82 + 0.18 * easeOutCubic(inP)) * pulse;
+    opacity = Math.min(inP * 2, outP * 2, 1);
+  } else {
+    opacity = Math.min(inP, outP);
+  }
+
+  return { visibleText, opacity, scale, translateY };
+}

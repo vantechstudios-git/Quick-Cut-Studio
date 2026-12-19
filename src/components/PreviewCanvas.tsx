@@ -1,0 +1,1338 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getAspectRatioSpec, getClipDuration, POPUP_THEMES } from '../catalog';
+import type { AudioClip, MediaAsset, PopupItem, ProjectState, VideoClip } from '../types';
+import {
+  buildCssFilter,
+  computeClipAnimTransform,
+  computePopupVisualState,
+  renderTransitionFrame,
+} from '../utils/animations';
+import { WebGLCompositor } from '../utils/webglCompositor';
+
+interface PreviewCanvasProps {
+  project: ProjectState;
+  playheadRef: React.MutableRefObject<number>;
+  isPlaying: boolean;
+  selectedClipIds: string[];
+  selectedPopupId: string | null;
+  onSelectClip: (id: string, additive?: boolean) => void;
+  onSelectPopup: (id: string | null) => void;
+  onUpdateClip: (id: string, patch: Partial<VideoClip>, recordHistory?: boolean) => void;
+  onUpdatePopup: (id: string, patch: Partial<PopupItem>, recordHistory?: boolean) => void;
+  onSnapshotHistory: () => void;
+  onPlayheadSync: (t: number) => void;
+  primaryPlaybackStateRef: React.MutableRefObject<'idle' | 'playing' | 'buffering'>;
+  renderVersion: number;
+  seekVersion: number;
+  renderEngine?: 'webgl2' | 'canvas2d';
+}
+
+interface ClipBox {
+  clipId: string;
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+  rotation: number;
+}
+
+const PREWARM_LEAD_SEC = 0.4;
+const SECONDARY_DRIFT_COOLDOWN_MS = 1500;
+const SECONDARY_DRIFT_TOLERANCE_SEC = 0.65;
+const SNAP_THRESHOLD_PCT = 2.0;
+
+function isMediaSeekableAt(el: HTMLMediaElement, targetTime: number): boolean {
+  if (el.readyState < 1) return false;
+  if (!Number.isFinite(el.duration) || el.duration <= 0) return false;
+  try {
+    const sk = el.seekable;
+    if (!sk || sk.length === 0) return false;
+    const clamped = Math.max(0, Math.min(el.duration, targetTime));
+    for (let i = 0; i < sk.length; i++) {
+      if (clamped >= sk.start(i) - 0.1 && clamped <= sk.end(i) + 0.1) {
+        return sk.end(i) > 0.5 || targetTime <= 0.5;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function isLiveProxyStream(el: HTMLMediaElement, useProxy: boolean): boolean {
+  if (!useProxy) return false;
+  if (!Number.isFinite(el.duration) || el.duration <= 0) return true;
+  try {
+    return el.seekable.length === 0 || el.seekable.end(el.seekable.length - 1) <= 0.5;
+  } catch {
+    return true;
+  }
+}
+
+export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
+  project,
+  playheadRef,
+  isPlaying,
+  selectedClipIds,
+  selectedPopupId,
+  onSelectClip,
+  onSelectPopup,
+  onUpdateClip,
+  onUpdatePopup,
+  onSnapshotHistory,
+  onPlayheadSync,
+  primaryPlaybackStateRef,
+  renderVersion,
+  seekVersion,
+  renderEngine = 'webgl2',
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const videoElsRef = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const audioElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const lastGoodFrameRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const lastGoodFrameTimeRef = useRef<Map<string, number>>(new Map());
+  const transFromCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const transToCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const webglRef = useRef<WebGLCompositor | null>(null);
+  const renderEngineRef = useRef<'webgl2' | 'canvas2d'>(renderEngine);
+  renderEngineRef.current = renderEngine;
+  const lastSeekTimeRef = useRef<Map<string, number>>(new Map());
+  const lastDriftFixRef = useRef<Map<string, number>>(new Map());
+  const pendingSeekRef = useRef<Map<string, { target: number; issuedAt: number }>>(new Map());
+  const lastHandledSeekVersionRef = useRef<number>(seekVersion);
+  const prevIsPlayingRef = useRef<boolean>(isPlaying);
+  const seekVersionRef = useRef<number>(seekVersion);
+  seekVersionRef.current = seekVersion;
+  const clipBoxesRef = useRef<Map<string, ClipBox>>(new Map());
+
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+
+  const [snapGuide, setSnapGuide] = useState<{ x: boolean; y: boolean }>({ x: false, y: false });
+  const [activeOverlayBoxes, setActiveOverlayBoxes] = useState<ClipBox[]>([]);
+  const [proxyFallbackIds, setProxyFallbackIds] = useState<Set<string>>(() => new Set());
+  const [proxyStartByClip, setProxyStartByClip] = useState<Record<string, number>>({});
+  const proxyStartRef = useRef<Record<string, number>>({});
+  proxyStartRef.current = proxyStartByClip;
+  const proxyFallbackRef = useRef<Set<string>>(proxyFallbackIds);
+  proxyFallbackRef.current = proxyFallbackIds;
+  const proxyReloadTimerRef = useRef<Map<string, number>>(new Map());
+  const lastProxyReloadTargetRef = useRef<Map<string, number>>(new Map());
+  const thumbImgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const lastBoxesKeyRef = useRef('');
+  const onPlayheadSyncRef = useRef(onPlayheadSync);
+  onPlayheadSyncRef.current = onPlayheadSync;
+  const playBlockedRef = useRef<Set<string>>(new Set());
+  const dragRef = useRef<{
+    mode: 'move-clip' | 'scale-clip' | 'move-popup';
+    id: string;
+    startX: number;
+    startY: number;
+    initXPct: number;
+    initYPct: number;
+    initScale: number;
+    initDist: number;
+    rectW: number;
+    rectH: number;
+    boxCx: number;
+    boxCy: number;
+  } | null>(null);
+
+  const spec = useMemo(() => getAspectRatioSpec(project.aspectRatio), [project.aspectRatio]);
+  const mediaMap = useMemo(() => new Map<string, MediaAsset>(project.media.map((m) => [m.id, m])), [project.media]);
+
+  const videoClips = useMemo(
+    () => project.clips.filter((c): c is VideoClip => c.kind === 'video'),
+    [project.clips]
+  );
+  const audioClips = useMemo(
+    () => project.clips.filter((c): c is AudioClip => c.kind === 'audio'),
+    [project.clips]
+  );
+
+  // Clean up orphaned media elements when clips are removed
+  useEffect(() => {
+    const vIds = new Set(videoClips.map((c) => c.id));
+    for (const [id, el] of videoElsRef.current.entries()) {
+      if (!vIds.has(id)) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+        videoElsRef.current.delete(id);
+        lastGoodFrameRef.current.delete(id);
+        lastGoodFrameTimeRef.current.delete(id);
+        pendingSeekRef.current.delete(id);
+      }
+    }
+    const aIds = new Set(audioClips.map((c) => c.id));
+    for (const [id, el] of audioElsRef.current.entries()) {
+      if (!aIds.has(id)) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+        audioElsRef.current.delete(id);
+        pendingSeekRef.current.delete(id);
+      }
+    }
+  }, [videoClips, audioClips]);
+
+  // Clear drift & play-blocked bookkeeping when playback toggles
+  useEffect(() => {
+    lastDriftFixRef.current.clear();
+    playBlockedRef.current.clear();
+    if (!isPlaying) {
+      primaryPlaybackStateRef.current = 'idle';
+    }
+  }, [isPlaying, primaryPlaybackStateRef]);
+
+  // Cleanup pending proxy reload timers and WebGL2 resources on unmount
+  useEffect(() => {
+    const timers = proxyReloadTimerRef.current;
+    return () => {
+      for (const id of timers.values()) {
+        window.clearTimeout(id);
+      }
+      timers.clear();
+      webglRef.current?.dispose();
+      webglRef.current = null;
+    };
+  }, []);
+
+  // Draw single video clip onto target context using fitMode, transforms, filters, and offscreen lastGoodFrame cache
+  const drawSingleVideoClip = useCallback(
+    (
+      ctx: CanvasRenderingContext2D,
+      clip: VideoClip,
+      t: number,
+      cw: number,
+      ch: number,
+      isPrimaryTrack: boolean
+    ) => {
+      const el = videoElsRef.current.get(clip.id);
+      if (!el) return;
+
+      const cache = lastGoodFrameRef.current.get(clip.id);
+      let source: CanvasImageSource | null = null;
+      let sw = 0;
+      let sh = 0;
+
+      if (el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0 && (!el.seeking || !cache)) {
+        let frameCanvas = cache;
+        if (!frameCanvas) {
+          frameCanvas = document.createElement('canvas');
+          lastGoodFrameRef.current.set(clip.id, frameCanvas);
+        }
+        if (frameCanvas.width !== el.videoWidth || frameCanvas.height !== el.videoHeight) {
+          frameCanvas.width = el.videoWidth;
+          frameCanvas.height = el.videoHeight;
+        }
+        const fctx = frameCanvas.getContext('2d');
+        if (fctx) {
+          fctx.drawImage(el, 0, 0, frameCanvas.width, frameCanvas.height);
+          lastGoodFrameTimeRef.current.set(clip.id, el.currentTime);
+        }
+        source = frameCanvas;
+        sw = frameCanvas.width;
+        sh = frameCanvas.height;
+      } else if (cache && cache.width > 0 && cache.height > 0) {
+        source = cache;
+        sw = cache.width;
+        sh = cache.height;
+      } else {
+        // Draw clip thumbnail immediately while the browser decodes the first video frame
+        const asset = mediaMap.get(clip.mediaId);
+        if (asset?.thumbnailUrl) {
+          let thumb = thumbImgCacheRef.current.get(asset.id);
+          if (!thumb) {
+            thumb = new Image();
+            thumb.src = asset.thumbnailUrl;
+            thumb.onload = () => renderFrameRef.current?.();
+            thumbImgCacheRef.current.set(asset.id, thumb);
+          }
+          if (thumb.complete && thumb.naturalWidth > 0) {
+            source = thumb;
+            sw = thumb.naturalWidth;
+            sh = thumb.naturalHeight;
+          }
+        }
+      }
+
+      if (!source || sw === 0 || sh === 0) return;
+
+      const clipDur = getClipDuration(clip);
+      const localT = Math.max(0, Math.min(clipDur, t - clip.start));
+      const anim = computeClipAnimTransform(clip, localT, clipDur);
+      const cssFilter = buildCssFilter(clip);
+
+      const fit = projectRef.current.fitMode;
+      const baseScale = clip.scale || 1;
+      const combinedScale = baseScale * anim.scale;
+
+      ctx.save();
+      ctx.globalAlpha *= Math.max(0, Math.min(1, (clip.opacity ?? 1) * anim.opacity));
+
+      const cx = (clip.xPct / 100) * cw + anim.offsetX * cw;
+      const cy = (clip.yPct / 100) * ch + anim.offsetY * ch;
+      const totalRot = ((clip.rotation || 0) + anim.rotationDeg) * (Math.PI / 180);
+
+      let drawW = cw;
+      let drawH = ch;
+
+      if (isPrimaryTrack) {
+        const mediaAspect = sw / sh;
+        const canvasAspect = cw / ch;
+
+        if (fit === 'blur-bg' && Math.abs(mediaAspect - canvasAspect) > 0.03) {
+          ctx.save();
+          ctx.filter = `${cssFilter === 'none' ? '' : cssFilter + ' '}blur(24px) brightness(0.75)`.trim();
+          const bgScale = Math.max(cw / sw, ch / sh) * 1.12;
+          const bw = sw * bgScale;
+          const bh = sh * bgScale;
+          ctx.drawImage(source, (cw - bw) / 2, (ch - bh) / 2, bw, bh);
+          ctx.restore();
+        }
+
+        if (fit === 'cover') {
+          const s = Math.max(cw / sw, ch / sh);
+          drawW = sw * s;
+          drawH = sh * s;
+        } else {
+          const s = Math.min(cw / sw, ch / sh);
+          drawW = sw * s;
+          drawH = sh * s;
+        }
+      } else {
+        drawW = cw;
+        drawH = (sh / sw) * cw;
+      }
+
+      const finalW = drawW * combinedScale;
+      const finalH = drawH * combinedScale;
+
+      ctx.translate(cx, cy);
+      ctx.rotate(totalRot);
+      const sx = (clip.flipH ? -1 : 1) * (anim.scaleX ?? 1);
+      const sy = clip.flipV ? -1 : 1;
+      if (sx !== 1 || sy !== 1) {
+        ctx.scale(sx, sy);
+      }
+      const hasGpuGrade =
+        renderEngineRef.current === 'webgl2' &&
+        (clip.blur ?? 0) <= 0.1 &&
+        (Math.abs(clip.brightness || 0) > 0.005 ||
+          Math.abs((clip.contrast ?? 1) - 1) > 0.005 ||
+          Math.abs((clip.saturation ?? 1) - 1) > 0.005 ||
+          (clip.sepia ?? 0) > 0.01 ||
+          clip.colorPreset === 'vintage' ||
+          Math.abs(clip.hue ?? 0) > 0.5 ||
+          Boolean(clip.invert) ||
+          (clip.vignette || 0) > 0.02);
+
+      let gpuGraded: HTMLCanvasElement | null = null;
+      if (hasGpuGrade) {
+        if (!webglRef.current) {
+          webglRef.current = new WebGLCompositor();
+        }
+        if (webglRef.current.isAvailable()) {
+          gpuGraded = webglRef.current.gradeSource(source as TexImageSource, sw, sh, clip);
+        }
+      }
+
+      if (gpuGraded) {
+        ctx.filter = 'none';
+        ctx.drawImage(gpuGraded, -finalW / 2, -finalH / 2, finalW, finalH);
+      } else {
+        ctx.filter = cssFilter;
+        ctx.drawImage(source, -finalW / 2, -finalH / 2, finalW, finalH);
+        ctx.filter = 'none';
+
+        if (clip.vignette > 0.04) {
+          const grad = ctx.createRadialGradient(
+            0,
+            0,
+            Math.min(finalW, finalH) * 0.25,
+            0,
+            0,
+            Math.max(finalW, finalH) * 0.72
+          );
+          grad.addColorStop(0, 'rgba(0,0,0,0)');
+          grad.addColorStop(1, `rgba(0,0,0,${Math.min(0.85, clip.vignette * 0.85).toFixed(3)})`);
+          ctx.fillStyle = grad;
+          ctx.fillRect(-finalW / 2, -finalH / 2, finalW, finalH);
+        }
+      }
+
+      ctx.restore();
+
+      clipBoxesRef.current.set(clip.id, {
+        clipId: clip.id,
+        cx,
+        cy,
+        w: finalW,
+        h: finalH,
+        rotation: (clip.rotation || 0) + anim.rotationDeg,
+      });
+    },
+    [mediaMap]
+  );
+
+  const renderFrameRef = useRef<(() => void) | null>(null);
+
+  const getOrCreateBuffer = (ref: React.MutableRefObject<HTMLCanvasElement | null>, w: number, h: number) => {
+    let c = ref.current;
+    if (!c) {
+      c = document.createElement('canvas');
+      ref.current = c;
+    }
+    if (c.width !== w || c.height !== h) {
+      c.width = w;
+      c.height = h;
+    }
+    return c;
+  };
+
+  // Sync media elements: explicit user seeks always take precedence so playback never jumps to an old position
+  const syncMediaAtTime = useCallback((t: number, playing: boolean) => {
+    const proj = projectRef.current;
+    const anySolo = proj.tracks.some((tr) => tr.solo);
+    const now = performance.now();
+
+    const isExplicitSeek = seekVersionRef.current !== lastHandledSeekVersionRef.current;
+    if (isExplicitSeek) {
+      lastHandledSeekVersionRef.current = seekVersionRef.current;
+    }
+    const justStartedPlaying = playing && !prevIsPlayingRef.current;
+    prevIsPlayingRef.current = playing;
+
+    const isTrackActive = (trackId: string) => {
+      const tr = proj.tracks.find((x) => x.id === trackId);
+      if (!tr || tr.muted) return false;
+      if (anySolo && !tr.solo) return false;
+      return true;
+    };
+
+    const getUseProxy = (clipId: string, mediaId: string) => {
+      const asset = proj.media.find((m) => m.id === mediaId);
+      return Boolean(asset?.previewUrl) || proxyFallbackRef.current.has(clipId);
+    };
+
+    const scheduleProxyReload = (clipId: string, targetSourceTime: number, immediate: boolean) => {
+      const rounded = Math.max(0, Math.round(targetSourceTime * 10) / 10);
+      const prevTarget = lastProxyReloadTargetRef.current.get(clipId) ?? (proxyStartRef.current[clipId] ?? 0);
+      if (Math.abs(rounded - prevTarget) < 0.35 && !immediate) return;
+      const existingTimer = proxyReloadTimerRef.current.get(clipId);
+      if (existingTimer) window.clearTimeout(existingTimer);
+      if (immediate) {
+        proxyReloadTimerRef.current.delete(clipId);
+        lastProxyReloadTargetRef.current.set(clipId, rounded);
+        setProxyStartByClip((prev) => (prev[clipId] === rounded ? prev : { ...prev, [clipId]: rounded }));
+      } else {
+        const timerId = window.setTimeout(() => {
+          proxyReloadTimerRef.current.delete(clipId);
+          lastProxyReloadTargetRef.current.set(clipId, rounded);
+          setProxyStartByClip((prev) => (prev[clipId] === rounded ? prev : { ...prev, [clipId]: rounded }));
+        }, 120);
+        proxyReloadTimerRef.current.set(clipId, timerId);
+      }
+    };
+
+    const issueSeek = (clipId: string, el: HTMLMediaElement, targetElTime: number, force: boolean) => {
+      const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : targetElTime + 1;
+      const clamped = Math.max(0, Math.min(dur - 0.005, targetElTime));
+      if (force) {
+        pendingSeekRef.current.set(clipId, { target: clamped, issuedAt: now });
+      }
+      if (!isMediaSeekableAt(el, clamped)) {
+        return false;
+      }
+      const diff = Math.abs(el.currentTime - clamped);
+      if (diff <= 0.025) {
+        pendingSeekRef.current.delete(clipId);
+        return false;
+      }
+      if (!force && el.seeking) {
+        return false;
+      }
+      const lastSeek = lastSeekTimeRef.current.get(clipId) ?? 0;
+      if (!force && now - lastSeek < 45) {
+        return false;
+      }
+      try {
+        el.currentTime = clamped;
+        lastSeekTimeRef.current.set(clipId, now);
+        pendingSeekRef.current.set(clipId, { target: clamped, issuedAt: now });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    // Identify master clip (primary visible video track first, else first active audio clip)
+    let masterClipId: string | null = null;
+    const primaryVideoTrack = proj.tracks
+      .filter((tr) => tr.kind === 'video' && tr.visible)
+      .sort((a, b) => a.order - b.order)[0];
+
+    // Identify any outgoing adjacent clip that must stay warm/seeked during an incoming transition
+    const transitionOutgoingTarget = new Map<string, number>();
+
+    if (primaryVideoTrack) {
+      const primaryClips = proj.clips
+        .filter((c): c is VideoClip => c.kind === 'video' && c.trackId === primaryVideoTrack.id)
+        .sort((a, b) => a.start - b.start);
+
+      const activeOnPrimary = primaryClips.filter((c) => {
+        const d = getClipDuration(c);
+        return t >= c.start && t < c.start + d;
+      });
+      if (activeOnPrimary.length > 0) {
+        const mainClip = activeOnPrimary[activeOnPrimary.length - 1];
+        masterClipId = mainClip.id;
+
+        if (activeOnPrimary.length === 1 && mainClip.transitionIn !== 'none') {
+          const mainIdx = primaryClips.findIndex((c) => c.id === mainClip.id);
+          const prevClip = mainIdx > 0 ? primaryClips[mainIdx - 1] : null;
+          const tDur = Math.max(0.15, Math.min(2.5, mainClip.transitionDuration || 0.6));
+          if (
+            prevClip &&
+            t - mainClip.start < tDur &&
+            Math.abs(prevClip.start + getClipDuration(prevClip) - mainClip.start) < 0.25
+          ) {
+            transitionOutgoingTarget.set(prevClip.id, Math.max(prevClip.trimStart, prevClip.trimEnd - 0.04));
+          }
+        }
+      }
+    }
+
+    if (!masterClipId) {
+      const firstActiveAudio = proj.clips.find((c) => {
+        if (c.kind !== 'audio') return false;
+        const d = getClipDuration(c);
+        return t >= c.start && t < c.start + d && isTrackActive(c.trackId) && !c.muted;
+      });
+      if (firstActiveAudio) {
+        masterClipId = firstActiveAudio.id;
+      }
+    }
+
+    let nextPrimaryState: 'idle' | 'playing' | 'buffering' = 'idle';
+
+    for (const clip of proj.clips) {
+      const dur = getClipDuration(clip);
+      const start = clip.start;
+      const end = start + dur;
+      const inActiveWindow = t >= start && t < end;
+      const inPrewarmWindow = !inActiveWindow && t >= start - PREWARM_LEAD_SEC && t < start;
+      const forcedOutgoingSource = transitionOutgoingTarget.get(clip.id);
+
+      const el =
+        clip.kind === 'video'
+          ? videoElsRef.current.get(clip.id)
+          : audioElsRef.current.get(clip.id);
+      if (!el) continue;
+
+      const useProxy = clip.kind === 'video' && getUseProxy(clip.id, clip.mediaId);
+      const proxyOffset = useProxy ? (proxyStartRef.current[clip.id] ?? 0) : 0;
+      const isMaster = clip.id === masterClipId;
+
+      const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
+      if (Math.abs(el.playbackRate - speed) > 0.01) {
+        el.playbackRate = speed;
+      }
+
+      const targetSourceTime =
+        forcedOutgoingSource !== undefined
+          ? forcedOutgoingSource
+          : inPrewarmWindow
+            ? Math.max(0, clip.trimStart)
+            : Math.max(clip.trimStart, Math.min(clip.trimEnd, clip.trimStart + (t - start) * speed));
+      const targetElTime = Math.max(0, targetSourceTime - proxyOffset);
+
+      if (inActiveWindow) {
+        const localT = t - start;
+        let vol = Math.max(0, Math.min(1, (clip.volume ?? 1) * 0.5));
+        if (clip.fadeInSec > 0.02 && localT < clip.fadeInSec) {
+          vol *= Math.max(0, localT / clip.fadeInSec);
+        }
+        if (clip.fadeOutSec > 0.02 && localT > dur - clip.fadeOutSec) {
+          vol *= Math.max(0, (dur - localT) / clip.fadeOutSec);
+        }
+        const detached = clip.kind === 'video' && clip.audioDetached;
+        const shouldMute = !isTrackActive(clip.trackId) || clip.muted || detached || !playing;
+        el.muted = shouldMute;
+        if (!shouldMute) {
+          el.volume = Math.max(0, Math.min(1, vol));
+        }
+
+        const liveNonSeekable = isLiveProxyStream(el, useProxy);
+
+        // Always clear stale pending seeks after a generous timeout or once settled
+        const pending = pendingSeekRef.current.get(clip.id);
+        if (pending && (!el.seeking && Math.abs(el.currentTime - pending.target) <= 0.14 || now - pending.issuedAt > 1400)) {
+          pendingSeekRef.current.delete(clip.id);
+        }
+
+        if (playing) {
+          if (isExplicitSeek || justStartedPlaying) {
+            playBlockedRef.current.delete(clip.id);
+          }
+
+          if (isMaster) {
+            const currentSourceTime = proxyOffset + el.currentTime;
+            const currentTimelineTime = start + (currentSourceTime - clip.trimStart) / speed;
+
+            if (playBlockedRef.current.has(clip.id) || el.error) {
+              nextPrimaryState = 'idle';
+            } else if (isExplicitSeek) {
+              // User explicitly jumped while playing: force-seek immediately and hold playhead at target!
+              if (liveNonSeekable) {
+                if (Math.abs(targetSourceTime - currentSourceTime) > 0.65) {
+                  scheduleProxyReload(clip.id, targetSourceTime, true);
+                  nextPrimaryState = 'buffering';
+                } else {
+                  nextPrimaryState = el.readyState >= 3 ? 'playing' : 'buffering';
+                }
+              } else {
+                const issued = issueSeek(clip.id, el, targetElTime, true);
+                if (el.paused) {
+                  el.play().catch(() => {
+                    playBlockedRef.current.add(clip.id);
+                  });
+                }
+                nextPrimaryState = issued || el.seeking || el.readyState < 3 ? 'buffering' : 'playing';
+              }
+            } else if (pendingSeekRef.current.has(clip.id)) {
+              // Wait for the requested seek to finish before trusting el.currentTime as master clock
+              const pSeek = pendingSeekRef.current.get(clip.id)!;
+              if (!liveNonSeekable && el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - pSeek.target) > 0.14) {
+                issueSeek(clip.id, el, pSeek.target, true);
+              }
+              if (el.paused) {
+                el.play().catch(() => {
+                  playBlockedRef.current.add(clip.id);
+                });
+              }
+              nextPrimaryState = 'buffering';
+            } else if (el.paused) {
+              // Initial start or clip handoff during playback
+              if (liveNonSeekable) {
+                if (Math.abs(targetSourceTime - currentSourceTime) > 0.85) {
+                  scheduleProxyReload(clip.id, targetSourceTime, true);
+                  nextPrimaryState = 'buffering';
+                } else {
+                  el.play().catch(() => {
+                    playBlockedRef.current.add(clip.id);
+                  });
+                  nextPrimaryState = el.readyState >= 3 ? 'playing' : 'buffering';
+                }
+              } else {
+                const needsInitialSeek =
+                  isMediaSeekableAt(el, targetElTime) && Math.abs(el.currentTime - targetElTime) > 0.06;
+                if (needsInitialSeek) {
+                  issueSeek(clip.id, el, targetElTime, true);
+                  el.play().catch(() => {
+                    playBlockedRef.current.add(clip.id);
+                  });
+                  nextPrimaryState = 'buffering';
+                } else if (!isMediaSeekableAt(el, targetElTime) && targetElTime > 0.25) {
+                  // Metadata not ready yet; remember desired seek target and don't play from 0!
+                  pendingSeekRef.current.set(clip.id, { target: targetElTime, issuedAt: now });
+                  nextPrimaryState = 'buffering';
+                } else {
+                  el.play().catch(() => {
+                    playBlockedRef.current.add(clip.id);
+                  });
+                  nextPrimaryState = el.readyState >= 3 && !el.seeking ? 'playing' : 'buffering';
+                }
+              }
+            } else if (el.seeking || el.readyState < 3) {
+              // Buffering or completing seek: hold the playhead instead of fighting currentTime
+              nextPrimaryState = 'buffering';
+            } else if (el.ended || currentTimelineTime >= end - 0.02) {
+              if (!el.paused) el.pause();
+              nextPrimaryState = 'idle';
+              onPlayheadSyncRef.current(end);
+            } else {
+              // Master clock drives the playhead smoothly! Never drift-seek the master clip.
+              nextPrimaryState = 'playing';
+              const clampedTimeline = Math.max(start, Math.min(end, currentTimelineTime));
+              onPlayheadSyncRef.current(clampedTimeline);
+            }
+          } else {
+            // Secondary clip (overlay video or background audio)
+            if (isExplicitSeek && !liveNonSeekable) {
+              issueSeek(clip.id, el, targetElTime, true);
+            } else if (isExplicitSeek && liveNonSeekable) {
+              const currentSourceTime = proxyOffset + el.currentTime;
+              if (Math.abs(targetSourceTime - currentSourceTime) > 0.85) {
+                scheduleProxyReload(clip.id, targetSourceTime, true);
+              }
+            }
+            if (el.paused && !el.ended) {
+              if (!liveNonSeekable && Math.abs(el.currentTime - targetElTime) > 0.08) {
+                issueSeek(clip.id, el, targetElTime, justStartedPlaying || isExplicitSeek);
+              }
+              el.play().catch(() => {});
+            } else if (!el.seeking && el.readyState >= 3 && !liveNonSeekable && isMediaSeekableAt(el, targetElTime)) {
+              const drift = Math.abs(el.currentTime - targetElTime);
+              const lastFix = lastDriftFixRef.current.get(clip.id) ?? 0;
+              if (drift > SECONDARY_DRIFT_TOLERANCE_SEC && now - lastFix > SECONDARY_DRIFT_COOLDOWN_MS) {
+                issueSeek(clip.id, el, targetElTime, false);
+                lastDriftFixRef.current.set(clip.id, now);
+              }
+            }
+          }
+        } else {
+          // Paused / scrubbing
+          if (!el.paused) el.pause();
+          if (liveNonSeekable) {
+            const currentSourceTime = proxyOffset + el.currentTime;
+            if (Math.abs(targetSourceTime - currentSourceTime) > (isExplicitSeek ? 0.8 : 1.3)) {
+              scheduleProxyReload(clip.id, targetSourceTime, false);
+            }
+          } else {
+            issueSeek(clip.id, el, targetElTime, isExplicitSeek);
+          }
+        }
+      } else if (forcedOutgoingSource !== undefined) {
+        // Outgoing adjacent clip during an incoming transition: keep it parked at its end frame if not cached near end
+        el.muted = true;
+        if (!el.paused) el.pause();
+        const cachedAt = lastGoodFrameTimeRef.current.get(clip.id);
+        const liveNonSeekable = isLiveProxyStream(el, useProxy);
+        if (!liveNonSeekable && (cachedAt === undefined || Math.abs(cachedAt - targetElTime) > 0.35)) {
+          issueSeek(clip.id, el, targetElTime, isExplicitSeek);
+        }
+      } else if (inPrewarmWindow) {
+        el.muted = true;
+        if (!el.paused) el.pause();
+        pendingSeekRef.current.delete(clip.id);
+        const liveNonSeekable = isLiveProxyStream(el, useProxy);
+        if (!liveNonSeekable && !el.seeking && isMediaSeekableAt(el, targetElTime)) {
+          const lastSeek = lastSeekTimeRef.current.get(clip.id) ?? 0;
+          if (Math.abs(el.currentTime - targetElTime) > 0.08 && now - lastSeek > 180) {
+            issueSeek(clip.id, el, targetElTime, false);
+          }
+        }
+      } else {
+        el.muted = true;
+        if (!el.paused) el.pause();
+        pendingSeekRef.current.delete(clip.id);
+      }
+    }
+
+    primaryPlaybackStateRef.current = playing ? nextPrimaryState : 'idle';
+  }, [primaryPlaybackStateRef]);
+
+  const renderFrame = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const proj = projectRef.current;
+    const cw = canvas.width;
+    const ch = canvas.height;
+    const t = playheadRef.current;
+
+    syncMediaAtTime(t, isPlayingRef.current);
+
+    ctx.fillStyle = '#09090b';
+    ctx.fillRect(0, 0, cw, ch);
+
+    clipBoxesRef.current.clear();
+
+    const visibleVideoTracks = proj.tracks
+      .filter((tr) => tr.kind === 'video' && tr.visible)
+      .sort((a, b) => a.order - b.order);
+
+    visibleVideoTracks.forEach((track, trackIdx) => {
+      const isPrimary = trackIdx === 0;
+      const trackClips = proj.clips
+        .filter((c): c is VideoClip => c.kind === 'video' && c.trackId === track.id)
+        .sort((a, b) => a.start - b.start);
+
+      const active = trackClips.filter((c) => {
+        const d = getClipDuration(c);
+        return t >= c.start && t < c.start + d;
+      });
+
+      if (active.length === 0) return;
+
+      const drawPairTransition = (
+        fromClip: VideoClip | null,
+        fromTime: number,
+        toClip: VideoClip,
+        progress: number
+      ) => {
+        const fromBuf = getOrCreateBuffer(transFromCanvasRef, cw, ch);
+        const toBuf = getOrCreateBuffer(transToCanvasRef, cw, ch);
+        const fctx = fromBuf.getContext('2d');
+        const tctx = toBuf.getContext('2d');
+
+        if (!fctx || !tctx) {
+          drawSingleVideoClip(ctx, toClip, t, cw, ch, true);
+          return;
+        }
+
+        fctx.save();
+        fctx.setTransform(1, 0, 0, 1, 0, 0);
+        fctx.globalAlpha = 1;
+        fctx.filter = 'none';
+        fctx.fillStyle = '#09090b';
+        fctx.fillRect(0, 0, cw, ch);
+        if (fromClip) {
+          drawSingleVideoClip(fctx, fromClip, fromTime, cw, ch, true);
+        }
+        fctx.restore();
+
+        tctx.save();
+        tctx.setTransform(1, 0, 0, 1, 0, 0);
+        tctx.globalAlpha = 1;
+        tctx.filter = 'none';
+        tctx.fillStyle = '#09090b';
+        tctx.fillRect(0, 0, cw, ch);
+        drawSingleVideoClip(tctx, toClip, t, cw, ch, true);
+        tctx.restore();
+
+        // Use WebGL2 GPU shader transition when available and supported
+        if (renderEngineRef.current === 'webgl2') {
+          if (!webglRef.current) {
+            webglRef.current = new WebGLCompositor();
+          }
+          if (webglRef.current.supportsTransition(toClip.transitionIn)) {
+            const gpuOut = webglRef.current.renderTransition(
+              fromBuf,
+              toBuf,
+              cw,
+              ch,
+              toClip.transitionIn,
+              progress
+            );
+            if (gpuOut) {
+              ctx.drawImage(gpuOut, 0, 0, cw, ch);
+              return;
+            }
+          }
+        }
+
+        renderTransitionFrame(
+          ctx,
+          cw,
+          ch,
+          toClip.transitionIn,
+          progress,
+          (c) => c.drawImage(fromBuf, 0, 0, cw, ch),
+          (c) => c.drawImage(toBuf, 0, 0, cw, ch)
+        );
+      };
+
+      // Overlapping transition on same track
+      if (isPrimary && active.length >= 2) {
+        const fromClip = active[active.length - 2];
+        const toClip = active[active.length - 1];
+        const fromEnd = fromClip.start + getClipDuration(fromClip);
+        const overlapDur = Math.max(0.1, fromEnd - toClip.start);
+        const progress = (t - toClip.start) / overlapDur;
+
+        if (toClip.transitionIn !== 'none' && progress >= 0 && progress <= 1) {
+          drawPairTransition(fromClip, t, toClip, progress);
+          return;
+        }
+      }
+
+      // Single active clip, check incoming transition from adjacent previous clip
+      const mainClip = active[active.length - 1];
+      if (isPrimary && mainClip.transitionIn !== 'none') {
+        const mainIdx = trackClips.findIndex((c) => c.id === mainClip.id);
+        const prevClip = mainIdx > 0 ? trackClips[mainIdx - 1] : null;
+        const tDur = Math.max(0.15, Math.min(2.5, mainClip.transitionDuration || 0.6));
+        const localT = t - mainClip.start;
+
+        if (localT < tDur) {
+          const progress = localT / tDur;
+          const adjacent =
+            prevClip && Math.abs(prevClip.start + getClipDuration(prevClip) - mainClip.start) < 0.25
+              ? prevClip
+              : null;
+          drawPairTransition(
+            adjacent,
+            adjacent ? adjacent.start + getClipDuration(adjacent) - 0.04 : 0,
+            mainClip,
+            progress
+          );
+          return;
+        }
+      }
+
+      for (const clip of active) {
+        drawSingleVideoClip(ctx, clip, t, cw, ch, isPrimary);
+      }
+    });
+
+    // Subtitles
+    if (proj.subtitles.enabled && proj.subtitles.items.length > 0) {
+      const activeSub = proj.subtitles.items.find((s) => t >= s.start && t <= s.end);
+      if (activeSub && activeSub.text.trim()) {
+        const fontSize = Math.max(12, proj.subtitles.fontSize || 24);
+        ctx.save();
+        ctx.font = `600 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+
+        const lines = activeSub.text.split('\n');
+        const lineHeight = fontSize * 1.28;
+        const baseY = ch - ch * 0.065;
+
+        lines.forEach((line, idx) => {
+          const y = baseY - (lines.length - 1 - idx) * lineHeight;
+          const metrics = ctx.measureText(line);
+          if (proj.subtitles.style === 'box') {
+            const padX = 14;
+            const padY = 6;
+            ctx.fillStyle = 'rgba(9, 9, 11, 0.86)';
+            ctx.fillRect(cw / 2 - metrics.width / 2 - padX, y - fontSize - padY / 2, metrics.width + padX * 2, fontSize + padY * 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(line, cw / 2, y);
+          } else if (proj.subtitles.style === 'minimal') {
+            ctx.shadowColor = 'rgba(0,0,0,0.85)';
+            ctx.shadowBlur = 8;
+            ctx.fillStyle = '#f4f4f5';
+            ctx.fillText(line, cw / 2, y);
+          } else {
+            ctx.lineWidth = Math.max(3, fontSize * 0.16);
+            ctx.strokeStyle = '#09090b';
+            ctx.lineJoin = 'round';
+            ctx.strokeText(line, cw / 2, y);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(line, cw / 2, y);
+          }
+        });
+        ctx.restore();
+      }
+    }
+
+    // Pop-ups
+    for (const p of proj.popups) {
+      if (t < p.start || t > p.end || !p.text.trim()) continue;
+      const state = computePopupVisualState(p, t);
+      const theme = POPUP_THEMES.find((th) => th.id === p.theme) ?? POPUP_THEMES[0];
+      const fsPx = Math.max(12, p.fontSize || 24);
+      const x = (p.xPct / 100) * cw;
+      const y = (p.yPct / 100) * ch + state.translateY;
+
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, state.opacity));
+      ctx.translate(x, y);
+      ctx.scale(state.scale, state.scale);
+      ctx.font = `700 ${fsPx}px "Plus Jakarta Sans", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      const metrics = ctx.measureText(state.visibleText);
+      const padX = Math.max(14, fsPx * 0.7);
+      const padY = Math.max(8, fsPx * 0.42);
+      const boxW = metrics.width + padX * 2;
+      const boxH = fsPx + padY * 2;
+      const r = 6;
+
+      ctx.beginPath();
+      ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, r);
+      ctx.fillStyle = theme.bg;
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = theme.border;
+      ctx.stroke();
+
+      ctx.fillStyle = theme.text;
+      ctx.fillText(state.visibleText, 0, 1);
+      ctx.restore();
+    }
+
+    const nextBoxes = Array.from(clipBoxesRef.current.values());
+    const nextKey = nextBoxes
+      .map((b) => `${b.clipId}:${b.cx.toFixed(1)},${b.cy.toFixed(1)},${b.w.toFixed(1)},${b.h.toFixed(1)},${b.rotation.toFixed(1)}`)
+      .join('|');
+    if (nextKey !== lastBoxesKeyRef.current) {
+      lastBoxesKeyRef.current = nextKey;
+      setActiveOverlayBoxes(nextBoxes);
+    }
+  }, [drawSingleVideoClip, playheadRef, syncMediaAtTime]);
+
+  renderFrameRef.current = renderFrame;
+
+  // Continuous render loop while playing, or triggered on explicit updates/scrubs
+  useEffect(() => {
+    let raf = 0;
+    const loop = () => {
+      renderFrame();
+      if (isPlayingRef.current) {
+        raf = requestAnimationFrame(loop);
+      }
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [isPlaying, renderVersion, seekVersion, project, renderFrame]);
+
+  // Pointer handlers for direct canvas manipulation
+  const startMoveClip = (e: React.PointerEvent, clip: VideoClip, box: ClipBox) => {
+    e.stopPropagation();
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    onSelectClip(clip.id, e.shiftKey);
+    onSelectPopup(null);
+    onSnapshotHistory();
+    dragRef.current = {
+      mode: 'move-clip',
+      id: clip.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      initXPct: clip.xPct,
+      initYPct: clip.yPct,
+      initScale: clip.scale,
+      initDist: 1,
+      rectW: rect.width,
+      rectH: rect.height,
+      boxCx: box.cx,
+      boxCy: box.cy,
+    };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  const startScaleClip = (e: React.PointerEvent, clip: VideoClip, box: ClipBox) => {
+    e.stopPropagation();
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    onSnapshotHistory();
+    const centerScreenX = rect.left + (box.cx / spec.previewWidth) * rect.width;
+    const centerScreenY = rect.top + (box.cy / spec.previewHeight) * rect.height;
+    const initDist = Math.max(12, Math.hypot(e.clientX - centerScreenX, e.clientY - centerScreenY));
+    dragRef.current = {
+      mode: 'scale-clip',
+      id: clip.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      initXPct: clip.xPct,
+      initYPct: clip.yPct,
+      initScale: clip.scale,
+      initDist,
+      rectW: rect.width,
+      rectH: rect.height,
+      boxCx: centerScreenX,
+      boxCy: centerScreenY,
+    };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  const startMovePopup = (e: React.PointerEvent, popup: PopupItem) => {
+    e.stopPropagation();
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    onSelectPopup(popup.id);
+    onSnapshotHistory();
+    dragRef.current = {
+      mode: 'move-popup',
+      id: popup.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      initXPct: popup.xPct,
+      initYPct: popup.yPct,
+      initScale: 1,
+      initDist: 1,
+      rectW: rect.width,
+      rectH: rect.height,
+      boxCx: 0,
+      boxCy: 0,
+    };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+
+    if (drag.mode === 'move-clip' || drag.mode === 'move-popup') {
+      const dxPct = ((e.clientX - drag.startX) / drag.rectW) * 100;
+      const dyPct = ((e.clientY - drag.startY) / drag.rectH) * 100;
+      let nextX = Math.max(-100, Math.min(200, drag.initXPct + dxPct));
+      let nextY = Math.max(-100, Math.min(200, drag.initYPct + dyPct));
+      let sx = false;
+      let sy = false;
+
+      if (Math.abs(nextX - 50) < SNAP_THRESHOLD_PCT) {
+        nextX = 50;
+        sx = true;
+      }
+      if (Math.abs(nextY - 50) < SNAP_THRESHOLD_PCT) {
+        nextY = 50;
+        sy = true;
+      }
+      setSnapGuide({ x: sx, y: sy });
+
+      if (drag.mode === 'move-clip') {
+        onUpdateClip(drag.id, { xPct: Math.round(nextX * 10) / 10, yPct: Math.round(nextY * 10) / 10 }, false);
+      } else {
+        onUpdatePopup(drag.id, { xPct: Math.round(nextX * 10) / 10, yPct: Math.round(nextY * 10) / 10 }, false);
+      }
+    } else if (drag.mode === 'scale-clip') {
+      const dist = Math.max(8, Math.hypot(e.clientX - drag.boxCx, e.clientY - drag.boxCy));
+      const nextScale = Math.max(0.1, Math.min(3.0, drag.initScale * (dist / drag.initDist)));
+      onUpdateClip(drag.id, { scale: Math.round(nextScale * 100) / 100 }, false);
+    }
+  };
+
+  const onPointerUp = () => {
+    dragRef.current = null;
+    setSnapGuide({ x: false, y: false });
+  };
+
+  const selectedVideoBox = useMemo(() => {
+    const selId = selectedClipIds[0];
+    if (!selId) return null;
+    const clip = videoClips.find((c) => c.id === selId);
+    const box = activeOverlayBoxes.find((b) => b.clipId === selId);
+    if (!clip || !box) return null;
+    return { clip, box };
+  }, [selectedClipIds, videoClips, activeOverlayBoxes]);
+
+  const activeSelectedPopup = useMemo(() => {
+    if (!selectedPopupId) return null;
+    const p = project.popups.find((x) => x.id === selectedPopupId);
+    if (!p) return null;
+    const t = playheadRef.current;
+    if (t < p.start || t > p.end) return null;
+    return p;
+  }, [selectedPopupId, project.popups, playheadRef, renderVersion]);
+
+  const hasAnyClips = project.clips.length > 0 || project.popups.length > 0 || project.subtitles.items.length > 0;
+
+  return (
+    <div
+      className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[#121218] p-4 select-none"
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+    >
+      {/* Hidden media elements kept inside the viewport with minimal opacity so Chromium always decodes frames */}
+      <div className="pointer-events-none absolute bottom-1 right-1 z-0 h-2 w-2 overflow-hidden opacity-[0.005]">
+        {videoClips.map((clip) => {
+          const asset = mediaMap.get(clip.mediaId);
+          if (!asset) return null;
+          const useProxy = Boolean(asset.previewUrl) || proxyFallbackIds.has(clip.id);
+          const baseProxyUrl = asset.previewUrl || `/api/media/proxy/${asset.serverFile}`;
+          const proxyStart = proxyStartByClip[clip.id] ?? 0;
+          const videoSrc = useProxy
+            ? (proxyStart > 0.5 ? `${baseProxyUrl}?start=${proxyStart.toFixed(2)}` : baseProxyUrl)
+            : asset.url;
+          return (
+            <video
+              key={`${clip.id}_${useProxy ? `px_${proxyStart}` : 'orig'}`}
+              ref={(el) => {
+                if (el) videoElsRef.current.set(clip.id, el);
+                else videoElsRef.current.delete(clip.id);
+              }}
+              src={videoSrc}
+              muted
+              preload="auto"
+              playsInline
+              onLoadedMetadata={(e) => {
+                const vid = e.currentTarget;
+                const pending = pendingSeekRef.current.get(clip.id);
+                const t = playheadRef.current;
+                const dur = getClipDuration(clip);
+                const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
+                const activeTarget =
+                  t >= clip.start && t < clip.start + dur
+                    ? Math.max(clip.trimStart, Math.min(clip.trimEnd, clip.trimStart + (t - clip.start) * speed))
+                    : Math.max(0.02, clip.trimStart);
+                const desired = pending ? pending.target : Math.max(0, activeTarget - proxyStart);
+                if (!useProxy && isMediaSeekableAt(vid, desired) && Math.abs(vid.currentTime - desired) > 0.04) {
+                  try {
+                    vid.currentTime = desired;
+                  } catch {
+                    // ignore
+                  }
+                }
+                renderFrameRef.current?.();
+              }}
+              onLoadedData={() => renderFrameRef.current?.()}
+              onCanPlay={() => renderFrameRef.current?.()}
+              onSeeked={(e) => {
+                const vid = e.currentTarget;
+                const pending = pendingSeekRef.current.get(clip.id);
+                if (pending) {
+                  if (!useProxy && Math.abs(vid.currentTime - pending.target) > 0.08 && isMediaSeekableAt(vid, pending.target)) {
+                    try {
+                      vid.currentTime = pending.target;
+                    } catch {
+                      pendingSeekRef.current.delete(clip.id);
+                    }
+                  } else {
+                    pendingSeekRef.current.delete(clip.id);
+                  }
+                }
+                renderFrameRef.current?.();
+              }}
+              onError={() => {
+                if (!useProxy) {
+                  setProxyFallbackIds((prev) => {
+                    const next = new Set(prev);
+                    next.add(clip.id);
+                    return next;
+                  });
+                }
+              }}
+            />
+          );
+        })}
+        {audioClips.map((clip) => {
+          const asset = mediaMap.get(clip.mediaId);
+          if (!asset) return null;
+          return (
+            <audio
+              key={clip.id}
+              ref={(el) => {
+                if (el) audioElsRef.current.set(clip.id, el);
+                else audioElsRef.current.delete(clip.id);
+              }}
+              src={asset.url}
+              preload="auto"
+              onLoadedMetadata={(e) => {
+                const aud = e.currentTarget;
+                const pending = pendingSeekRef.current.get(clip.id);
+                const t = playheadRef.current;
+                const dur = getClipDuration(clip);
+                const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
+                const activeTarget =
+                  t >= clip.start && t < clip.start + dur
+                    ? Math.max(clip.trimStart, Math.min(clip.trimEnd, clip.trimStart + (t - clip.start) * speed))
+                    : clip.trimStart;
+                const desired = pending ? pending.target : activeTarget;
+                if (isMediaSeekableAt(aud, desired) && Math.abs(aud.currentTime - desired) > 0.04) {
+                  try {
+                    aud.currentTime = desired;
+                  } catch {
+                    // ignore
+                  }
+                }
+              }}
+              onSeeked={(e) => {
+                const aud = e.currentTarget;
+                const pending = pendingSeekRef.current.get(clip.id);
+                if (pending) {
+                  if (Math.abs(aud.currentTime - pending.target) > 0.08 && isMediaSeekableAt(aud, pending.target)) {
+                    try {
+                      aud.currentTime = pending.target;
+                    } catch {
+                      pendingSeekRef.current.delete(clip.id);
+                    }
+                  } else {
+                    pendingSeekRef.current.delete(clip.id);
+                  }
+                }
+              }}
+            />
+          );
+        })}
+      </div>
+
+      {/* Aspect-locked stage with deep soft shadow instead of hard border */}
+      <div
+        ref={containerRef}
+        className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl bg-black shadow-[0_18px_48px_rgba(0,0,0,0.68),0_4px_14px_rgba(0,0,0,0.5)]"
+        style={{ aspectRatio: `${spec.previewWidth} / ${spec.previewHeight}` }}
+        onClick={() => {
+          onSelectPopup(null);
+        }}
+      >
+        <canvas
+          ref={canvasRef}
+          width={spec.previewWidth}
+          height={spec.previewHeight}
+          className="block h-full w-full"
+        />
+
+        {/* Empty hint when timeline has no media yet */}
+        {!hasAnyClips && (
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0e0e15] text-center">
+            <div className="qc-logo-tile relative flex h-14 w-14 items-center justify-center rounded-2xl">
+              <span
+                className="text-lg font-extrabold tracking-tight text-zinc-100"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                QC
+              </span>
+              <span className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.7)]" />
+            </div>
+            <div className="space-y-1">
+              <p
+                className="text-sm font-semibold text-zinc-200"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                Noch keine Clips auf der Timeline
+              </p>
+              <p className="max-w-xs text-xs text-zinc-500">
+                Medien links ablegen oder das Demo-Projekt starten.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Magnetic center snap guides */}
+        {snapGuide.x && (
+          <div className="pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-rose-400/80 shadow-[0_0_10px_rgba(244,63,94,0.75)]" />
+        )}
+        {snapGuide.y && (
+          <div className="pointer-events-none absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 bg-rose-400/80 shadow-[0_0_10px_rgba(244,63,94,0.75)]" />
+        )}
+
+        {/* Direct manipulation bounding box & 4 corner scale handles */}
+        {selectedVideoBox && (
+          <div
+            className="absolute cursor-move rounded-md border border-rose-400/80 shadow-[0_0_0_1px_rgba(0,0,0,0.45)]"
+            style={{
+              left: `${(selectedVideoBox.box.cx / spec.previewWidth) * 100}%`,
+              top: `${(selectedVideoBox.box.cy / spec.previewHeight) * 100}%`,
+              width: `${(selectedVideoBox.box.w / spec.previewWidth) * 100}%`,
+              height: `${(selectedVideoBox.box.h / spec.previewHeight) * 100}%`,
+              transform: `translate(-50%, -50%) rotate(${selectedVideoBox.box.rotation}deg)`,
+            }}
+            onPointerDown={(e) => startMoveClip(e, selectedVideoBox.clip, selectedVideoBox.box)}
+          >
+            {(['tl', 'tr', 'bl', 'br'] as const).map((corner) => (
+              <div
+                key={corner}
+                className={`absolute h-3 w-3 rounded-full bg-zinc-50 shadow-[0_2px_6px_rgba(0,0,0,0.75)] ${
+                  corner === 'tl'
+                    ? '-left-1.5 -top-1.5 cursor-nwse-resize'
+                    : corner === 'tr'
+                      ? '-right-1.5 -top-1.5 cursor-nesw-resize'
+                      : corner === 'bl'
+                        ? '-bottom-1.5 -left-1.5 cursor-nesw-resize'
+                        : '-bottom-1.5 -right-1.5 cursor-nwse-resize'
+                }`}
+                onPointerDown={(e) => startScaleClip(e, selectedVideoBox.clip, selectedVideoBox.box)}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Direct drag handle for active selected popup */}
+        {activeSelectedPopup && (
+          <div
+            className="absolute h-10 min-w-[120px] -translate-x-1/2 -translate-y-1/2 cursor-move rounded-lg border border-rose-400/80 bg-rose-500/10"
+            style={{
+              left: `${activeSelectedPopup.xPct}%`,
+              top: `${activeSelectedPopup.yPct}%`,
+            }}
+            onPointerDown={(e) => startMovePopup(e, activeSelectedPopup)}
+          />
+        )}
+      </div>
+    </div>
+  );
+};

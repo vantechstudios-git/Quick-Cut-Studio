@@ -1,0 +1,658 @@
+import fs from 'fs';
+import path from 'path';
+import type {
+  AudioClip,
+  EncoderAvailability,
+  ExportSettings,
+  FitMode,
+  PopupItem,
+  ProjectState,
+  SubtitleSettings,
+  VideoClip,
+} from '../src/types';
+import {
+  atempoChain,
+  mapXfadeTransition,
+  MEDIA_DIR,
+  resolveAudioEncoderArgs,
+  resolveInside,
+  resolveVideoEncoderArgs,
+  TEMP_DIR,
+} from './ffmpegUtils';
+
+export interface ExportDimensions {
+  width: number;
+  height: number;
+}
+
+export function getExportDimensions(aspectRatio: ProjectState['aspectRatio'], resolution: ExportSettings['resolution']): ExportDimensions {
+  const shortSideMap: Record<ExportSettings['resolution'], number> = {
+    '480p': 480,
+    '720p': 720,
+    '1080p': 1080,
+    '1440p': 1440,
+    '2160p': 2160,
+  };
+  const base = shortSideMap[resolution] ?? 1080;
+
+  let w = 1920;
+  let h = 1080;
+  switch (aspectRatio) {
+    case '9:16':
+      w = base;
+      h = Math.round((base * 16) / 9);
+      break;
+    case '1:1':
+      w = base;
+      h = base;
+      break;
+    case '4:5':
+      w = base;
+      h = Math.round((base * 5) / 4);
+      break;
+    case '21:9':
+      h = base;
+      w = Math.round((base * 21) / 9);
+      break;
+    case '16:9':
+    default:
+      h = base;
+      w = Math.round((base * 16) / 9);
+      break;
+  }
+
+  // Ensure even dimensions for yuv420p
+  return {
+    width: w % 2 === 0 ? w : w + 1,
+    height: h % 2 === 0 ? h : h + 1,
+  };
+}
+
+function formatAssTime(sec: number): string {
+  const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = Math.floor(safe % 60);
+  const cs = Math.floor((safe % 1) * 100);
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+function escapeAssText(text: string): string {
+  return String(text ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\{/g, '(')
+    .replace(/\}/g, ')')
+    .replace(/\r?\n/g, '\\N');
+}
+
+function buildAssFileContent(
+  width: number,
+  height: number,
+  subtitles: SubtitleSettings,
+  popups: PopupItem[]
+): string {
+  const scaleFactor = height / 540;
+  const subFontSize = Math.max(14, Math.round((subtitles.fontSize || 24) * scaleFactor));
+  const subMarginV = Math.round(height * 0.06);
+
+  // ASS colors use &HAABBGGRR
+  let subStyleLine = `Style: SubDefault,Manrope,${subFontSize},&H00FFFFFF,&H000000FF,&H0009090B,&H80000000,1,0,0,0,100,100,0,0,1,2.5,1,2,32,32,${subMarginV},1`;
+  if (subtitles.style === 'box') {
+    subStyleLine = `Style: SubDefault,Manrope,${subFontSize},&H00FFFFFF,&H000000FF,&H2009090B,&H2009090B,1,0,0,0,100,100,0,0,3,8,0,2,32,32,${subMarginV},1`;
+  } else if (subtitles.style === 'minimal') {
+    subStyleLine = `Style: SubDefault,Manrope,${subFontSize},&H00F4F4F5,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1.2,0.5,2,32,32,${subMarginV},1`;
+  }
+
+  const popupThemeStyles: Record<string, { primary: string; back: string; outline: string }> = {
+    inverted: { primary: '&H000B0909', back: '&H00F5F4F4', outline: '&H00F5F4F4' },
+    'dark-box': { primary: '&H00F5F4F4', back: '&H14120F0F', outline: '&H14120F0F' },
+    'clean-white': { primary: '&H00271811', back: '&H00FFFFFF', outline: '&H00FFFFFF' },
+    'accent-red': { primary: '&H00FFFFFF', back: '&H002626DC', outline: '&H002626DC' },
+  };
+
+  const styles: string[] = [subStyleLine];
+  for (const [key, col] of Object.entries(popupThemeStyles)) {
+    styles.push(
+      `Style: Pop_${key},Manrope,${Math.round(22 * scaleFactor)},${col.primary},&H000000FF,${col.outline},${col.back},1,0,0,0,100,100,0,0,3,${Math.round(10 * scaleFactor)},0,5,20,20,20,1`
+    );
+  }
+
+  const events: string[] = [];
+
+  if (subtitles.enabled && Array.isArray(subtitles.items)) {
+    for (const item of subtitles.items) {
+      if (!item.text?.trim() || item.end <= item.start) continue;
+      events.push(
+        `Dialogue: 1,${formatAssTime(item.start)},${formatAssTime(item.end)},SubDefault,,0,0,0,,${escapeAssText(item.text)}`
+      );
+    }
+  }
+
+  if (Array.isArray(popups)) {
+    for (const p of popups) {
+      if (!p.text?.trim() || p.end <= p.start) continue;
+      const x = Math.round((Math.max(-50, Math.min(150, p.xPct)) / 100) * width);
+      const y = Math.round((Math.max(-50, Math.min(150, p.yPct)) / 100) * height);
+      const fsPx = Math.max(14, Math.round((p.fontSize || 24) * scaleFactor));
+      const fadeMs = Math.round(Math.min(0.6, p.animDuration || 0.35) * 1000);
+      const styleName = popupThemeStyles[p.theme] ? `Pop_${p.theme}` : 'Pop_inverted';
+
+      let tags = `\\pos(${x},${y})\\fs${fsPx}\\fad(${fadeMs},${fadeMs})`;
+      if (p.animation === 'pop') {
+        tags += `\\fscx70\\fscy70\\t(0,${Math.max(120, Math.round(fadeMs * 0.7))},\\fscx104\\fscy104)\\t(${Math.max(120, Math.round(fadeMs * 0.7))},${fadeMs},\\fscx100\\fscy100)`;
+      } else if (p.animation === 'zoom-pulse') {
+        tags += `\\fscx85\\fscy85\\t(0,${fadeMs},\\fscx100\\fscy100)`;
+      } else if (p.animation === 'slide-up') {
+        const startY = y + Math.round(30 * scaleFactor);
+        tags = `\\move(${x},${startY},${x},${y},0,${fadeMs})\\fs${fsPx}\\fad(${fadeMs},${fadeMs})`;
+      }
+
+      events.push(
+        `Dialogue: 2,${formatAssTime(p.start)},${formatAssTime(p.end)},${styleName},,0,0,0,,{${tags}}${escapeAssText(p.text)}`
+      );
+    }
+  }
+
+  return [
+    '[Script Info]',
+    'ScriptType: v4.00+',
+    `PlayResX: ${width}`,
+    `PlayResY: ${height}`,
+    'ScaledBorderAndShadow: yes',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    ...styles,
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    ...events,
+    '',
+  ].join('\n');
+}
+
+function getColorFilterChain(clip: VideoClip): string[] {
+  const filters: string[] = [];
+  const brightness = Number.isFinite(clip.brightness) ? Math.max(-0.5, Math.min(0.5, clip.brightness)) : 0;
+  const contrast = Number.isFinite(clip.contrast) ? Math.max(0.5, Math.min(2.0, clip.contrast)) : 1;
+  const saturation = Number.isFinite(clip.saturation) ? Math.max(0, Math.min(2.5, clip.saturation)) : 1;
+  const sharpness = Number.isFinite(clip.sharpness) ? Math.max(0, Math.min(2.0, clip.sharpness)) : 0;
+  const vignette = Number.isFinite(clip.vignette) ? Math.max(0, Math.min(1.0, clip.vignette)) : 0;
+  const blur = Number.isFinite(clip.blur) ? Math.max(0, Math.min(20, clip.blur ?? 0)) : 0;
+  const hue = Number.isFinite(clip.hue) ? Math.max(-180, Math.min(180, clip.hue ?? 0)) : 0;
+  const sepia = Number.isFinite(clip.sepia) ? Math.max(0, Math.min(1, clip.sepia ?? 0)) : 0;
+
+  if (clip.flipH) filters.push('hflip');
+  if (clip.flipV) filters.push('vflip');
+
+  if (
+    Math.abs(brightness) > 0.005 ||
+    Math.abs(contrast - 1) > 0.005 ||
+    Math.abs(saturation - 1) > 0.005
+  ) {
+    filters.push(`eq=brightness=${brightness.toFixed(3)}:contrast=${contrast.toFixed(3)}:saturation=${saturation.toFixed(3)}`);
+  }
+
+  if (Math.abs(hue) > 0.5) {
+    filters.push(`hue=h=${hue.toFixed(1)}`);
+  }
+
+  if (sepia > 0.05 || clip.colorPreset === 'vintage') {
+    const k = sepia > 0.05 ? sepia : 0.38;
+    const inv = 1 - k;
+    filters.push(
+      `colorchannelmixer=${(inv + k * 0.393).toFixed(3)}:${(k * 0.769).toFixed(3)}:${(k * 0.189).toFixed(3)}:0:${(k * 0.349).toFixed(3)}:${(inv + k * 0.686).toFixed(3)}:${(k * 0.168).toFixed(3)}:0:${(k * 0.272).toFixed(3)}:${(k * 0.534).toFixed(3)}:${(inv + k * 0.131).toFixed(3)}`
+    );
+  }
+
+  if (clip.colorPreset === 'cinema-warm' || clip.colorPreset === 'sunset-glow') {
+    filters.push('colorbalance=rs=0.05:gs=0.01:bs=-0.05');
+  } else if (clip.colorPreset === 'crisp-cool') {
+    filters.push('colorbalance=rs=-0.03:gs=0.01:bs=0.05');
+  } else if (clip.colorPreset === 'teal-orange') {
+    filters.push('colorbalance=rs=-0.04:gs=0.02:bs=0.06:rh=0.06:gh=0.01:bh=-0.05');
+  } else if (clip.colorPreset === 'cyber-night') {
+    filters.push('colorbalance=rs=0.03:gs=-0.02:bs=0.08');
+  }
+
+  if (clip.invert) {
+    filters.push('negate');
+  }
+
+  if (blur > 0.2) {
+    filters.push(`gblur=sigma=${Math.min(18, blur).toFixed(2)}`);
+  }
+
+  if (sharpness > 0.05) {
+    const amount = Math.min(1.5, sharpness * 0.75);
+    filters.push(`unsharp=5:5:${amount.toFixed(2)}:5:5:0.0`);
+  }
+
+  if (vignette > 0.05) {
+    const angle = (Math.PI / 5) * (0.4 + vignette * 0.6);
+    filters.push(`vignette=angle=${angle.toFixed(3)}`);
+  }
+
+  return filters;
+}
+
+function buildFitFilter(inputLabel: string, outLabel: string, width: number, height: number, fitMode: FitMode): string {
+  if (fitMode === 'cover') {
+    return `[${inputLabel}]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1[${outLabel}]`;
+  }
+  if (fitMode === 'blur-bg') {
+    return [
+      `[${inputLabel}]split=2[${inputLabel}_bg][${inputLabel}_fg]`,
+      `[${inputLabel}_bg]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=22,setsar=1[${inputLabel}_bgb]`,
+      `[${inputLabel}_fg]scale=${width}:${height}:force_original_aspect_ratio=decrease,setsar=1[${inputLabel}_fgs]`,
+      `[${inputLabel}_bgb][${inputLabel}_fgs]overlay=(W-w)/2:(H-h)/2,setsar=1[${outLabel}]`,
+    ].join(';');
+  }
+  return `[${inputLabel}]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[${outLabel}]`;
+}
+
+export function buildRenderCommand(
+  jobId: string,
+  project: ProjectState,
+  settings: ExportSettings,
+  outputPath: string,
+  caps: EncoderAvailability
+): { args: string[]; totalDuration: number; encoderLabel: string; tempFiles: string[]; fallbackNote?: string } {
+  const { width, height } = getExportDimensions(project.aspectRatio, settings.resolution);
+  const fps = [24, 25, 30, 50, 60].includes(settings.fps) ? settings.fps : 30;
+  const mediaMap = new Map(project.media.map((m) => [m.id, m]));
+  const tempFiles: string[] = [];
+
+  const anySolo = project.tracks.some((t) => t.solo);
+  const isTrackAudioActive = (trackId: string): boolean => {
+    const tr = project.tracks.find((t) => t.id === trackId);
+    if (!tr || tr.muted) return false;
+    if (anySolo && !tr.solo) return false;
+    return true;
+  };
+  const isTrackVideoVisible = (trackId: string): boolean => {
+    const tr = project.tracks.find((t) => t.id === trackId);
+    return Boolean(tr && tr.visible);
+  };
+
+  const getClipDur = (c: { trimStart: number; trimEnd: number; speed: number }) =>
+    Math.max(0.1, (c.trimEnd - c.trimStart) / Math.max(0.25, Math.min(4, c.speed || 1)));
+
+  let totalDuration = 0;
+  for (const c of project.clips) {
+    totalDuration = Math.max(totalDuration, c.start + getClipDur(c));
+  }
+  for (const s of project.subtitles.items) {
+    totalDuration = Math.max(totalDuration, s.end);
+  }
+  for (const p of project.popups) {
+    totalDuration = Math.max(totalDuration, p.end);
+  }
+  totalDuration = Math.max(1, totalDuration);
+
+  const args: string[] = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats'];
+  const filterParts: string[] = [];
+
+  // Separate base track (lowest order visible video track) and overlay tracks
+  const visibleVideoTracks = project.tracks
+    .filter((t) => t.kind === 'video' && t.visible)
+    .sort((a, b) => a.order - b.order);
+
+  // Add unique inputs for media clips
+  const inputIndexByClip = new Map<string, number>();
+  let nextInputIdx = 0;
+
+  const validVideoClips = project.clips.filter(
+    (c): c is VideoClip =>
+      c.kind === 'video' &&
+      isTrackVideoVisible(c.trackId) &&
+      Boolean(mediaMap.get(c.mediaId))
+  );
+  const validAudioClips = project.clips.filter(
+    (c): c is AudioClip =>
+      c.kind === 'audio' &&
+      isTrackAudioActive(c.trackId) &&
+      !c.muted &&
+      c.volume > 0.001 &&
+      Boolean(mediaMap.get(c.mediaId))
+  );
+
+  const clipMediaPath = (mediaId: string): string | null => {
+    const asset = mediaMap.get(mediaId);
+    if (!asset) return null;
+    return resolveInside(MEDIA_DIR, asset.serverFile);
+  };
+
+  for (const c of [...validVideoClips, ...validAudioClips]) {
+    const p = clipMediaPath(c.mediaId);
+    if (!p || !fs.existsSync(p)) continue;
+    args.push('-i', p);
+    inputIndexByClip.set(c.id, nextInputIdx++);
+  }
+
+  // Fallback black base canvas covering full duration
+  filterParts.push(`color=c=black:s=${width}x${height}:r=${fps}:d=${totalDuration.toFixed(3)},format=yuv420p,setsar=1,settb=AVTB[base_canvas]`);
+  let currentVideo = 'base_canvas';
+
+  // Build xfade chain for primary (order=0) video track if it has contiguous/overlapping clips
+  const primaryTrack = visibleVideoTracks[0];
+  const primaryClips = primaryTrack
+    ? validVideoClips
+        .filter((c) => c.trackId === primaryTrack.id && inputIndexByClip.has(c.id))
+        .sort((a, b) => a.start - b.start)
+    : [];
+
+  if (primaryClips.length > 0) {
+    // Prepare normalized streams for each primary clip
+    const prepared: Array<{ label: string; clip: VideoClip; dur: number }> = [];
+    for (let i = 0; i < primaryClips.length; i++) {
+      const clip = primaryClips[i];
+      const inIdx = inputIndexByClip.get(clip.id)!;
+      const dur = getClipDur(clip);
+      const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
+      const colorFilters = getColorFilterChain(clip);
+      const rawLabel = `p_raw_${i}`;
+      const fitLabel = `p_fit_${i}`;
+      const normLabel = `p_norm_${i}`;
+
+      const trimFilter = [
+        `trim=start=${Math.max(0, clip.trimStart).toFixed(3)}:end=${Math.max(clip.trimStart + 0.1, clip.trimEnd).toFixed(3)}`,
+        `setpts=(PTS-STARTPTS)/${speed.toFixed(4)}`,
+        `fps=${fps}`,
+        ...colorFilters,
+      ].join(',');
+
+      filterParts.push(`[${inIdx}:v]${trimFilter}[${rawLabel}]`);
+      filterParts.push(buildFitFilter(rawLabel, fitLabel, width, height, project.fitMode));
+      filterParts.push(`[${fitLabel}]format=yuv420p,setsar=1,settb=AVTB[${normLabel}]`);
+      prepared.push({ label: normLabel, clip, dur });
+    }
+
+    // Check if clips can be chained cleanly via xfade (contiguous or overlapping)
+    const canChain = prepared.length >= 2;
+    if (canChain) {
+      let accLabel = prepared[0].label;
+      let accDur = prepared[0].dur;
+      const firstStart = Math.max(0, prepared[0].clip.start);
+      let usedSimpleChain = true;
+
+      for (let i = 1; i < prepared.length; i++) {
+        const next = prepared[i];
+        const prevEndTimeline = firstStart + accDur;
+        const gap = next.clip.start - prevEndTimeline;
+        const mappedXfade = mapXfadeTransition(next.clip.transitionIn, caps.supportedTransitions);
+
+        if (gap > 0.25 || !mappedXfade) {
+          usedSimpleChain = false;
+          break;
+        }
+        const overlapFromTimeline = Math.max(0, prevEndTimeline - next.clip.start);
+        const requestedDur = Math.max(0.15, Math.min(2.5, next.clip.transitionDuration || 0.6));
+        const maxSafe = Math.min(accDur * 0.45, next.dur * 0.45);
+        const transDur = Math.max(0.1, Math.min(maxSafe, overlapFromTimeline > 0.08 ? overlapFromTimeline : requestedDur));
+        const offset = Math.max(0.05, accDur - transDur);
+        const outLabel = `xf_${i}`;
+        filterParts.push(
+          `[${accLabel}][${next.label}]xfade=transition=${mappedXfade}:duration=${transDur.toFixed(3)}:offset=${offset.toFixed(3)},format=yuv420p,setsar=1,settb=AVTB[${outLabel}]`
+        );
+        accLabel = outLabel;
+        accDur = offset + next.dur;
+      }
+
+      if (usedSimpleChain) {
+        const chainOut = 'primary_out';
+        filterParts.push(
+          `[${currentVideo}][${accLabel}]overlay=0:0:enable='between(t,${firstStart.toFixed(3)},${(firstStart + accDur).toFixed(3)})':eof_action=pass,format=yuv420p,setsar=1,settb=AVTB[${chainOut}]`
+        );
+        currentVideo = chainOut;
+      } else {
+        // Fallback: overlay each primary clip individually with exact timeline placement & fade
+        for (let i = 0; i < prepared.length; i++) {
+          const item = prepared[i];
+          const start = Math.max(0, item.clip.start);
+          const end = start + item.dur;
+          const outLabel = `p_ov_${i}`;
+          const shiftedLabel = `p_sh_${i}`;
+          const fadeDur = item.clip.transitionIn !== 'none' ? Math.min(0.6, item.clip.transitionDuration || 0.35, item.dur * 0.4) : 0;
+          const fadeClause = fadeDur > 0.05 ? `,format=yuva420p,fade=t=in:st=0:d=${fadeDur.toFixed(3)}:alpha=1` : '';
+          filterParts.push(`[${item.label}]setpts=PTS+${start.toFixed(3)}/TB${fadeClause}[${shiftedLabel}]`);
+          filterParts.push(
+            `[${currentVideo}][${shiftedLabel}]overlay=0:0:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})':eof_action=pass[${outLabel}]`
+          );
+          currentVideo = outLabel;
+        }
+      }
+    } else {
+      const item = prepared[0];
+      const start = Math.max(0, item.clip.start);
+      const end = start + item.dur;
+      const shiftedLabel = 'p_single_sh';
+      const outLabel = 'p_single_ov';
+      filterParts.push(`[${item.label}]setpts=PTS+${start.toFixed(3)}/TB[${shiftedLabel}]`);
+      filterParts.push(
+        `[${currentVideo}][${shiftedLabel}]overlay=0:0:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})':eof_action=pass[${outLabel}]`
+      );
+      currentVideo = outLabel;
+    }
+  }
+
+  // Overlay secondary video tracks (V2, V3, ...) with scale, x/y %, rotation, opacity, color filters
+  for (let tIdx = 1; tIdx < visibleVideoTracks.length; tIdx++) {
+    const track = visibleVideoTracks[tIdx];
+    const clips = validVideoClips
+      .filter((c) => c.trackId === track.id && inputIndexByClip.has(c.id))
+      .sort((a, b) => a.start - b.start);
+
+    for (let i = 0; i < clips.length; i++) {
+      const clip = clips[i];
+      const inIdx = inputIndexByClip.get(clip.id)!;
+      const dur = getClipDur(clip);
+      const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
+      const start = Math.max(0, clip.start);
+      const end = start + dur;
+      const scaleVal = Math.max(0.1, Math.min(3.0, clip.scale || 1));
+      const targetW = Math.max(16, Math.round((width * scaleVal) / 2) * 2);
+      const opacity = Math.max(0.1, Math.min(1.0, clip.opacity ?? 1));
+      const rotDeg = Math.max(-180, Math.min(180, clip.rotation || 0));
+      const colorFilters = getColorFilterChain(clip);
+
+      const ovLabel = `ov_${tIdx}_${i}`;
+      const chain: string[] = [
+        `trim=start=${Math.max(0, clip.trimStart).toFixed(3)}:end=${Math.max(clip.trimStart + 0.1, clip.trimEnd).toFixed(3)}`,
+        `setpts=(PTS-STARTPTS)/${speed.toFixed(4)}`,
+        `fps=${fps}`,
+        ...colorFilters,
+        `scale=${targetW}:-2`,
+        'format=yuva420p',
+      ];
+
+      if (Math.abs(rotDeg) > 0.5) {
+        const rad = (rotDeg * Math.PI) / 180;
+        chain.push(`rotate=${rad.toFixed(4)}:ow=rotw(${rad.toFixed(4)}):oh=roth(${rad.toFixed(4)}):c=none`);
+      }
+      if (opacity < 0.995) {
+        chain.push(`colorchannelmixer=aa=${opacity.toFixed(3)}`);
+      }
+      if (clip.animIn !== 'none') {
+        const aDur = Math.min(dur * 0.45, Math.max(0.15, clip.animDuration || 0.4));
+        chain.push(`fade=t=in:st=0:d=${aDur.toFixed(3)}:alpha=1`);
+      }
+      if (clip.animOut !== 'none') {
+        const aDur = Math.min(dur * 0.45, Math.max(0.15, clip.animDuration || 0.4));
+        chain.push(`fade=t=out:st=${Math.max(0, dur - aDur).toFixed(3)}:d=${aDur.toFixed(3)}:alpha=1`);
+      }
+      chain.push(`setpts=PTS+${start.toFixed(3)}/TB`);
+
+      filterParts.push(`[${inIdx}:v]${chain.join(',')}[${ovLabel}]`);
+
+      const cx = (clip.xPct / 100) * width;
+      const cy = (clip.yPct / 100) * height;
+      const nextVideo = `mix_${tIdx}_${i}`;
+      filterParts.push(
+        `[${currentVideo}][${ovLabel}]overlay=x=${cx.toFixed(1)}-w/2:y=${cy.toFixed(1)}-h/2:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})':eof_action=pass[${nextVideo}]`
+      );
+      currentVideo = nextVideo;
+    }
+  }
+
+  // Resolve encoder early so we can attach any hwaccel preInputArgs or vfPost (e.g. VAAPI)
+  const format = settings.format ?? (settings.codec === 'prores' ? 'mov' : settings.codec === 'vp9' ? 'webm' : 'mp4');
+  const includeAudio = settings.includeAudio !== false;
+  const includeSubtitles = settings.includeSubtitles !== false;
+  const fastStart = settings.fastStart !== false && (format === 'mp4' || format === 'mov');
+
+  const encoderSpec = resolveVideoEncoderArgs({
+    requested: settings.encoder,
+    codec: settings.codec,
+    caps,
+    fps,
+    qualityPreset: settings.qualityPreset,
+    rateControl: settings.rateControl,
+    crf: settings.crf,
+    videoBitrateKbps: settings.videoBitrateKbps,
+    encoderSpeed: settings.encoderSpeed,
+    keyframeIntervalSec: settings.keyframeIntervalSec,
+    pixelFormat: settings.pixelFormat,
+  });
+
+  // Burn in subtitles & animated pop-ups via ASS
+  const subSettings = includeSubtitles ? project.subtitles : { ...project.subtitles, enabled: false, items: [] };
+  const hasSubs = subSettings.enabled && subSettings.items.some((s) => s.text?.trim());
+  const hasPopups = project.popups.some((p) => p.text?.trim());
+  const postFilters = encoderSpec.vfPost.length > 0 ? `,${encoderSpec.vfPost.join(',')}` : '';
+
+  if (hasSubs || hasPopups) {
+    const assContent = buildAssFileContent(width, height, subSettings, project.popups);
+    const assPath = path.join(TEMP_DIR, `${jobId}.ass`);
+    fs.writeFileSync(assPath, assContent, 'utf8');
+    tempFiles.push(assPath);
+    const escapedAss = assPath.replace(/\\/g, '/').replace(/:/g, '\\:');
+    filterParts.push(`[${currentVideo}]ass='${escapedAss}'${postFilters}[v_final]`);
+    currentVideo = 'v_final';
+  } else if (postFilters) {
+    filterParts.push(`[${currentVideo}]${encoderSpec.vfPost.join(',')}[v_final]`);
+    currentVideo = 'v_final';
+  } else {
+    filterParts.push(`[${currentVideo}]null[v_final]`);
+    currentVideo = 'v_final';
+  }
+
+  // Audio mixing: include unmuted video clips with audio + standalone audio clips
+  const audioStreamLabels: string[] = [];
+  let audioIdx = 0;
+
+  for (const clip of validVideoClips) {
+    const asset = mediaMap.get(clip.mediaId);
+    if (!asset?.hasAudio || clip.audioDetached || clip.muted || !isTrackAudioActive(clip.trackId)) continue;
+    if ((clip.volume ?? 1) <= 0.001) continue;
+    const inIdx = inputIndexByClip.get(clip.id);
+    if (inIdx === undefined) continue;
+    const dur = getClipDur(clip);
+    const delayMs = Math.max(0, Math.round(clip.start * 1000));
+    const tempo = atempoChain(clip.speed || 1);
+    const fadeIn = Math.max(0, Math.min(dur * 0.5, clip.fadeInSec || 0));
+    const fadeOut = Math.max(0, Math.min(dur * 0.5, clip.fadeOutSec || 0));
+
+    const chain: string[] = [
+      `atrim=start=${Math.max(0, clip.trimStart).toFixed(3)}:end=${Math.max(clip.trimStart + 0.1, clip.trimEnd).toFixed(3)}`,
+      'asetpts=PTS-STARTPTS',
+      ...(tempo ? [tempo] : []),
+      'aresample=48000',
+      'aformat=sample_fmts=fltp:channel_layouts=stereo',
+      `volume=${Math.max(0, Math.min(2, clip.volume ?? 1)).toFixed(3)}`,
+      ...(fadeIn > 0.02 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`] : []),
+      ...(fadeOut > 0.02 ? [`afade=t=out:st=${Math.max(0, dur - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`] : []),
+      ...(delayMs > 0 ? [`adelay=${delayMs}|${delayMs}`] : []),
+    ];
+    const lbl = `aud_${audioIdx++}`;
+    filterParts.push(`[${inIdx}:a]${chain.join(',')}[${lbl}]`);
+    audioStreamLabels.push(`[${lbl}]`);
+  }
+
+  for (const clip of validAudioClips) {
+    const inIdx = inputIndexByClip.get(clip.id);
+    if (inIdx === undefined) continue;
+    const dur = getClipDur(clip);
+    const delayMs = Math.max(0, Math.round(clip.start * 1000));
+    const tempo = atempoChain(clip.speed || 1);
+    const fadeIn = Math.max(0, Math.min(dur * 0.5, clip.fadeInSec || 0));
+    const fadeOut = Math.max(0, Math.min(dur * 0.5, clip.fadeOutSec || 0));
+
+    const chain: string[] = [
+      `atrim=start=${Math.max(0, clip.trimStart).toFixed(3)}:end=${Math.max(clip.trimStart + 0.1, clip.trimEnd).toFixed(3)}`,
+      'asetpts=PTS-STARTPTS',
+      ...(tempo ? [tempo] : []),
+      'aresample=48000',
+      'aformat=sample_fmts=fltp:channel_layouts=stereo',
+      `volume=${Math.max(0, Math.min(2, clip.volume ?? 1)).toFixed(3)}`,
+      ...(fadeIn > 0.02 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`] : []),
+      ...(fadeOut > 0.02 ? [`afade=t=out:st=${Math.max(0, dur - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`] : []),
+      ...(delayMs > 0 ? [`adelay=${delayMs}|${delayMs}`] : []),
+    ];
+    const lbl = `aud_${audioIdx++}`;
+    filterParts.push(`[${inIdx}:a]${chain.join(',')}[${lbl}]`);
+    audioStreamLabels.push(`[${lbl}]`);
+  }
+
+  const audioSampleRate = settings.audioSampleRate === 44100 ? 44100 : 48000;
+  const audioChannels = settings.audioChannels === 'mono' ? 'mono' : 'stereo';
+  const audioCodec = settings.audioCodec ?? (format === 'webm' ? 'opus' : 'aac');
+  const audioBitrateKbps = settings.audioBitrateKbps ?? 192;
+  const normalizeFilter = settings.normalizeAudio ? ',loudnorm=I=-14:TP=-1.5:LRA=11' : '';
+
+  if (includeAudio) {
+    if (audioStreamLabels.length === 0) {
+      filterParts.push(`anullsrc=r=48000:cl=stereo:d=${totalDuration.toFixed(3)}[a_final]`);
+    } else if (audioStreamLabels.length === 1) {
+      filterParts.push(`${audioStreamLabels[0]}apad=whole_dur=${totalDuration.toFixed(3)},atrim=0:${totalDuration.toFixed(3)}${normalizeFilter}[a_final]`);
+    } else {
+      filterParts.push(
+        `${audioStreamLabels.join('')}amix=inputs=${audioStreamLabels.length}:normalize=0:dropout_transition=0,alimiter=limit=0.95,apad=whole_dur=${totalDuration.toFixed(3)},atrim=0:${totalDuration.toFixed(3)}${normalizeFilter}[a_final]`
+      );
+    }
+  }
+
+  const audioArgs = includeAudio
+    ? resolveAudioEncoderArgs(audioCodec, audioBitrateKbps, audioSampleRate, audioChannels, format, caps)
+    : ['-an'];
+
+  // Inject any hardware-device pre-input args (e.g. VAAPI) right after -loglevel/-progress
+  if (encoderSpec.preInputArgs.length > 0) {
+    const insertIdx = args.indexOf('-i');
+    if (insertIdx > 0) {
+      args.splice(insertIdx, 0, ...encoderSpec.preInputArgs);
+    } else {
+      args.unshift(...encoderSpec.preInputArgs);
+    }
+  }
+
+  args.push(
+    '-filter_threads',
+    '2',
+    '-filter_complex_threads',
+    '2',
+    '-filter_complex',
+    filterParts.join(';'),
+    '-map',
+    `[${currentVideo}]`,
+    ...(includeAudio ? ['-map', '[a_final]'] : []),
+    '-t',
+    totalDuration.toFixed(3),
+    '-threads',
+    '0',
+    ...encoderSpec.args,
+    '-r',
+    String(fps),
+    ...audioArgs,
+    ...(fastStart ? ['-movflags', '+faststart'] : []),
+    outputPath
+  );
+
+  return {
+    args,
+    totalDuration,
+    encoderLabel: encoderSpec.encoderLabel,
+    tempFiles,
+    fallbackNote: encoderSpec.fallbackNote,
+  };
+}

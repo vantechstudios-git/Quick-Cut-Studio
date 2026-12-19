@@ -1,0 +1,6 @@
+{
+  "name": "Quick Cut",
+  "description": "Einfach bedienbares Multi-Track-Video-Schnittprogramm mit Live-Vorschau, Übergängen, Animationen, Untertiteln, Pop-ups und FFmpeg-Export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

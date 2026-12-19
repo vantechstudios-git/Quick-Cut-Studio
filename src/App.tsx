@@ -1,0 +1,1612 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Pause,
+  Play,
+  Settings,
+  SkipBack,
+  Undo2,
+} from 'lucide-react';
+import {
+  ASPECT_RATIOS,
+  formatTimecode,
+  getClipDuration,
+  getProjectDuration,
+} from './catalog';
+import { ExportModal } from './components/ExportModal';
+import { Inspector, type InspectorTab } from './components/Inspector';
+import { MediaBin, type ActiveUpload } from './components/MediaBin';
+import { PreviewCanvas } from './components/PreviewCanvas';
+import { SettingsView } from './components/SettingsView';
+import { SplashIntro } from './components/SplashIntro';
+import { Timeline } from './components/Timeline';
+import {
+  applyDesignCssVars,
+  DEFAULT_SETTINGS,
+  formatHotkeyDisplay,
+  loadAppSettings,
+  matchesHotkey,
+  saveAppSettings,
+  type AppSettings,
+  type PanelKey,
+} from './settings';
+import type {
+  AspectRatioId,
+  AudioClip,
+  EncoderAvailability,
+  FitMode,
+  MediaAsset,
+  PopupItem,
+  ProjectState,
+  SubtitleItem,
+  TimelineClip,
+  Track,
+  VideoClip,
+} from './types';
+import { uploadFileInChunks } from './utils/upload';
+
+const makeInitialProject = (defaults?: Pick<AppSettings['workflow'], 'defaultAspectRatio' | 'defaultFitMode'>): ProjectState => ({
+  id: 'proj_main',
+  name: 'Mein Projekt',
+  aspectRatio: defaults?.defaultAspectRatio ?? '16:9',
+  fitMode: defaults?.defaultFitMode ?? 'contain',
+  tracks: [
+    { id: 'v1', name: 'Video 1', kind: 'video', order: 0, muted: false, solo: false, locked: false, visible: true },
+    { id: 'v2', name: 'Video 2 (Overlay)', kind: 'video', order: 1, muted: false, solo: false, locked: false, visible: true },
+    { id: 'a1', name: 'Audio 1', kind: 'audio', order: 0, muted: false, solo: false, locked: false, visible: true },
+    { id: 'a2', name: 'Audio 2 (Musik)', kind: 'audio', order: 1, muted: false, solo: false, locked: false, visible: true },
+  ],
+  clips: [],
+  subtitles: {
+    enabled: true,
+    style: 'classic',
+    fontSize: 24,
+    items: [],
+  },
+  popups: [],
+  media: [],
+});
+
+const makeVideoClip = (asset: MediaAsset, trackId: string, start: number, isOverlay = false): VideoClip => ({
+  id: `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+  mediaId: asset.id,
+  trackId,
+  name: asset.name,
+  kind: 'video',
+  start: Math.round(start * 100) / 100,
+  trimStart: 0,
+  trimEnd: Math.max(0.5, asset.duration),
+  speed: 1,
+  volume: 1,
+  muted: isOverlay,
+  fadeInSec: 0,
+  fadeOutSec: 0,
+  xPct: isOverlay ? 80 : 50,
+  yPct: isOverlay ? 24 : 50,
+  scale: isOverlay ? 0.34 : 1,
+  rotation: 0,
+  opacity: 1,
+  transitionIn: 'none',
+  transitionDuration: 0.6,
+  animIn: isOverlay ? 'pop-bounce' : 'none',
+  animOut: 'none',
+  animDuration: 0.45,
+  colorPreset: 'none',
+  brightness: 0,
+  contrast: 1,
+  saturation: 1,
+  sharpness: 0,
+  vignette: 0,
+  blur: 0,
+  hue: 0,
+  sepia: 0,
+  flipH: false,
+  flipV: false,
+  invert: false,
+});
+
+const makeAudioClip = (asset: MediaAsset, trackId: string, start: number): AudioClip => ({
+  id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+  mediaId: asset.id,
+  trackId,
+  name: asset.name,
+  kind: 'audio',
+  start: Math.round(start * 100) / 100,
+  trimStart: 0,
+  trimEnd: Math.max(0.5, asset.duration),
+  speed: 1,
+  volume: 0.85,
+  muted: false,
+  fadeInSec: 0.4,
+  fadeOutSec: 0.8,
+});
+
+export default function App() {
+  const [settings, setSettings] = useState<AppSettings>(() => loadAppSettings());
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsClosing, setSettingsClosing] = useState(false);
+  const [returnedFromSettings, setReturnedFromSettings] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
+  const [splashRevealing, setSplashRevealing] = useState(false);
+  const [seekVersion, setSeekVersion] = useState(0);
+  const settingsCloseTimerRef = useRef<number | null>(null);
+
+  const [project, setProject] = useState<ProjectState>(() =>
+    makeInitialProject({
+      defaultAspectRatio: settings.workflow.defaultAspectRatio,
+      defaultFitMode: settings.workflow.defaultFitMode,
+    })
+  );
+  const historyRef = useRef<ProjectState[]>([]);
+  const [canUndo, setCanUndo] = useState(false);
+
+  const [capabilities, setCapabilities] = useState<EncoderAvailability | null>(null);
+  const [uploads, setUploads] = useState<ActiveUpload[]>([]);
+  const [isGeneratingDemo, setIsGeneratingDemo] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
+
+  const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
+  const [selectedPopupId, setSelectedPopupId] = useState<string | null>(null);
+  const [selectedSubtitleId, setSelectedSubtitleId] = useState<string | null>(null);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('clip');
+
+  const [pxPerSec, setPxPerSec] = useState(() => settings.workflow.defaultPxPerSec);
+  const [snapping, setSnapping] = useState(() => settings.workflow.defaultSnapping);
+  const [razorMode, setRazorMode] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [renderVersion, setRenderVersion] = useState(0);
+  const [draggingGutter, setDraggingGutter] = useState<string | null>(null);
+
+  // Apply design CSS variables & persist settings locally
+  useEffect(() => {
+    applyDesignCssVars(settings.design);
+    saveAppSettings(settings);
+  }, [settings]);
+
+  // Pause playback when entering Settings screen and animate open/close smoothly
+  const openSettings = useCallback(() => {
+    if (settingsCloseTimerRef.current !== null) {
+      window.clearTimeout(settingsCloseTimerRef.current);
+      settingsCloseTimerRef.current = null;
+    }
+    setSettingsClosing(false);
+    setReturnedFromSettings(false);
+    setIsPlaying(false);
+    setSettingsOpen(true);
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    if (!settingsOpen || settingsClosing) return;
+    setSettingsClosing(true);
+    if (settingsCloseTimerRef.current !== null) {
+      window.clearTimeout(settingsCloseTimerRef.current);
+    }
+    settingsCloseTimerRef.current = window.setTimeout(() => {
+      settingsCloseTimerRef.current = null;
+      setSettingsOpen(false);
+      setSettingsClosing(false);
+      setReturnedFromSettings(true);
+    }, 180);
+  }, [settingsClosing, settingsOpen]);
+
+  const toggleSettings = useCallback(() => {
+    if (settingsOpen && !settingsClosing) {
+      closeSettings();
+    } else {
+      openSettings();
+    }
+  }, [closeSettings, openSettings, settingsClosing, settingsOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (settingsCloseTimerRef.current !== null) {
+        window.clearTimeout(settingsCloseTimerRef.current);
+      }
+    };
+  }, []);
+
+  // 60fps DOM-controlled playhead (no full React re-render during playback/scrubbing)
+  const playheadRef = useRef(0);
+  const primaryPlaybackStateRef = useRef<'idle' | 'playing' | 'buffering'>('idle');
+  const playheadLineRef = useRef<HTMLDivElement | null>(null);
+  const timecodeDisplayRef = useRef<HTMLSpanElement | null>(null);
+  const transportTimeRef = useRef<HTMLSpanElement | null>(null);
+
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const pxPerSecRef = useRef(pxPerSec);
+  pxPerSecRef.current = pxPerSec;
+
+  const showToast = useCallback((msg: string, kind: 'info' | 'error' = 'info') => {
+    setToast({ msg, kind });
+    setTimeout(() => {
+      setToast((prev) => (prev?.msg === msg ? null : prev));
+    }, 3400);
+  }, []);
+
+  const syncPlayheadDom = useCallback((t: number) => {
+    if (playheadLineRef.current) {
+      playheadLineRef.current.style.transform = `translateX(${t * pxPerSecRef.current}px)`;
+    }
+    const formatted = formatTimecode(t);
+    if (timecodeDisplayRef.current) {
+      timecodeDisplayRef.current.textContent = formatted;
+    }
+    if (transportTimeRef.current) {
+      transportTimeRef.current.textContent = formatted;
+    }
+  }, []);
+
+  const handlePlayheadSync = useCallback(
+    (t: number) => {
+      const clamped = Math.max(0, t);
+      playheadRef.current = clamped;
+      syncPlayheadDom(clamped);
+    },
+    [syncPlayheadDom]
+  );
+
+  const seekTo = useCallback(
+    (t: number) => {
+      const clamped = Math.max(0, t);
+      playheadRef.current = clamped;
+      syncPlayheadDom(clamped);
+      setSeekVersion((v) => v + 1);
+      setRenderVersion((v) => v + 1);
+    },
+    [syncPlayheadDom]
+  );
+
+  // Sync playhead position visually when zoom changes
+  useEffect(() => {
+    syncPlayheadDom(playheadRef.current);
+  }, [pxPerSec, syncPlayheadDom]);
+
+  // Fetch FFmpeg encoder capabilities once on boot
+  useEffect(() => {
+    fetch('/api/capabilities')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((caps) => {
+        if (caps) setCapabilities(caps);
+      })
+      .catch(() => {});
+  }, []);
+
+  // Playback RAF clock: yields to PreviewCanvas master video/audio element when playing or buffering
+  useEffect(() => {
+    if (!isPlaying) {
+      primaryPlaybackStateRef.current = 'idle';
+      return;
+    }
+    let raf = 0;
+    let lastTs = performance.now();
+
+    const handleEndReached = () => {
+      const behavior = settingsRef.current.workflow.playbackEndBehavior;
+      if (behavior === 'loop') {
+        playheadRef.current = 0;
+        syncPlayheadDom(0);
+        setSeekVersion((v) => v + 1);
+        setRenderVersion((v) => v + 1);
+      } else if (behavior === 'stop-end') {
+        const endT = getProjectDuration(projectRef.current);
+        playheadRef.current = endT;
+        syncPlayheadDom(endT);
+        setIsPlaying(false);
+        setSeekVersion((v) => v + 1);
+        setRenderVersion((v) => v + 1);
+      } else {
+        playheadRef.current = 0;
+        syncPlayheadDom(0);
+        setIsPlaying(false);
+        setSeekVersion((v) => v + 1);
+        setRenderVersion((v) => v + 1);
+      }
+    };
+
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+      const total = getProjectDuration(projectRef.current);
+
+      if (primaryPlaybackStateRef.current === 'idle') {
+        const next = playheadRef.current + dt;
+        if (total > 0 && next >= total) {
+          handleEndReached();
+          if (settingsRef.current.workflow.playbackEndBehavior === 'loop') {
+            raf = requestAnimationFrame(step);
+          }
+          return;
+        }
+        playheadRef.current = next;
+        syncPlayheadDom(next);
+      } else if (total > 0 && playheadRef.current >= total) {
+        handleEndReached();
+        if (settingsRef.current.workflow.playbackEndBehavior === 'loop') {
+          raf = requestAnimationFrame(step);
+        }
+        return;
+      }
+
+      raf = requestAnimationFrame(step);
+    };
+
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [isPlaying, syncPlayheadDom]);
+
+  const snapshotHistory = useCallback(() => {
+    historyRef.current.push(structuredClone(projectRef.current));
+    if (historyRef.current.length > 40) historyRef.current.shift();
+    setCanUndo(true);
+  }, []);
+
+  const undo = useCallback(() => {
+    const prev = historyRef.current.pop();
+    if (!prev) return;
+    setProject(prev);
+    setCanUndo(historyRef.current.length > 0);
+    setRenderVersion((v) => v + 1);
+  }, []);
+
+  const selectClip = useCallback((id: string, additive = false) => {
+    setSelectedClipIds((prev) => {
+      if (additive) {
+        return prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      }
+      return [id];
+    });
+  }, []);
+
+  const updateClip = useCallback(
+    (id: string, patch: Partial<TimelineClip>, recordHistory = false) => {
+      if (recordHistory) snapshotHistory();
+      setProject((prev) => ({
+        ...prev,
+        clips: prev.clips.map((c) => (c.id === id ? ({ ...c, ...patch } as TimelineClip) : c)),
+      }));
+      setRenderVersion((v) => v + 1);
+    },
+    [snapshotHistory]
+  );
+
+  const updateClipsBatch = useCallback(
+    (patches: Array<{ id: string; patch: Partial<TimelineClip> }>) => {
+      if (patches.length === 0) return;
+      const patchMap = new Map(patches.map((p) => [p.id, p.patch]));
+      setProject((prev) => ({
+        ...prev,
+        clips: prev.clips.map((c) => {
+          const p = patchMap.get(c.id);
+          return p ? ({ ...c, ...p } as TimelineClip) : c;
+        }),
+      }));
+      setRenderVersion((v) => v + 1);
+    },
+    []
+  );
+
+  const updateTrack = useCallback(
+    (trackId: string, patch: Partial<Track>) => {
+      snapshotHistory();
+      setProject((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t)),
+      }));
+      setRenderVersion((v) => v + 1);
+    },
+    [snapshotHistory]
+  );
+
+  const addTrack = useCallback(
+    (kind: 'video' | 'audio') => {
+      snapshotHistory();
+      setProject((prev) => {
+        const sameKind = prev.tracks.filter((t) => t.kind === kind);
+        const order = sameKind.length;
+        const label = kind === 'video' ? `Video ${order + 1}` : `Audio ${order + 1}`;
+        const newTrack: Track = {
+          id: `${kind[0]}_${Date.now()}`,
+          name: label,
+          kind,
+          order,
+          muted: false,
+          solo: false,
+          locked: false,
+          visible: true,
+        };
+        return { ...prev, tracks: [...prev.tracks, newTrack] };
+      });
+    },
+    [snapshotHistory]
+  );
+
+  const proxyPollTimersRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    const timers = proxyPollTimersRef.current;
+    return () => {
+      for (const id of timers.values()) {
+        window.clearTimeout(id);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const pollProxyStatus = useCallback(
+    (assetId: string, serverFile: string) => {
+      const prevTimer = proxyPollTimersRef.current.get(assetId);
+      if (prevTimer) window.clearTimeout(prevTimer);
+
+      const tick = async () => {
+        try {
+          const res = await fetch(`/api/media/${encodeURIComponent(serverFile)}/proxy/status`);
+          if (!res.ok) return;
+          const data = (await res.json()) as {
+            status: 'none' | 'generating' | 'ready' | 'error';
+            progress: number;
+            size: number;
+            url?: string;
+            error?: string;
+          };
+          setProject((prev) => ({
+            ...prev,
+            media: prev.media.map((m) =>
+              m.id === assetId
+                ? {
+                    ...m,
+                    proxyStatus: data.status,
+                    proxyProgress: data.progress,
+                    proxySize: data.size,
+                    ...(data.status === 'ready' && data.url ? { previewUrl: data.url } : {}),
+                  }
+                : m
+            ),
+          }));
+          if (data.status === 'generating') {
+            const id = window.setTimeout(tick, 600);
+            proxyPollTimersRef.current.set(assetId, id);
+          } else {
+            proxyPollTimersRef.current.delete(assetId);
+            if (data.status === 'ready') {
+              showToast('720p All-Intra Proxy bereit.');
+            } else if (data.status === 'error' && data.error) {
+              showToast(data.error, 'error');
+            }
+          }
+        } catch {
+          proxyPollTimersRef.current.delete(assetId);
+        }
+      };
+      tick();
+    },
+    [showToast]
+  );
+
+  const handleGenerateProxy = useCallback(
+    async (asset: MediaAsset) => {
+      if (asset.type !== 'video') return;
+      setProject((prev) => ({
+        ...prev,
+        media: prev.media.map((m) =>
+          m.id === asset.id ? { ...m, proxyStatus: 'generating', proxyProgress: 0 } : m
+        ),
+      }));
+      try {
+        const res = await fetch(`/api/media/${encodeURIComponent(asset.serverFile)}/proxy`, {
+          method: 'POST',
+        });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.error || 'Proxy konnte nicht gestartet werden.');
+        }
+        pollProxyStatus(asset.id, asset.serverFile);
+      } catch (err) {
+        setProject((prev) => ({
+          ...prev,
+          media: prev.media.map((m) => (m.id === asset.id ? { ...m, proxyStatus: 'error' } : m)),
+        }));
+        showToast(err instanceof Error ? err.message : 'Proxy-Fehler.', 'error');
+      }
+    },
+    [pollProxyStatus, showToast]
+  );
+
+  const handleDeleteProxy = useCallback(
+    async (asset: MediaAsset) => {
+      const prevTimer = proxyPollTimersRef.current.get(asset.id);
+      if (prevTimer) {
+        window.clearTimeout(prevTimer);
+        proxyPollTimersRef.current.delete(asset.id);
+      }
+      try {
+        await fetch(`/api/media/${encodeURIComponent(asset.serverFile)}/proxy`, {
+          method: 'DELETE',
+        });
+        setProject((prev) => ({
+          ...prev,
+          media: prev.media.map((m) =>
+            m.id === asset.id
+              ? { ...m, proxyStatus: 'none', proxyProgress: 0, proxySize: 0, previewUrl: undefined }
+              : m
+          ),
+        }));
+        showToast('Proxy-Datei entfernt.');
+      } catch {
+        showToast('Proxy konnte nicht gelöscht werden.', 'error');
+      }
+    },
+    [showToast]
+  );
+
+  const handleFilesSelected = useCallback(
+    async (files: File[]) => {
+      for (const file of files) {
+        const upId = `up_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        setUploads((prev) => [
+          ...prev,
+          { id: upId, filename: file.name, pct: 0, chunkIndex: 0, totalChunks: 1 },
+        ]);
+
+        try {
+          const asset = await uploadFileInChunks(file, (p) => {
+            setUploads((prev) =>
+              prev.map((u) =>
+                u.id === upId
+                  ? { ...u, pct: p.pct, chunkIndex: p.chunkIndex, totalChunks: p.totalChunks }
+                  : u
+              )
+            );
+          });
+
+          let autoPlacedId: string | null = null;
+          setProject((prev) => {
+            const nextMedia = [...prev.media, asset];
+            if (prev.clips.length === 0 && settingsRef.current.workflow.autoPlaceFirstImport) {
+              const targetTrack =
+                asset.type === 'video'
+                  ? prev.tracks.filter((t) => t.kind === 'video').sort((a, b) => a.order - b.order)[0]
+                  : prev.tracks.filter((t) => t.kind === 'audio').sort((a, b) => a.order - b.order)[0];
+              if (targetTrack) {
+                const autoClip =
+                  asset.type === 'audio'
+                    ? makeAudioClip(asset, targetTrack.id, 0)
+                    : makeVideoClip(asset, targetTrack.id, 0, false);
+                autoPlacedId = autoClip.id;
+                return { ...prev, media: nextMedia, clips: [autoClip] };
+              }
+            }
+            return { ...prev, media: nextMedia };
+          });
+
+          if (autoPlacedId) {
+            setSelectedClipIds([autoPlacedId]);
+            seekTo(0.05);
+          }
+
+          if (asset.type === 'video' && settingsRef.current.workflow.autoGenerateProxy) {
+            void handleGenerateProxy(asset);
+          }
+
+          setUploads((prev) => prev.filter((u) => u.id !== upId));
+          showToast(
+            autoPlacedId
+              ? `„${asset.name}“ importiert & auf die Timeline gelegt.`
+              : `„${asset.name}“ importiert.`
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Upload fehlgeschlagen.';
+          setUploads((prev) =>
+            prev.map((u) => (u.id === upId ? { ...u, error: msg } : u))
+          );
+          showToast(msg, 'error');
+        }
+      }
+    },
+    [handleGenerateProxy, seekTo, showToast]
+  );
+
+  const addMediaToTimeline = useCallback(
+    (asset: MediaAsset, targetTrackId?: string, startOverride?: number) => {
+      snapshotHistory();
+      setProject((prev) => {
+        const videoTracks = prev.tracks
+          .filter((t) => t.kind === 'video')
+          .sort((a, b) => a.order - b.order);
+        const audioTracks = prev.tracks
+          .filter((t) => t.kind === 'audio')
+          .sort((a, b) => a.order - b.order);
+
+        const trId =
+          targetTrackId ||
+          (asset.type === 'video' ? videoTracks[0]?.id : audioTracks[0]?.id);
+        if (!trId) return prev;
+
+        const targetTrack = prev.tracks.find((t) => t.id === trId);
+        const existingOnTrack = prev.clips.filter((c) => c.trackId === trId);
+        const defaultStart =
+          existingOnTrack.length > 0
+            ? Math.max(...existingOnTrack.map((c) => c.start + getClipDuration(c)))
+            : 0;
+        const start = startOverride !== undefined ? startOverride : defaultStart;
+
+        const newClip =
+          targetTrack?.kind === 'audio' || asset.type === 'audio'
+            ? makeAudioClip(asset, trId, start)
+            : makeVideoClip(asset, trId, start, (targetTrack?.order ?? 0) > 0);
+
+        setSelectedClipIds([newClip.id]);
+        return { ...prev, clips: [...prev.clips, newClip] };
+      });
+      setRenderVersion((v) => v + 1);
+    },
+    [snapshotHistory]
+  );
+
+  const handleDropMediaOnTrack = useCallback(
+    (mediaId: string, trackId: string, startTime: number) => {
+      const asset = projectRef.current.media.find((m) => m.id === mediaId);
+      if (!asset) return;
+      addMediaToTimeline(asset, trackId, startTime);
+    },
+    [addMediaToTimeline]
+  );
+
+  const handleGenerateDemo = useCallback(async () => {
+    setIsGeneratingDemo(true);
+    try {
+      const res = await fetch('/api/demo/generate', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Demo-Projekt konnte nicht erstellt werden.');
+      const assets = data.assets as MediaAsset[];
+      const intro = assets[0];
+      const scene2 = assets[1];
+      const pip = assets[2];
+      const music = assets[3];
+
+      snapshotHistory();
+      const c1 = makeVideoClip(intro, 'v1', 0, false);
+      const c2 = makeVideoClip(scene2, 'v1', intro.duration - 0.8, false);
+      c2.transitionIn = 'smoothleft';
+      c2.transitionDuration = 0.8;
+
+      const cPip = makeVideoClip(pip, 'v2', 1.2, true);
+      cPip.xPct = 80;
+      cPip.yPct = 24;
+      cPip.scale = 0.34;
+      cPip.animIn = 'pop-bounce';
+      cPip.animOut = 'fade';
+      cPip.animDuration = 0.45;
+
+      const cMusic = makeAudioClip(music, 'a2', 0);
+      cMusic.volume = 0.5;
+      cMusic.fadeInSec = 0.8;
+      cMusic.fadeOutSec = 1.4;
+
+      const demoPopup: PopupItem = {
+        id: `pop_demo_${Date.now()}`,
+        start: 1.5,
+        end: 5.2,
+        text: 'Quick Cut Studio',
+        xPct: 50,
+        yPct: 78,
+        fontSize: 26,
+        animDuration: 0.4,
+        animation: 'pop',
+        theme: 'inverted',
+      };
+
+      const demoSub: SubtitleItem = {
+        id: `sub_demo_${Date.now()}`,
+        start: 0.5,
+        end: 4.5,
+        text: 'Beispielprojekt bereit – direkt testen oder eigene Clips ablegen.',
+      };
+
+      setProject({
+        id: 'proj_demo',
+        name: 'Quick Cut Demo',
+        aspectRatio: '16:9',
+        fitMode: 'contain',
+        tracks: [
+          { id: 'v1', name: 'Video 1', kind: 'video', order: 0, muted: false, solo: false, locked: false, visible: true },
+          { id: 'v2', name: 'Video 2 (Overlay)', kind: 'video', order: 1, muted: false, solo: false, locked: false, visible: true },
+          { id: 'a1', name: 'Audio 1', kind: 'audio', order: 0, muted: false, solo: false, locked: false, visible: true },
+          { id: 'a2', name: 'Audio 2 (Musik)', kind: 'audio', order: 1, muted: false, solo: false, locked: false, visible: true },
+        ],
+        clips: [c1, c2, cPip, cMusic],
+        subtitles: {
+          enabled: true,
+          style: 'classic',
+          fontSize: 22,
+          items: [demoSub],
+        },
+        popups: [demoPopup],
+        media: assets,
+      });
+
+      setSelectedClipIds([cPip.id]);
+      setSelectedPopupId(demoPopup.id);
+      seekTo(1.8);
+      showToast('Demo-Projekt erstellt.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Fehler beim Demo-Projekt.', 'error');
+    } finally {
+      setIsGeneratingDemo(false);
+    }
+  }, [seekTo, showToast, snapshotHistory]);
+
+  const splitAtPlayhead = useCallback(
+    (explicitClipId?: string) => {
+      const t = playheadRef.current;
+      const targetIds = explicitClipId ? [explicitClipId] : selectedClipIds;
+
+      const clip = projectRef.current.clips.find((c) => {
+        if (targetIds.length > 0 && !targetIds.includes(c.id)) return false;
+        const d = getClipDuration(c);
+        return t > c.start + 0.12 && t < c.start + d - 0.12;
+      });
+      if (!clip) {
+        showToast('Playhead auf einen Clip setzen, um zu schneiden.', 'info');
+        return;
+      }
+
+      const speed = clip.speed || 1;
+      const splitSourceTime = clip.trimStart + (t - clip.start) * speed;
+      const secondId = `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+      snapshotHistory();
+      setProject((prev) => {
+        const first: TimelineClip = { ...clip, trimEnd: Math.round(splitSourceTime * 100) / 100 };
+        const second: TimelineClip = {
+          ...clip,
+          id: secondId,
+          start: Math.round(t * 100) / 100,
+          trimStart: Math.round(splitSourceTime * 100) / 100,
+          ...(clip.kind === 'video' ? { transitionIn: 'none' as const } : {}),
+        };
+        return {
+          ...prev,
+          clips: prev.clips.flatMap((c) => (c.id === clip.id ? [first, second] : [c])),
+        };
+      });
+      setSelectedClipIds([secondId]);
+      setRenderVersion((v) => v + 1);
+    },
+    [selectedClipIds, showToast, snapshotHistory]
+  );
+
+  const detachAudio = useCallback(
+    (clipId: string) => {
+      const clip = projectRef.current.clips.find((c): c is VideoClip => c.id === clipId && c.kind === 'video');
+      if (!clip || clip.audioDetached) return;
+      const asset = projectRef.current.media.find((m) => m.id === clip.mediaId);
+      if (!asset?.hasAudio) return;
+
+      const audioTrack = projectRef.current.tracks
+        .filter((t) => t.kind === 'audio')
+        .sort((a, b) => a.order - b.order)[0];
+      if (!audioTrack) return;
+
+      snapshotHistory();
+      const extracted: AudioClip = {
+        id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        mediaId: clip.mediaId,
+        trackId: audioTrack.id,
+        name: `${clip.name} (Audio)`,
+        kind: 'audio',
+        start: clip.start,
+        trimStart: clip.trimStart,
+        trimEnd: clip.trimEnd,
+        speed: clip.speed,
+        volume: clip.volume,
+        muted: clip.muted,
+        fadeInSec: clip.fadeInSec,
+        fadeOutSec: clip.fadeOutSec,
+      };
+
+      setProject((prev) => ({
+        ...prev,
+        clips: [
+          ...prev.clips.map((c) =>
+            c.id === clipId && c.kind === 'video' ? { ...c, audioDetached: true } : c
+          ),
+          extracted,
+        ],
+      }));
+      setSelectedClipIds([extracted.id]);
+      showToast('Audio auf eigene Spur getrennt.');
+    },
+    [showToast, snapshotHistory]
+  );
+
+  const duplicateSelected = useCallback(() => {
+    if (selectedClipIds.length === 0) return;
+    snapshotHistory();
+    const newIds: string[] = [];
+    setProject((prev) => {
+      const copies: TimelineClip[] = [];
+      for (const id of selectedClipIds) {
+        const orig = prev.clips.find((c) => c.id === id);
+        if (!orig) continue;
+        const copyId = `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        newIds.push(copyId);
+        copies.push({
+          ...orig,
+          id: copyId,
+          start: Math.round((orig.start + getClipDuration(orig) + 0.1) * 100) / 100,
+        });
+      }
+      return { ...prev, clips: [...prev.clips, ...copies] };
+    });
+    if (newIds.length > 0) setSelectedClipIds(newIds);
+    setRenderVersion((v) => v + 1);
+  }, [selectedClipIds, snapshotHistory]);
+
+  const deleteSelected = useCallback(() => {
+    if (selectedClipIds.length > 0) {
+      snapshotHistory();
+      const rm = new Set(selectedClipIds);
+      setProject((prev) => ({
+        ...prev,
+        clips: prev.clips.filter((c) => !rm.has(c.id)),
+      }));
+      setSelectedClipIds([]);
+      setRenderVersion((v) => v + 1);
+    } else if (selectedPopupId) {
+      snapshotHistory();
+      setProject((prev) => ({
+        ...prev,
+        popups: prev.popups.filter((p) => p.id !== selectedPopupId),
+      }));
+      setSelectedPopupId(null);
+      setRenderVersion((v) => v + 1);
+    } else if (selectedSubtitleId) {
+      snapshotHistory();
+      setProject((prev) => ({
+        ...prev,
+        subtitles: {
+          ...prev.subtitles,
+          items: prev.subtitles.items.filter((s) => s.id !== selectedSubtitleId),
+        },
+      }));
+      setSelectedSubtitleId(null);
+      setRenderVersion((v) => v + 1);
+    }
+  }, [selectedClipIds, selectedPopupId, selectedSubtitleId, snapshotHistory]);
+
+  const toggleFade = useCallback(
+    (clipId: string) => {
+      const c = projectRef.current.clips.find((x) => x.id === clipId);
+      if (!c) return;
+      const enable = c.fadeInSec <= 0.01 && c.fadeOutSec <= 0.01;
+      updateClip(clipId, { fadeInSec: enable ? 0.6 : 0, fadeOutSec: enable ? 0.6 : 0 }, true);
+    },
+    [updateClip]
+  );
+
+  const resetTransform = useCallback(
+    (clipId: string) => {
+      updateClip(clipId, { xPct: 50, yPct: 50, scale: 1, rotation: 0, opacity: 1 }, true);
+    },
+    [updateClip]
+  );
+
+  // Subtitles & Pop-ups helpers
+  const addSubtitleItem = useCallback(() => {
+    snapshotHistory();
+    const start = Math.round(playheadRef.current * 100) / 100;
+    const item: SubtitleItem = {
+      id: `sub_${Date.now()}`,
+      start,
+      end: Math.round((start + 3) * 100) / 100,
+      text: 'Neuer Untertitel',
+    };
+    setProject((prev) => ({
+      ...prev,
+      subtitles: { ...prev.subtitles, enabled: true, items: [...prev.subtitles.items, item] },
+    }));
+    setSelectedSubtitleId(item.id);
+    setInspectorTab('text');
+    setRenderVersion((v) => v + 1);
+  }, [snapshotHistory]);
+
+  const addPopup = useCallback(() => {
+    snapshotHistory();
+    const start = Math.round(playheadRef.current * 100) / 100;
+    const item: PopupItem = {
+      id: `pop_${Date.now()}`,
+      start,
+      end: Math.round((start + 3.5) * 100) / 100,
+      text: 'Hinweis',
+      xPct: 50,
+      yPct: 78,
+      fontSize: 26,
+      animDuration: 0.4,
+      animation: 'pop',
+      theme: 'inverted',
+    };
+    setProject((prev) => ({ ...prev, popups: [...prev.popups, item] }));
+    setSelectedPopupId(item.id);
+    setInspectorTab('text');
+    setRenderVersion((v) => v + 1);
+  }, [snapshotHistory]);
+
+  // Global customizable keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+      if (showSplash) return;
+      if (inInput) return;
+
+      const hk = settingsRef.current.hotkeys;
+
+      if (matchesHotkey(e, hk.openSettings)) {
+        e.preventDefault();
+        toggleSettings();
+        return;
+      }
+
+      if (settingsOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeSettings();
+        }
+        return;
+      }
+
+      const step = Math.max(0.02, settingsRef.current.workflow.stepSeconds || 0.1);
+
+      if (matchesHotkey(e, hk.playPause)) {
+        e.preventDefault();
+        setIsPlaying((p) => !p);
+      } else if (matchesHotkey(e, hk.split)) {
+        e.preventDefault();
+        splitAtPlayhead();
+      } else if (matchesHotkey(e, hk.razor)) {
+        e.preventDefault();
+        setRazorMode((r) => !r);
+      } else if (matchesHotkey(e, hk.delete)) {
+        e.preventDefault();
+        deleteSelected();
+      } else if (matchesHotkey(e, hk.undo)) {
+        e.preventDefault();
+        undo();
+      } else if (matchesHotkey(e, hk.duplicate)) {
+        e.preventDefault();
+        duplicateSelected();
+      } else if (matchesHotkey(e, hk.stepBack)) {
+        e.preventDefault();
+        seekTo(playheadRef.current - step);
+      } else if (matchesHotkey(e, hk.stepForward)) {
+        e.preventDefault();
+        seekTo(playheadRef.current + step);
+      } else if (matchesHotkey(e, hk.jumpStart)) {
+        e.preventDefault();
+        seekTo(0);
+      } else if (matchesHotkey(e, hk.toggleSnap)) {
+        e.preventDefault();
+        setSnapping((s) => !s);
+      } else if (matchesHotkey(e, hk.zoomIn)) {
+        e.preventDefault();
+        setPxPerSec((z) => Math.min(200, z + 15));
+      } else if (matchesHotkey(e, hk.zoomOut)) {
+        e.preventDefault();
+        setPxPerSec((z) => Math.max(15, z - 15));
+      } else if (matchesHotkey(e, hk.openExport)) {
+        e.preventDefault();
+        setExportOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [closeSettings, deleteSelected, duplicateSelected, seekTo, settingsOpen, showSplash, splitAtPlayhead, toggleSettings, undo]);
+
+  // Live drag resizing for studio panel gutters
+  const startColumnResize = useCallback(
+    (e: React.PointerEvent, panelKey: 'media' | 'inspector', growDirection: 1 | -1) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const initWidth =
+        panelKey === 'media'
+          ? settingsRef.current.layout.mediaWidth
+          : settingsRef.current.layout.inspectorWidth;
+      setDraggingGutter(panelKey);
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = (ev.clientX - startX) * growDirection;
+        const min = panelKey === 'media' ? 200 : 220;
+        const max = panelKey === 'media' ? 460 : 480;
+        const nextW = Math.round(Math.max(min, Math.min(max, initWidth + dx)));
+        setSettings((prev) => ({
+          ...prev,
+          layout:
+            panelKey === 'media'
+              ? { ...prev.layout, mediaWidth: nextW }
+              : { ...prev.layout, inspectorWidth: nextW },
+        }));
+      };
+      const onUp = () => {
+        setDraggingGutter(null);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    []
+  );
+
+  const startTimelineResize = useCallback((e: React.PointerEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const isTop = settingsRef.current.layout.timelinePosition === 'top';
+    const initH = settingsRef.current.layout.timelineHeight;
+    setDraggingGutter('timeline');
+
+    const onMove = (ev: PointerEvent) => {
+      const dy = (ev.clientY - startY) * (isTop ? 1 : -1);
+      const nextH = Math.round(Math.max(180, Math.min(480, initH + dy)));
+      setSettings((prev) => ({
+        ...prev,
+        layout: { ...prev.layout, timelineHeight: nextH },
+      }));
+    };
+    const onUp = () => {
+      setDraggingGutter(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }, []);
+
+  const selectedClip = useMemo(() => {
+    const id = selectedClipIds[0];
+    return id ? project.clips.find((c) => c.id === id) ?? null : null;
+  }, [selectedClipIds, project.clips]);
+
+  const totalProjectDuration = useMemo(() => getProjectDuration(project), [project]);
+
+  const { layout, design, hotkeys } = settings;
+  const visiblePanels = layout.panelOrder.filter((key) => {
+    if (key === 'media') return layout.showMedia;
+    if (key === 'inspector') return layout.showInspector;
+    return true;
+  });
+  const previewOrderIdx = visiblePanels.indexOf('preview');
+
+  const headerBar = (
+    <header className="studio-panel flex h-13 shrink-0 items-center justify-between gap-4 px-4 select-none">
+      <div className="flex items-center gap-3.5 min-w-0">
+        {/* Playful QC Logo Tile: morphs into a Settings Gear on hover & toggles SettingsView */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={toggleSettings}
+            title={
+              settingsOpen
+                ? `Zurück zum Studio (${formatHotkeyDisplay(hotkeys.openSettings)})`
+                : `Einstellungen (${formatHotkeyDisplay(hotkeys.openSettings)})`
+            }
+            aria-label={settingsOpen ? 'Zurück zum Studio' : 'Einstellungen öffnen'}
+            className={`group qc-logo-tile relative flex h-8 w-8 items-center justify-center rounded-xl cursor-pointer ${
+              settingsOpen ? 'ring-1 ring-[var(--qc-accent)]' : ''
+            }`}
+          >
+            {/* Default QC letters */}
+            <span
+              className={`absolute text-[13px] font-extrabold tracking-tight text-zinc-50 transition-all duration-200 ${
+                settingsOpen
+                  ? 'scale-50 -rotate-45 opacity-0'
+                  : 'scale-100 rotate-0 opacity-100 group-hover:scale-50 group-hover:-rotate-45 group-hover:opacity-0'
+              }`}
+              style={{ fontFamily: 'var(--font-display)' }}
+            >
+              QC
+            </span>
+            {/* Hover / Active Settings Gear */}
+            <Settings
+              className={`h-4 w-4 transition-all duration-200 ${
+                settingsOpen
+                  ? 'scale-100 rotate-0 opacity-100 qc-accent-text group-hover:scale-50 group-hover:opacity-0'
+                  : 'scale-50 rotate-45 opacity-0 qc-accent-text group-hover:scale-100 group-hover:rotate-90 group-hover:opacity-100'
+              }`}
+            />
+            {/* Back arrow when hovering while already in Settings */}
+            {settingsOpen && (
+              <ArrowLeft className="absolute h-4 w-4 scale-50 opacity-0 text-zinc-100 transition-all duration-200 group-hover:scale-100 group-hover:opacity-100" />
+            )}
+            <span className="qc-accent-dot absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full transition-transform duration-200 group-hover:scale-75" />
+          </button>
+          <span
+            className="text-[15px] font-bold tracking-tight text-zinc-50 whitespace-nowrap"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            Quick Cut
+          </span>
+        </div>
+
+        <input
+          type="text"
+          value={project.name}
+          onChange={(e) => setProject((prev) => ({ ...prev, name: e.target.value }))}
+          className="studio-well w-44 rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-200 outline-none transition-shadow focus:ring-1 focus:ring-[var(--qc-accent-ring)]"
+          aria-label="Projektname"
+        />
+      </div>
+
+      <div className="flex items-center gap-2 shrink-0">
+        {settingsOpen && !settingsClosing ? (
+          <button
+            type="button"
+            onClick={closeSettings}
+            className="studio-btn-primary flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Zurück zum Studio
+          </button>
+        ) : (
+          <>
+            {/* Aspect Ratio */}
+            <select
+              value={project.aspectRatio}
+              onChange={(e) => {
+                snapshotHistory();
+                setProject((prev) => ({ ...prev, aspectRatio: e.target.value as AspectRatioId }));
+              }}
+              className="studio-btn rounded-lg px-3 py-1.5 font-mono text-[11px] font-medium outline-none cursor-pointer"
+              title="Seitenverhältnis"
+            >
+              {ASPECT_RATIOS.map((ar) => (
+                <option key={ar.id} value={ar.id} className="bg-[var(--qc-popover-bg)] text-zinc-100">
+                  {ar.label}
+                </option>
+              ))}
+            </select>
+
+            {/* Fit Mode */}
+            <select
+              value={project.fitMode}
+              onChange={(e) => {
+                snapshotHistory();
+                setProject((prev) => ({ ...prev, fitMode: e.target.value as FitMode }));
+              }}
+              className="studio-btn rounded-lg px-3 py-1.5 text-[11px] font-medium outline-none cursor-pointer"
+              title="Einpass-Modus"
+            >
+              <option value="contain" className="bg-[var(--qc-popover-bg)] text-zinc-100">Einpassen (Contain)</option>
+              <option value="cover" className="bg-[var(--qc-popover-bg)] text-zinc-100">Ausfüllen (Cover)</option>
+              <option value="blur-bg" className="bg-[var(--qc-popover-bg)] text-zinc-100">Blur-Hintergrund</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={undo}
+              disabled={!canUndo}
+              className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-35 cursor-pointer"
+              title={`Rückgängig (${formatHotkeyDisplay(hotkeys.undo)})`}
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setExportOpen(true)}
+              className="studio-btn-primary ml-1 flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Exportieren
+            </button>
+          </>
+        )}
+      </div>
+    </header>
+  );
+
+  const renderPanel = (key: PanelKey) => {
+    if (key === 'media') {
+      return (
+        <div
+          className="h-full shrink-0"
+          style={{ width: `${layout.mediaWidth}px` }}
+        >
+          <MediaBin
+            media={project.media}
+            uploads={uploads}
+            isGeneratingDemo={isGeneratingDemo}
+            onFilesSelected={handleFilesSelected}
+            onAddMediaToTimeline={(asset) => addMediaToTimeline(asset)}
+            onGenerateDemo={handleGenerateDemo}
+            onOpenSubtitlesTab={() => setInspectorTab('text')}
+            onAddPopup={addPopup}
+            onGenerateProxy={handleGenerateProxy}
+            onDeleteProxy={handleDeleteProxy}
+          />
+        </div>
+      );
+    }
+
+    if (key === 'inspector') {
+      return (
+        <div
+          className="h-full shrink-0"
+          style={{ width: `${layout.inspectorWidth}px` }}
+        >
+          <Inspector
+            activeTab={inspectorTab}
+            setActiveTab={setInspectorTab}
+            project={project}
+            selectedClip={selectedClip}
+            selectedClipCount={selectedClipIds.length}
+            selectedPopupId={selectedPopupId}
+            selectedSubtitleId={selectedSubtitleId}
+            playheadTime={playheadRef.current}
+            onSnapshotHistory={snapshotHistory}
+            onUpdateClip={updateClip}
+            onResetTransform={resetTransform}
+            onUpdateSubtitlesSettings={(patch) => {
+              snapshotHistory();
+              setProject((prev) => ({
+                ...prev,
+                subtitles: { ...prev.subtitles, ...patch },
+              }));
+              setRenderVersion((v) => v + 1);
+            }}
+            onAddSubtitleItem={addSubtitleItem}
+            onUpdateSubtitleItem={(id, patch) => {
+              setProject((prev) => ({
+                ...prev,
+                subtitles: {
+                  ...prev.subtitles,
+                  items: prev.subtitles.items.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+                },
+              }));
+              setRenderVersion((v) => v + 1);
+            }}
+            onDeleteSubtitleItem={(id) => {
+              snapshotHistory();
+              setProject((prev) => ({
+                ...prev,
+                subtitles: {
+                  ...prev.subtitles,
+                  items: prev.subtitles.items.filter((s) => s.id !== id),
+                },
+              }));
+              if (selectedSubtitleId === id) setSelectedSubtitleId(null);
+              setRenderVersion((v) => v + 1);
+            }}
+            onImportSubtitles={(items) => {
+              snapshotHistory();
+              setProject((prev) => ({
+                ...prev,
+                subtitles: { ...prev.subtitles, enabled: true, items },
+              }));
+              showToast(`${items.length} Untertitel importiert.`);
+              setRenderVersion((v) => v + 1);
+            }}
+            onAddPopup={addPopup}
+            onUpdatePopup={(id, patch, rec) => {
+              if (rec) snapshotHistory();
+              setProject((prev) => ({
+                ...prev,
+                popups: prev.popups.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+              }));
+              setRenderVersion((v) => v + 1);
+            }}
+            onDeletePopup={(id) => {
+              snapshotHistory();
+              setProject((prev) => ({
+                ...prev,
+                popups: prev.popups.filter((p) => p.id !== id),
+              }));
+              if (selectedPopupId === id) setSelectedPopupId(null);
+              setRenderVersion((v) => v + 1);
+            }}
+            onSelectPopup={setSelectedPopupId}
+            onSelectSubtitle={setSelectedSubtitleId}
+          />
+        </div>
+      );
+    }
+
+    return (
+      <main
+        className="flex min-w-0 flex-1 flex-col overflow-hidden"
+        style={{ gap: `${layout.panelGap}px` }}
+      >
+        <div className="studio-panel min-h-0 flex-1 overflow-hidden">
+          <PreviewCanvas
+            project={project}
+            playheadRef={playheadRef}
+            isPlaying={isPlaying}
+            selectedClipIds={selectedClipIds}
+            selectedPopupId={selectedPopupId}
+            onSelectClip={selectClip}
+            onSelectPopup={setSelectedPopupId}
+            onUpdateClip={updateClip}
+            onUpdatePopup={(id, patch, rec) => {
+              if (rec) snapshotHistory();
+              setProject((prev) => ({
+                ...prev,
+                popups: prev.popups.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+              }));
+              setRenderVersion((v) => v + 1);
+            }}
+            onSnapshotHistory={snapshotHistory}
+            onPlayheadSync={handlePlayheadSync}
+            primaryPlaybackStateRef={primaryPlaybackStateRef}
+            renderVersion={renderVersion}
+            seekVersion={seekVersion}
+            renderEngine={settings.workflow.renderEngine}
+          />
+        </div>
+
+        {layout.showTransport && (
+          <div className="studio-panel flex h-12 shrink-0 items-center justify-between px-4 select-none">
+            <div className="studio-well rounded-lg px-2.5 py-1 font-mono text-xs tabular-nums text-zinc-400">
+              <span ref={transportTimeRef} className="font-medium text-zinc-100">
+                {formatTimecode(playheadRef.current)}
+              </span>
+              <span className="mx-1.5 text-zinc-600">/</span>
+              <span>{formatTimecode(totalProjectDuration)}</span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => seekTo(0)}
+                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer"
+                title={`Zum Anfang (${formatHotkeyDisplay(hotkeys.jumpStart)})`}
+              >
+                <SkipBack className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => seekTo(playheadRef.current - settings.workflow.stepSeconds)}
+                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer"
+                title={`Schritt zurück (${formatHotkeyDisplay(hotkeys.stepBack)})`}
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsPlaying((p) => !p)}
+                className={`flex h-9 w-12 items-center justify-center rounded-xl cursor-pointer ${
+                  isPlaying ? 'studio-btn-primary' : 'studio-btn'
+                }`}
+                title={`Abspielen / Pause (${formatHotkeyDisplay(hotkeys.playPause)})`}
+              >
+                {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => seekTo(playheadRef.current + settings.workflow.stepSeconds)}
+                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer"
+                title={`Schritt vorwärts (${formatHotkeyDisplay(hotkeys.stepForward)})`}
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {design.showShortcutHints ? (
+              <div className="hidden font-mono text-[10px] text-zinc-500 sm:block">
+                {formatHotkeyDisplay(hotkeys.playPause)} · {formatHotkeyDisplay(hotkeys.split)} Teilen · {formatHotkeyDisplay(hotkeys.razor)} Klinge
+              </div>
+            ) : (
+              <div className="hidden w-24 sm:block" />
+            )}
+          </div>
+        )}
+      </main>
+    );
+  };
+
+  const timelineSection = layout.showTimeline ? (
+    <div
+      className="w-full shrink-0"
+      style={{ height: `${layout.timelineHeight}px` }}
+    >
+      <Timeline
+        project={project}
+        playheadRef={playheadRef}
+        playheadLineRef={playheadLineRef}
+        timecodeDisplayRef={timecodeDisplayRef}
+        pxPerSec={pxPerSec}
+        setPxPerSec={setPxPerSec}
+        snapping={snapping}
+        setSnapping={setSnapping}
+        razorMode={razorMode}
+        setRazorMode={setRazorMode}
+        selectedClipIds={selectedClipIds}
+        selectedPopupId={selectedPopupId}
+        selectedSubtitleId={selectedSubtitleId}
+        onSelectClip={selectClip}
+        onSelectPopup={setSelectedPopupId}
+        onSelectSubtitle={setSelectedSubtitleId}
+        onSeek={seekTo}
+        onSnapshotHistory={snapshotHistory}
+        onUpdateClipsBatch={updateClipsBatch}
+        onUpdateTrack={updateTrack}
+        onAddTrack={addTrack}
+        onSplitAtPlayhead={splitAtPlayhead}
+        onDetachAudio={detachAudio}
+        onDuplicateSelected={duplicateSelected}
+        onDeleteSelected={deleteSelected}
+        onToggleFade={toggleFade}
+        onResetTransform={resetTransform}
+        onUpdateSubtitleItem={(id, patch) => {
+          setProject((prev) => ({
+            ...prev,
+            subtitles: {
+              ...prev.subtitles,
+              items: prev.subtitles.items.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+            },
+          }));
+          setRenderVersion((v) => v + 1);
+        }}
+        onUpdatePopupItem={(id, patch) => {
+          setProject((prev) => ({
+            ...prev,
+            popups: prev.popups.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+          }));
+          setRenderVersion((v) => v + 1);
+        }}
+        onDropMediaOnTrack={handleDropMediaOnTrack}
+      />
+    </div>
+  ) : null;
+
+  const mainRow = (
+    <div className="flex min-h-0 flex-1 overflow-hidden">
+      {visiblePanels.map((panelKey, idx) => {
+        const nextKey = visiblePanels[idx + 1];
+        const showGutter = Boolean(nextKey);
+        // Determine which sidebar panel this gutter resizes
+        let gutterPanel: 'media' | 'inspector' | null = null;
+        let growDir: 1 | -1 = 1;
+        if (showGutter) {
+          if (panelKey === 'media' || panelKey === 'inspector') {
+            gutterPanel = panelKey;
+            growDir = idx < previewOrderIdx ? 1 : -1;
+          } else if (nextKey === 'media' || nextKey === 'inspector') {
+            gutterPanel = nextKey;
+            growDir = idx + 1 > previewOrderIdx ? -1 : 1;
+          }
+        }
+        return (
+          <React.Fragment key={panelKey}>
+            {renderPanel(panelKey)}
+            {showGutter && (
+              <div
+                onPointerDown={
+                  gutterPanel ? (e) => startColumnResize(e, gutterPanel!, growDir) : undefined
+                }
+                data-dragging={gutterPanel && draggingGutter === gutterPanel ? 'true' : undefined}
+                className={`qc-resize-gutter qc-resize-gutter-x ${
+                  gutterPanel ? 'cursor-col-resize' : ''
+                }`}
+                style={{ width: `${layout.panelGap}px` }}
+                title={gutterPanel ? 'Ziehen, um Panel-Breite anzupassen' : undefined}
+              />
+            )}
+          </React.Fragment>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <>
+      <div
+        className={`flex h-screen w-screen flex-col overflow-hidden bg-[var(--qc-app-bg)] text-zinc-100 ${
+          splashRevealing ? 'qc-ui-reveal' : ''
+        }`}
+        style={{
+          padding: `${layout.panelGap}px`,
+          gap: `${layout.panelGap}px`,
+        }}
+      >
+        {layout.headerPosition === 'top' && headerBar}
+
+        {settingsOpen ? (
+          <SettingsView
+            settings={settings}
+            capabilities={capabilities}
+            isClosing={settingsClosing}
+            onChange={setSettings}
+            onClose={closeSettings}
+            onResetAll={() => {
+              setSettings(structuredClone(DEFAULT_SETTINGS));
+              setPxPerSec(DEFAULT_SETTINGS.workflow.defaultPxPerSec);
+              setSnapping(DEFAULT_SETTINGS.workflow.defaultSnapping);
+              showToast('Alle Einstellungen zurückgesetzt.');
+            }}
+            onNotify={showToast}
+          />
+        ) : layout.timelinePosition === 'top' ? (
+          <div
+            className={`flex min-h-0 flex-1 flex-col overflow-hidden ${
+              returnedFromSettings ? 'qc-editor-enter' : ''
+            }`}
+          >
+            {timelineSection}
+            {layout.showTimeline && (
+              <div
+                onPointerDown={startTimelineResize}
+                data-dragging={draggingGutter === 'timeline' ? 'true' : undefined}
+                className="qc-resize-gutter qc-resize-gutter-y cursor-row-resize"
+                style={{ height: `${layout.panelGap}px` }}
+                title="Ziehen, um Timeline-Höhe anzupassen"
+              />
+            )}
+            {mainRow}
+          </div>
+        ) : (
+          <div
+            className={`flex min-h-0 flex-1 flex-col overflow-hidden ${
+              returnedFromSettings ? 'qc-editor-enter' : ''
+            }`}
+          >
+            {mainRow}
+            {layout.showTimeline && (
+              <div
+                onPointerDown={startTimelineResize}
+                data-dragging={draggingGutter === 'timeline' ? 'true' : undefined}
+                className="qc-resize-gutter qc-resize-gutter-y cursor-row-resize"
+                style={{ height: `${layout.panelGap}px` }}
+                title="Ziehen, um Timeline-Höhe anzupassen"
+              />
+            )}
+            {timelineSection}
+          </div>
+        )}
+
+        {layout.headerPosition === 'bottom' && headerBar}
+
+        <ExportModal
+          open={exportOpen}
+          onClose={() => setExportOpen(false)}
+          project={project}
+          capabilities={capabilities}
+          defaultSettings={{
+            format: settings.workflow.defaultExportFormat,
+            resolution: settings.workflow.defaultExportResolution,
+            fps: settings.workflow.defaultExportFps,
+            codec: settings.workflow.defaultExportCodec,
+            encoder: settings.workflow.defaultExportEncoder,
+            qualityPreset: settings.workflow.defaultExportQuality,
+          }}
+        />
+
+        {/* Soft Floating Toast */}
+        {toast && (
+          <div
+            className={`studio-popover fixed bottom-5 right-5 z-50 rounded-xl px-4 py-2.5 text-xs font-medium ${
+              toast.kind === 'error' ? 'text-rose-300' : 'text-zinc-100'
+            }`}
+          >
+            {toast.msg}
+          </div>
+        )}
+      </div>
+
+      {showSplash && (
+        <SplashIntro
+          reducedMotion={design.reducedMotion}
+          onRevealStart={() => setSplashRevealing(true)}
+          onFinish={() => setShowSplash(false)}
+        />
+      )}
+    </>
+  );
+}

@@ -1,0 +1,1139 @@
+import { spawn, type ChildProcess } from 'child_process';
+import crypto from 'crypto';
+import express, { type Request, type Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import type { ExportSettings, MediaAsset, ProjectState, RenderJobStatus } from './src/types';
+import {
+  ALLOWED_MEDIA_EXTENSIONS,
+  AUDIO_EXTENSIONS,
+  createThumbnail,
+  detectCapabilities,
+  ensureDataDirs,
+  MEDIA_DIR,
+  needsBrowserProxy,
+  probeMedia,
+  PROXY_DIR,
+  RENDERS_DIR,
+  resolveInside,
+  runProcess,
+  SAFE_FILE_RE,
+  SAFE_ID_RE,
+  THUMBS_DIR,
+  UPLOADS_DIR,
+} from './server/ffmpegUtils';
+import { buildRenderCommand } from './server/renderPipeline';
+
+ensureDataDirs();
+
+const app = express();
+const PORT = Number(process.env.PORT || 3000);
+const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8 MiB
+const MAX_UPLOAD_BYTES = 16 * 1024 * 1024 * 1024; // 16 GiB
+
+interface UploadSession {
+  id: string;
+  originalName: string;
+  ext: string;
+  mimeType: string;
+  expectedSize: number;
+  chunkSize: number;
+  partPath: string;
+  receivedBytes: number;
+  receivedChunks: Set<number>;
+  createdAt: number;
+}
+
+interface InternalRenderJob {
+  status: RenderJobStatus;
+  outputPath: string;
+  filename: string;
+  mimeType: string;
+  tempFiles: string[];
+  proc: ChildProcess | null;
+  startedAt: number;
+  totalDuration: number;
+}
+
+interface ProxyJob {
+  filename: string;
+  proxyFile: string;
+  proxyPath: string;
+  tempPath: string;
+  status: 'generating' | 'ready' | 'error';
+  progress: number;
+  size: number;
+  error?: string;
+  proc: ChildProcess | null;
+}
+
+const uploadSessions = new Map<string, UploadSession>();
+const renderJobs = new Map<string, InternalRenderJob>();
+const proxyJobs = new Map<string, ProxyJob>();
+
+const mimeByExt: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.avi': 'video/x-msvideo',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.flac': 'audio/flac',
+  '.opus': 'audio/opus',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+};
+
+function sanitizeBaseName(name: string): string {
+  const base = path.basename(name).replace(/[^a-zA-Z0-9._-]/g, '_');
+  return base.slice(0, 120) || 'media';
+}
+
+function getSafeDownloadName(raw: string, format: 'mp4' | 'mov' | 'mkv' | 'webm' = 'mp4'): string {
+  const allowedExts = ['.mp4', '.mov', '.mkv', '.webm'];
+  const cleaned = path
+    .basename(String(raw || `quick-cut-export.${format}`))
+    .replace(/[^a-zA-Z0-9._-]/g, '_');
+  const lower = cleaned.toLowerCase();
+  const matched = allowedExts.find((ext) => lower.endsWith(ext));
+  const stem = matched ? cleaned.slice(0, -matched.length) : cleaned;
+  return `${stem || 'quick-cut-export'}.${format}`;
+}
+
+const exportMimeByFormat: Record<'mp4' | 'mov' | 'mkv' | 'webm', string> = {
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
+  webm: 'video/webm',
+};
+
+// Parse JSON for non-chunk routes
+app.use((req, res, next) => {
+  if (req.path.startsWith('/api/uploads/') && req.method === 'PUT') {
+    next();
+    return;
+  }
+  express.json({ limit: '16mb' })(req, res, next);
+});
+
+// ---- Capabilities & Health ----
+app.get('/api/capabilities', async (_req: Request, res: Response) => {
+  try {
+    const caps = await detectCapabilities();
+    res.json(caps);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Fehler bei Encoder-Erkennung.' });
+  }
+});
+
+// ---- Chunked Uploads (bis 16 GiB in 8-MiB-Chunks) ----
+app.post('/api/uploads/init', (req: Request, res: Response) => {
+  const { filename, size, mimeType } = req.body ?? {};
+  const originalName = typeof filename === 'string' ? filename.trim() : '';
+  const expectedSize = Number(size);
+
+  if (!originalName || !Number.isFinite(expectedSize) || expectedSize <= 0) {
+    res.status(400).json({ error: 'Ungültige Dateidaten für Upload.' });
+    return;
+  }
+  if (expectedSize > MAX_UPLOAD_BYTES) {
+    res.status(413).json({ error: 'Datei überschreitet das Limit von 16 GiB.' });
+    return;
+  }
+
+  const ext = path.extname(originalName).toLowerCase();
+  if (!ALLOWED_MEDIA_EXTENSIONS.has(ext)) {
+    res.status(400).json({ error: `Dateiformat "${ext || 'unbekannt'}" wird nicht unterstützt.` });
+    return;
+  }
+
+  const uploadId = `up_${crypto.randomBytes(10).toString('hex')}`;
+  const partPath = resolveInside(UPLOADS_DIR, `${uploadId}.part`);
+  if (!partPath) {
+    res.status(400).json({ error: 'Ungültiger Upload-Pfad.' });
+    return;
+  }
+
+  fs.writeFileSync(partPath, Buffer.alloc(0));
+
+  uploadSessions.set(uploadId, {
+    id: uploadId,
+    originalName: sanitizeBaseName(originalName),
+    ext,
+    mimeType: typeof mimeType === 'string' && mimeType ? mimeType : mimeByExt[ext] || 'application/octet-stream',
+    expectedSize,
+    chunkSize: CHUNK_SIZE_BYTES,
+    partPath,
+    receivedBytes: 0,
+    receivedChunks: new Set(),
+    createdAt: Date.now(),
+  });
+
+  res.status(201).json({
+    uploadId,
+    chunkSize: CHUNK_SIZE_BYTES,
+    maxBytes: MAX_UPLOAD_BYTES,
+  });
+});
+
+app.put('/api/uploads/:uploadId/chunk', (req: Request, res: Response) => {
+  const { uploadId } = req.params;
+  if (!SAFE_ID_RE.test(uploadId)) {
+    res.status(400).json({ error: 'Ungültige Upload-ID.' });
+    return;
+  }
+  const session = uploadSessions.get(uploadId);
+  if (!session) {
+    res.status(404).json({ error: 'Upload-Sitzung nicht gefunden.' });
+    return;
+  }
+
+  const chunkIndex = Number(req.query.index);
+  if (!Number.isInteger(chunkIndex) || chunkIndex < 0) {
+    res.status(400).json({ error: 'Ungültiger Chunk-Index.' });
+    return;
+  }
+
+  const offset = chunkIndex * session.chunkSize;
+  if (offset > MAX_UPLOAD_BYTES) {
+    res.status(413).json({ error: 'Chunk-Offset außerhalb des erlaubten Bereichs.' });
+    return;
+  }
+
+  let chunkBytes = 0;
+  let aborted = false;
+  let responded = false;
+
+  const fail = (status: number, message: string) => {
+    if (aborted || responded) return;
+    aborted = true;
+    responded = true;
+    ws.destroy();
+    if (!res.headersSent) {
+      res.status(status).json({ error: message });
+    }
+  };
+
+  const ws = fs.createWriteStream(session.partPath, {
+    flags: 'r+',
+    start: offset,
+    autoClose: true,
+  });
+
+  ws.on('error', (err) => {
+    fail(500, err.message);
+  });
+
+  ws.on('finish', () => {
+    if (aborted || responded) return;
+    responded = true;
+    session.receivedChunks.add(chunkIndex);
+    session.receivedBytes += chunkBytes;
+    res.json({ ok: true, index: chunkIndex, receivedBytes: chunkBytes });
+  });
+
+  req.on('data', (buf: Buffer) => {
+    if (aborted) return;
+    chunkBytes += buf.length;
+    if (chunkBytes > session.chunkSize + 1024 * 1024) {
+      fail(413, 'Chunk ist größer als erlaubt.');
+      return;
+    }
+    if (!ws.write(buf)) {
+      req.pause();
+      ws.once('drain', () => {
+        if (!aborted) req.resume();
+      });
+    }
+  });
+
+  req.on('end', () => {
+    if (!aborted) ws.end();
+  });
+
+  req.on('error', (err) => {
+    fail(500, err.message);
+  });
+});
+
+app.post('/api/uploads/:uploadId/complete', async (req: Request, res: Response) => {
+  const { uploadId } = req.params;
+  if (!SAFE_ID_RE.test(uploadId)) {
+    res.status(400).json({ error: 'Ungültige Upload-ID.' });
+    return;
+  }
+  const session = uploadSessions.get(uploadId);
+  if (!session) {
+    res.status(404).json({ error: 'Upload-Sitzung nicht gefunden.' });
+    return;
+  }
+
+  const mediaId = `m_${crypto.randomBytes(8).toString('hex')}`;
+  const serverFile = `${mediaId}${session.ext}`;
+  const finalPath = resolveInside(MEDIA_DIR, serverFile);
+  if (!finalPath) {
+    res.status(400).json({ error: 'Ungültiger Zielpfad.' });
+    return;
+  }
+
+  try {
+    fs.renameSync(session.partPath, finalPath);
+    uploadSessions.delete(uploadId);
+
+    const probe = await probeMedia(finalPath);
+    const stat = fs.statSync(finalPath);
+    const isAudioOnly = AUDIO_EXTENSIONS.has(session.ext) || !probe.hasVideo;
+
+    let thumbnailUrl: string | undefined;
+    if (!isAudioOnly) {
+      const thumbFile = `${mediaId}.jpg`;
+      const thumbPath = resolveInside(THUMBS_DIR, thumbFile);
+      if (thumbPath && (await createThumbnail(finalPath, thumbPath, probe.duration))) {
+        thumbnailUrl = `/api/thumbs/${thumbFile}`;
+      }
+    }
+
+    const shouldProxy = !isAudioOnly && needsBrowserProxy(session.ext, probe.videoCodec, probe.pixFmt);
+
+    const asset: MediaAsset = {
+      id: mediaId,
+      name: session.originalName,
+      type: isAudioOnly ? 'audio' : 'video',
+      mimeType: session.mimeType,
+      size: stat.size,
+      duration: probe.duration,
+      width: probe.width,
+      height: probe.height,
+      hasAudio: probe.hasAudio,
+      url: `/api/media/${serverFile}`,
+      previewUrl: shouldProxy ? `/api/media/proxy/${serverFile}` : undefined,
+      videoCodec: probe.videoCodec || undefined,
+      pixFmt: probe.pixFmt || undefined,
+      serverFile,
+      thumbnailUrl,
+    };
+
+    res.json(asset);
+  } catch (err) {
+    try {
+      if (fs.existsSync(session.partPath)) fs.unlinkSync(session.partPath);
+      if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
+    } catch {
+      // ignore
+    }
+    uploadSessions.delete(uploadId);
+    res.status(422).json({
+      error: err instanceof Error ? err.message : 'Datei konnte nicht verarbeitet werden.',
+    });
+  }
+});
+
+app.delete('/api/uploads/:uploadId', (req: Request, res: Response) => {
+  const { uploadId } = req.params;
+  if (!SAFE_ID_RE.test(uploadId)) {
+    res.status(400).json({ error: 'Ungültige Upload-ID.' });
+    return;
+  }
+  const session = uploadSessions.get(uploadId);
+  if (session) {
+    try {
+      if (fs.existsSync(session.partPath)) fs.unlinkSync(session.partPath);
+    } catch {
+      // ignore
+    }
+    uploadSessions.delete(uploadId);
+  }
+  res.json({ ok: true });
+});
+
+// ---- Demo-Projektgenerator (echte FFmpeg-Medien) ----
+app.post('/api/demo/generate', async (_req: Request, res: Response) => {
+  try {
+    const assets: MediaAsset[] = [];
+
+    const specs = [
+      {
+        file: 'demo_intro.mp4',
+        thumb: 'demo_intro.jpg',
+        name: 'Intro_Szene.mp4',
+        type: 'video' as const,
+        args: [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=6',
+          '-f', 'lavfi', '-i', 'aevalsrc=0.06*sin(2*PI*220*t)*exp(-0.35*t):s=48000:d=6',
+          '-vf',
+          'hue=h=25*t:s=0.32,eq=brightness=-0.16:contrast=1.18,gblur=sigma=6,drawbox=x=80:y=290:w=1120:h=140:color=black@0.48:t=fill,drawbox=x=80:y=290:w=1120:h=4:color=#dc2626@0.95:t=fill',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
+        ],
+      },
+      {
+        file: 'demo_scene2.mp4',
+        thumb: 'demo_scene2.jpg',
+        name: 'Hauptszene.mp4',
+        type: 'video' as const,
+        args: [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi', '-i', 'mandelbrot=size=640x360:rate=30',
+          '-f', 'lavfi', '-i', 'aevalsrc=0.05*sin(2*PI*293.66*t)*exp(-0.3*t):s=48000:d=6',
+          '-t', '6',
+          '-vf',
+          'scale=1280:720:flags=bilinear,eq=brightness=-0.08:contrast=1.25:saturation=0.55,drawbox=x=0:y=656:w=1280:h=64:color=black@0.45:t=fill',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
+        ],
+      },
+      {
+        file: 'demo_pip.mp4',
+        thumb: 'demo_pip.jpg',
+        name: 'Overlay_PiP.mp4',
+        type: 'video' as const,
+        args: [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=7',
+          '-vf',
+          'hue=h=-30*t:s=0.45,eq=brightness=-0.12:contrast=1.2,drawbox=x=12:y=12:w=616:h=336:color=#09090b@0.6:t=6,drawbox=x=24:y=316:w=120:h=6:color=#dc2626@0.95:t=fill',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p',
+          '-an', '-movflags', '+faststart',
+        ],
+      },
+      {
+        file: 'demo_music.m4a',
+        thumb: '',
+        name: 'Hintergrundmusik.m4a',
+        type: 'audio' as const,
+        args: [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi',
+          '-i',
+          "aevalsrc='0.12*(sin(2*PI*220*t)+0.5*sin(2*PI*261.63*t)+0.4*sin(2*PI*329.63*t))*(0.65+0.35*sin(2*PI*0.5*t))':s=48000:d=12",
+          '-c:a', 'aac', '-b:a', '128k',
+        ],
+      },
+    ];
+
+    for (const spec of specs) {
+      const target = resolveInside(MEDIA_DIR, spec.file)!;
+      let needsGen = !fs.existsSync(target) || fs.statSync(target).size < 1024;
+      if (!needsGen) {
+        try {
+          await probeMedia(target);
+        } catch {
+          needsGen = true;
+        }
+      }
+      if (needsGen) {
+        try {
+          if (fs.existsSync(target)) fs.unlinkSync(target);
+        } catch {
+          // ignore
+        }
+        const result = await runProcess('ffmpeg', [...spec.args, target], 25000);
+        if (result.code !== 0 || !fs.existsSync(target) || fs.statSync(target).size < 1024) {
+          try {
+            if (fs.existsSync(target)) fs.unlinkSync(target);
+          } catch {
+            // ignore
+          }
+          throw new Error(`Demo-Medium ${spec.name} konnte nicht erstellt werden.`);
+        }
+      }
+      const probe = await probeMedia(target);
+      const stat = fs.statSync(target);
+      let thumbnailUrl: string | undefined;
+      if (spec.type === 'video' && spec.thumb) {
+        const tp = resolveInside(THUMBS_DIR, spec.thumb)!;
+        if (!fs.existsSync(tp)) {
+          await createThumbnail(target, tp, probe.duration);
+        }
+        if (fs.existsSync(tp)) {
+          thumbnailUrl = `/api/thumbs/${spec.thumb}`;
+        }
+      }
+
+      assets.push({
+        id: `demo_${spec.file.replace(/[^a-z0-9]/gi, '_')}`,
+        name: spec.name,
+        type: spec.type,
+        mimeType: spec.type === 'video' ? 'video/mp4' : 'audio/mp4',
+        size: stat.size,
+        duration: probe.duration,
+        width: probe.width,
+        height: probe.height,
+        hasAudio: probe.hasAudio,
+        url: `/api/media/${spec.file}`,
+        serverFile: spec.file,
+        thumbnailUrl,
+      });
+    }
+
+    res.json({ assets });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Demo-Projekt konnte nicht erzeugt werden.' });
+  }
+});
+
+// ---- 720p All-Intra Proxy Caching (instant frame-accurate scrubbing) ----
+app.post('/api/media/:filename/proxy', async (req: Request, res: Response) => {
+  const { filename } = req.params;
+  if (!SAFE_FILE_RE.test(filename)) {
+    res.status(400).json({ error: 'Ungültiger Dateiname.' });
+    return;
+  }
+  const sourcePath = resolveInside(MEDIA_DIR, filename);
+  if (!sourcePath || !fs.existsSync(sourcePath)) {
+    res.status(404).json({ error: 'Medium nicht gefunden.' });
+    return;
+  }
+
+  const cachedProxyName = `${path.parse(filename).name}_proxy.mp4`;
+  const cachedProxyPath = resolveInside(PROXY_DIR, cachedProxyName);
+  const tempProxyPath = resolveInside(PROXY_DIR, `${path.parse(filename).name}_proxy.tmp.mp4`);
+  if (!cachedProxyPath || !tempProxyPath) {
+    res.status(400).json({ error: 'Ungültiger Proxy-Pfad.' });
+    return;
+  }
+
+  if (fs.existsSync(cachedProxyPath) && fs.statSync(cachedProxyPath).size > 4096) {
+    const stat = fs.statSync(cachedProxyPath);
+    res.json({
+      status: 'ready',
+      progress: 100,
+      size: stat.size,
+      url: `/api/media/proxy/${filename}`,
+    });
+    return;
+  }
+
+  const existing = proxyJobs.get(filename);
+  if (existing && existing.status === 'generating') {
+    res.status(202).json({
+      status: 'generating',
+      progress: existing.progress,
+      size: 0,
+      url: `/api/media/proxy/${filename}`,
+    });
+    return;
+  }
+
+  let totalDuration = 1;
+  try {
+    const probe = await probeMedia(sourcePath);
+    totalDuration = Math.max(0.1, probe.duration);
+  } catch {
+    totalDuration = 1;
+  }
+
+  const job: ProxyJob = {
+    filename,
+    proxyFile: cachedProxyName,
+    proxyPath: cachedProxyPath,
+    tempPath: tempProxyPath,
+    status: 'generating',
+    progress: 0,
+    size: 0,
+    proc: null,
+  };
+  proxyJobs.set(filename, job);
+
+  const args = [
+    '-y',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-threads',
+    '0',
+    '-i',
+    sourcePath,
+    '-vf',
+    "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
+    '-c:v',
+    'libx264',
+    '-preset',
+    'ultrafast',
+    '-crf',
+    '24',
+    '-g',
+    '1',
+    '-keyint_min',
+    '1',
+    '-bf',
+    '0',
+    '-sc_threshold',
+    '0',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '128k',
+    '-ac',
+    '2',
+    '-ar',
+    '48000',
+    '-movflags',
+    '+faststart',
+    '-progress',
+    'pipe:1',
+    '-nostats',
+    tempProxyPath,
+  ];
+
+  const proc = spawn('ffmpeg', args, { shell: false });
+  job.proc = proc;
+
+  let progressBuf = '';
+  let stderrBuf = '';
+
+  proc.stdout.on('data', (chunk: Buffer) => {
+    progressBuf += chunk.toString();
+    const lines = progressBuf.split(/\r?\n/);
+    progressBuf = lines.pop() ?? '';
+    for (const line of lines) {
+      const eq = line.indexOf('=');
+      if (eq === -1) continue;
+      const k = line.slice(0, eq).trim();
+      const v = line.slice(eq + 1).trim();
+      if (k === 'out_time_us' || k === 'out_time_ms') {
+        const sec = Number(v) / 1_000_000;
+        if (Number.isFinite(sec) && sec >= 0) {
+          job.progress = Math.min(99, Math.round((sec / totalDuration) * 100));
+        }
+      } else if (k === 'progress' && v === 'end') {
+        job.progress = 100;
+      }
+    }
+  });
+
+  proc.stderr.on('data', (chunk: Buffer) => {
+    stderrBuf += chunk.toString();
+    if (stderrBuf.length > 2000) stderrBuf = stderrBuf.slice(-2000);
+  });
+
+  proc.on('close', (code) => {
+    job.proc = null;
+    if (code === 0 && fs.existsSync(tempProxyPath) && fs.statSync(tempProxyPath).size > 1024) {
+      try {
+        fs.renameSync(tempProxyPath, cachedProxyPath);
+        job.status = 'ready';
+        job.progress = 100;
+        job.size = fs.statSync(cachedProxyPath).size;
+      } catch (err) {
+        job.status = 'error';
+        job.error = err instanceof Error ? err.message : 'Proxy konnte nicht gespeichert werden.';
+      }
+    } else {
+      try {
+        if (fs.existsSync(tempProxyPath)) fs.unlinkSync(tempProxyPath);
+      } catch {
+        // ignore
+      }
+      if (proxyJobs.get(filename) === job) {
+        job.status = 'error';
+        job.error = stderrBuf.trim().split('\n').slice(-2).join(' ') || 'Proxy-Erstellung fehlgeschlagen.';
+      }
+    }
+  });
+
+  proc.on('error', (err) => {
+    job.proc = null;
+    job.status = 'error';
+    job.error = err.message;
+  });
+
+  res.status(202).json({
+    status: 'generating',
+    progress: 0,
+    size: 0,
+    url: `/api/media/proxy/${filename}`,
+  });
+});
+
+app.get('/api/media/:filename/proxy/status', (req: Request, res: Response) => {
+  const { filename } = req.params;
+  if (!SAFE_FILE_RE.test(filename)) {
+    res.status(400).json({ error: 'Ungültiger Dateiname.' });
+    return;
+  }
+  const cachedProxyName = `${path.parse(filename).name}_proxy.mp4`;
+  const cachedProxyPath = resolveInside(PROXY_DIR, cachedProxyName);
+  if (cachedProxyPath && fs.existsSync(cachedProxyPath) && fs.statSync(cachedProxyPath).size > 4096) {
+    res.json({
+      status: 'ready',
+      progress: 100,
+      size: fs.statSync(cachedProxyPath).size,
+      url: `/api/media/proxy/${filename}`,
+    });
+    return;
+  }
+  const job = proxyJobs.get(filename);
+  if (!job) {
+    res.json({ status: 'none', progress: 0, size: 0 });
+    return;
+  }
+  res.json({
+    status: job.status,
+    progress: job.progress,
+    size: job.size,
+    error: job.error,
+    url: job.status === 'ready' ? `/api/media/proxy/${filename}` : undefined,
+  });
+});
+
+app.delete('/api/media/:filename/proxy', (req: Request, res: Response) => {
+  const { filename } = req.params;
+  if (!SAFE_FILE_RE.test(filename)) {
+    res.status(400).json({ error: 'Ungültiger Dateiname.' });
+    return;
+  }
+  const job = proxyJobs.get(filename);
+  if (job) {
+    proxyJobs.delete(filename);
+    if (job.proc) {
+      try {
+        job.proc.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      if (fs.existsSync(job.tempPath)) fs.unlinkSync(job.tempPath);
+    } catch {
+      // ignore
+    }
+  }
+  const cachedProxyName = `${path.parse(filename).name}_proxy.mp4`;
+  const cachedProxyPath = resolveInside(PROXY_DIR, cachedProxyName);
+  if (cachedProxyPath && fs.existsSync(cachedProxyPath)) {
+    try {
+      fs.unlinkSync(cachedProxyPath);
+    } catch {
+      // ignore
+    }
+  }
+  res.json({ ok: true, status: 'none' });
+});
+
+// ---- Media Streaming with HTTP Range & Live H.264 Preview Proxy ----
+app.get('/api/media/proxy/:filename', (req: Request, res: Response) => {
+  const { filename } = req.params;
+  if (!SAFE_FILE_RE.test(filename)) {
+    res.status(400).json({ error: 'Ungültiger Dateiname.' });
+    return;
+  }
+  const sourcePath = resolveInside(MEDIA_DIR, filename);
+  if (!sourcePath || !fs.existsSync(sourcePath)) {
+    res.status(404).json({ error: 'Medium nicht gefunden.' });
+    return;
+  }
+
+  // Serve cached MP4 proxy with full Range seeking if already generated
+  const cachedProxyName = `${path.parse(filename).name}_proxy.mp4`;
+  const cachedProxyPath = resolveInside(PROXY_DIR, cachedProxyName);
+  if (cachedProxyPath && fs.existsSync(cachedProxyPath) && fs.statSync(cachedProxyPath).size > 4096) {
+    const stat = fs.statSync(cachedProxyPath);
+    const range = req.headers.range;
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    if (range) {
+      const match = range.match(/bytes=(\d*)-(\d*)/);
+      if (match) {
+        const start = match[1] ? Number(match[1]) : 0;
+        const end = match[2] ? Math.min(stat.size - 1, Number(match[2])) : stat.size - 1;
+        if (Number.isInteger(start) && Number.isInteger(end) && start <= end && start < stat.size) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          fs.createReadStream(cachedProxyPath, { start, end }).pipe(res);
+          return;
+        }
+      }
+    }
+    res.setHeader('Content-Length', String(stat.size));
+    fs.createReadStream(cachedProxyPath).pipe(res);
+    return;
+  }
+
+  // Otherwise stream real-time H.264 fragmented MP4 so HEVC/MKV/AVI preview plays immediately
+  const startSec = Math.max(0, Number(req.query.start) || 0);
+  res.setHeader('Content-Type', 'video/mp4');
+  res.setHeader('Cache-Control', 'no-store');
+
+  const args = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-threads',
+    '0',
+    ...(startSec > 0 ? ['-ss', startSec.toFixed(2)] : []),
+    '-i',
+    sourcePath,
+    '-vf',
+    "scale='min(960,iw)':-2,format=yuv420p",
+    '-c:v',
+    'libx264',
+    '-preset',
+    'ultrafast',
+    '-tune',
+    'zerolatency',
+    '-crf',
+    '27',
+    '-g',
+    '30',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '128k',
+    '-ac',
+    '2',
+    '-ar',
+    '48000',
+    '-f',
+    'mp4',
+    '-movflags',
+    'frag_keyframe+empty_moov+default_base_moof',
+    'pipe:1',
+  ];
+
+  const proc = spawn('ffmpeg', args, { shell: false, stdio: ['ignore', 'pipe', 'ignore'] });
+  proc.stdout.on('error', () => {
+    // client closed connection
+  });
+  res.on('error', () => {
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+  });
+  proc.stdout.pipe(res);
+  proc.on('error', () => {
+    if (!res.headersSent) res.status(500).end();
+  });
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      try {
+        proc.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    }
+  });
+});
+
+app.get('/api/media/:filename', (req: Request, res: Response) => {
+  const { filename } = req.params;
+  if (!SAFE_FILE_RE.test(filename)) {
+    res.status(400).json({ error: 'Ungültiger Dateiname.' });
+    return;
+  }
+  const filePath = resolveInside(MEDIA_DIR, filename);
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).json({ error: 'Medium nicht gefunden.' });
+    return;
+  }
+
+  const stat = fs.statSync(filePath);
+  const ext = path.extname(filename).toLowerCase();
+  const contentType = mimeByExt[ext] || 'application/octet-stream';
+  const range = req.headers.range;
+
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+
+  if (range) {
+    const match = range.match(/bytes=(\d*)-(\d*)/);
+    if (!match) {
+      res.status(416).end();
+      return;
+    }
+    const start = match[1] ? Number(match[1]) : 0;
+    const end = match[2] ? Math.min(stat.size - 1, Number(match[2])) : stat.size - 1;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start > end || start >= stat.size) {
+      res.status(416).setHeader('Content-Range', `bytes */${stat.size}`).end();
+      return;
+    }
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+    res.setHeader('Content-Length', String(end - start + 1));
+    fs.createReadStream(filePath, { start, end }).pipe(res);
+  } else {
+    res.setHeader('Content-Length', String(stat.size));
+    fs.createReadStream(filePath).pipe(res);
+  }
+});
+
+app.get('/api/thumbs/:filename', (req: Request, res: Response) => {
+  const { filename } = req.params;
+  if (!SAFE_FILE_RE.test(filename)) {
+    res.status(400).end();
+    return;
+  }
+  const filePath = resolveInside(THUMBS_DIR, filename);
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).end();
+    return;
+  }
+  res.setHeader('Content-Type', 'image/jpeg');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  fs.createReadStream(filePath).pipe(res);
+});
+
+// ---- Asynchrone Render-Jobs ----
+app.post('/api/render-jobs', async (req: Request, res: Response) => {
+  const { project, settings } = req.body as { project?: ProjectState; settings?: ExportSettings };
+  if (!project || !settings || !Array.isArray(project.clips) || !Array.isArray(project.tracks)) {
+    res.status(400).json({ error: 'Ungültige Projekt- oder Exporteinstellungen.' });
+    return;
+  }
+
+  const jobId = `job_${crypto.randomBytes(8).toString('hex')}`;
+  const rawFormat = settings.format;
+  const format: 'mp4' | 'mov' | 'mkv' | 'webm' =
+    rawFormat === 'mov' || rawFormat === 'mkv' || rawFormat === 'webm'
+      ? rawFormat
+      : settings.codec === 'prores'
+        ? 'mov'
+        : settings.codec === 'vp9'
+          ? 'webm'
+          : 'mp4';
+  const normalizedSettings: ExportSettings = { ...settings, format };
+  const downloadName = getSafeDownloadName(settings.filename || `${project.name || 'quick-cut'}.${format}`, format);
+  const outputPath = resolveInside(RENDERS_DIR, `${jobId}.${format}`);
+  if (!outputPath) {
+    res.status(400).json({ error: 'Ungültiger Export-Pfad.' });
+    return;
+  }
+
+  try {
+    const caps = await detectCapabilities();
+    const { args, totalDuration, encoderLabel, tempFiles, fallbackNote } = buildRenderCommand(
+      jobId,
+      project,
+      normalizedSettings,
+      outputPath,
+      caps
+    );
+
+    const job: InternalRenderJob = {
+      status: {
+        id: jobId,
+        status: 'running',
+        progress: 0,
+        fps: 0,
+        speed: '0.0x',
+        etaSec: null,
+        encoderUsed: encoderLabel,
+        message: fallbackNote || 'Render-Pipeline gestartet…',
+        elapsedSec: 0,
+        mimeType: exportMimeByFormat[format],
+      },
+      outputPath,
+      filename: downloadName,
+      mimeType: exportMimeByFormat[format],
+      tempFiles,
+      proc: null,
+      startedAt: Date.now(),
+      totalDuration,
+    };
+
+    renderJobs.set(jobId, job);
+
+    const proc = spawn('ffmpeg', args, { shell: false });
+    job.proc = proc;
+
+    let stderrBuf = '';
+    let progressBuf = '';
+    let lastOutSec = 0;
+
+    proc.stdout.on('data', (chunk: Buffer) => {
+      progressBuf += chunk.toString();
+      const lines = progressBuf.split(/\r?\n/);
+      progressBuf = lines.pop() ?? '';
+
+      for (const line of lines) {
+        const eqIdx = line.indexOf('=');
+        if (eqIdx === -1) continue;
+        const key = line.slice(0, eqIdx).trim();
+        const val = line.slice(eqIdx + 1).trim();
+
+        if (key === 'out_time_us' || key === 'out_time_ms') {
+          const us = Number(val);
+          if (Number.isFinite(us) && us >= 0) {
+            lastOutSec = us / 1_000_000;
+            const pct = Math.min(99, Math.max(0, (lastOutSec / job.totalDuration) * 100));
+            job.status.progress = Math.round(pct * 10) / 10;
+            const elapsed = (Date.now() - job.startedAt) / 1000;
+            job.status.elapsedSec = Math.round(elapsed);
+            if (lastOutSec > 0.25 && elapsed > 0.4) {
+              const rate = lastOutSec / elapsed;
+              job.status.etaSec = Math.max(0, Math.round((job.totalDuration - lastOutSec) / rate));
+            }
+          }
+        } else if (key === 'fps') {
+          const f = Number(val);
+          if (Number.isFinite(f)) job.status.fps = Math.round(f * 10) / 10;
+        } else if (key === 'speed') {
+          job.status.speed = val || '0.0x';
+        } else if (key === 'progress' && val === 'continue') {
+          job.status.message = `Rendere mit ${encoderLabel}…`;
+        } else if (key === 'progress' && val === 'end') {
+          job.status.progress = 100;
+        }
+      }
+    });
+
+    proc.stderr.on('data', (chunk: Buffer) => {
+      stderrBuf += chunk.toString();
+      if (stderrBuf.length > 8000) stderrBuf = stderrBuf.slice(-8000);
+    });
+
+    proc.on('close', (code) => {
+      job.proc = null;
+      for (const tf of job.tempFiles) {
+        try {
+          if (fs.existsSync(tf)) fs.unlinkSync(tf);
+        } catch {
+          // ignore
+        }
+      }
+      job.tempFiles = [];
+      job.status.elapsedSec = Math.round((Date.now() - job.startedAt) / 1000);
+
+      if (job.status.status === 'cancelled') {
+        try {
+          if (fs.existsSync(job.outputPath)) fs.unlinkSync(job.outputPath);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (code === 0 && fs.existsSync(job.outputPath)) {
+        const stat = fs.statSync(job.outputPath);
+        job.status.status = 'completed';
+        job.status.progress = 100;
+        job.status.etaSec = 0;
+        job.status.outputSize = stat.size;
+        job.status.downloadUrl = `/api/render-jobs/${jobId}/file`;
+        job.status.message = 'Export erfolgreich abgeschlossen.';
+      } else {
+        job.status.status = 'failed';
+        job.status.error = stderrBuf.trim().split('\n').slice(-4).join(' ') || `FFmpeg beendet mit Code ${code}`;
+        job.status.message = 'Export fehlgeschlagen.';
+      }
+    });
+
+    proc.on('error', (err) => {
+      job.proc = null;
+      job.status.status = 'failed';
+      job.status.error = err.message;
+      job.status.message = 'FFmpeg konnte nicht gestartet werden.';
+    });
+
+    res.status(201).json({ jobId, encoderUsed: encoderLabel });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Export konnte nicht gestartet werden.' });
+  }
+});
+
+app.get('/api/render-jobs/:jobId', (req: Request, res: Response) => {
+  const { jobId } = req.params;
+  if (!SAFE_ID_RE.test(jobId)) {
+    res.status(400).json({ error: 'Ungültige Job-ID.' });
+    return;
+  }
+  const job = renderJobs.get(jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Render-Job nicht gefunden.' });
+    return;
+  }
+  res.json(job.status);
+});
+
+app.get('/api/render-jobs/:jobId/file', (req: Request, res: Response) => {
+  const { jobId } = req.params;
+  if (!SAFE_ID_RE.test(jobId)) {
+    res.status(400).json({ error: 'Ungültige Job-ID.' });
+    return;
+  }
+  const job = renderJobs.get(jobId);
+  if (!job || job.status.status !== 'completed' || !fs.existsSync(job.outputPath)) {
+    res.status(404).json({ error: 'Exportierte Datei ist noch nicht verfügbar.' });
+    return;
+  }
+  const stat = fs.statSync(job.outputPath);
+  res.setHeader('Content-Type', job.mimeType || 'video/mp4');
+  res.setHeader('Content-Length', String(stat.size));
+  res.setHeader('Content-Disposition', `attachment; filename="${job.filename}"`);
+  fs.createReadStream(job.outputPath).pipe(res);
+});
+
+app.delete('/api/render-jobs/:jobId', (req: Request, res: Response) => {
+  const { jobId } = req.params;
+  if (!SAFE_ID_RE.test(jobId)) {
+    res.status(400).json({ error: 'Ungültige Job-ID.' });
+    return;
+  }
+  const job = renderJobs.get(jobId);
+  if (!job) {
+    res.status(404).json({ error: 'Render-Job nicht gefunden.' });
+    return;
+  }
+  if (job.proc && job.status.status === 'running') {
+    job.status.status = 'cancelled';
+    job.status.message = 'Export abgebrochen.';
+    try {
+      job.proc.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+  }
+  for (const tf of job.tempFiles) {
+    try {
+      if (fs.existsSync(tf)) fs.unlinkSync(tf);
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    if (fs.existsSync(job.outputPath)) fs.unlinkSync(job.outputPath);
+  } catch {
+    // ignore
+  }
+  renderJobs.delete(jobId);
+  res.json({ ok: true });
+});
+
+async function startServer() {
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Quick Cut Server läuft auf Port ${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Server-Start fehlgeschlagen:', err);
+  process.exit(1);
+});

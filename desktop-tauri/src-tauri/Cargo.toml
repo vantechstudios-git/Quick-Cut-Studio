@@ -1,0 +1,19 @@
+[package]
+name = "vantech-quick-cut"
+version = "1.0.0"
+description = "Vantech Quick Cut Studio – ressourcenschonender Multi-Track-Videoeditor"
+authors = ["Vantech"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
