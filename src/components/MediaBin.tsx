@@ -1,5 +1,17 @@
-import React, { useRef, useState } from 'react';
-import { Film, Loader2, Music, Plus, Sparkles, Upload, Zap } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  ArrowUpDown,
+  Film,
+  Loader2,
+  Music,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+  Zap,
+} from 'lucide-react';
 import { formatBytes, formatDurationShort } from '../catalog';
 import type { MediaAsset } from '../types';
 
@@ -12,12 +24,16 @@ export interface ActiveUpload {
   error?: string;
 }
 
+type MediaFilter = 'all' | 'video' | 'audio';
+type MediaSort = 'recent' | 'name' | 'duration';
+
 interface MediaBinProps {
   media: MediaAsset[];
   uploads: ActiveUpload[];
   isGeneratingDemo: boolean;
   onFilesSelected: (files: File[]) => void;
   onAddMediaToTimeline: (asset: MediaAsset) => void;
+  onDeleteMedia: (asset: MediaAsset) => void;
   onGenerateDemo: () => void;
   onOpenSubtitlesTab: () => void;
   onAddPopup: () => void;
@@ -31,6 +47,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
   isGeneratingDemo,
   onFilesSelected,
   onAddMediaToTimeline,
+  onDeleteMedia,
   onGenerateDemo,
   onOpenSubtitlesTab,
   onAddPopup,
@@ -39,6 +56,9 @@ export const MediaBin: React.FC<MediaBinProps> = ({
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filter, setFilter] = useState<MediaFilter>('all');
+  const [sortBy, setSortBy] = useState<MediaSort>('recent');
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -48,6 +68,32 @@ export const MediaBin: React.FC<MediaBinProps> = ({
       onFilesSelected(files);
     }
   };
+
+  const cycleSort = () => {
+    setSortBy((prev) => (prev === 'recent' ? 'name' : prev === 'name' ? 'duration' : 'recent'));
+  };
+
+  const sortLabel = sortBy === 'recent' ? 'Neu' : sortBy === 'name' ? 'A–Z' : 'Dauer';
+
+  const videoCount = useMemo(() => media.filter((m) => m.type === 'video').length, [media]);
+  const audioCount = useMemo(() => media.filter((m) => m.type === 'audio').length, [media]);
+
+  const filteredMedia = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    let list = media.filter((m) => {
+      if (filter !== 'all' && m.type !== filter) return false;
+      if (q && !m.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    if (sortBy === 'name') {
+      list = [...list].sort((a, b) => a.name.localeCompare(b.name, 'de'));
+    } else if (sortBy === 'duration') {
+      list = [...list].sort((a, b) => b.duration - a.duration);
+    } else {
+      list = [...list].reverse();
+    }
+    return list;
+  }, [media, filter, searchQuery, sortBy]);
 
   return (
     <aside
@@ -59,13 +105,21 @@ export const MediaBin: React.FC<MediaBinProps> = ({
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
     >
-      <div className="flex items-center justify-between px-4 pt-3.5 pb-2.5">
-        <span
-          className="text-sm font-semibold tracking-tight text-zinc-100"
-          style={{ fontFamily: 'var(--font-display)' }}
-        >
-          Medien
-        </span>
+      {/* Header */}
+      <div className="flex items-center justify-between px-4 pt-3.5 pb-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="text-sm font-semibold tracking-tight text-zinc-100"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            Medien
+          </span>
+          {media.length > 0 && (
+            <span className="font-mono text-[10px] tabular-nums text-zinc-500">
+              {media.length}
+            </span>
+          )}
+        </div>
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
@@ -88,22 +142,90 @@ export const MediaBin: React.FC<MediaBinProps> = ({
         />
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-3">
+      {/* Search & filter controls when media exists */}
+      {media.length > 0 && (
+        <div className="px-3 pb-2.5 space-y-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Suchen…"
+              className="studio-well w-full rounded-lg py-1.5 pl-8 pr-7 text-[11px] text-zinc-100 placeholder:text-zinc-500 outline-none focus:ring-1 focus:ring-[var(--qc-accent-ring)]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                aria-label="Suche leeren"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="studio-well flex items-center gap-0.5 rounded-lg p-0.5">
+              {(
+                [
+                  ['all', `Alle`],
+                  ['video', `Video ${videoCount}`],
+                  ['audio', `Audio ${audioCount}`],
+                ] as Array<[MediaFilter, string]>
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setFilter(id)}
+                  className={`rounded-md px-2 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    filter === id
+                      ? 'bg-[#252536] text-zinc-50 shadow-[0_2px_6px_rgba(0,0,0,0.4)]'
+                      : 'text-zinc-500 hover:text-zinc-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={cycleSort}
+              className="studio-btn flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold text-zinc-300 whitespace-nowrap shrink-0 cursor-pointer"
+              title="Sortierung wechseln"
+            >
+              <ArrowUpDown className="h-2.5 w-2.5" />
+              {sortLabel}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-2.5">
         {/* Soft recessed drop zone */}
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
-          className={`flex w-full flex-col items-center justify-center gap-1.5 rounded-xl px-3 py-4 text-center transition-all cursor-pointer ${
+          className={`flex w-full flex-col items-center justify-center gap-1 rounded-xl px-3 text-center transition-all cursor-pointer ${
+            media.length === 0 ? 'py-5' : 'py-2.5'
+          } ${
             isDragging
-              ? 'bg-rose-500/15 text-zinc-100 shadow-[inset_0_0_0_1.5px_rgba(244,63,94,0.55)]'
+              ? 'bg-[var(--qc-accent-soft)] text-zinc-100 shadow-[inset_0_0_0_1.5px_var(--qc-accent)]'
               : 'studio-well text-zinc-400 hover:text-zinc-100'
           }`}
         >
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#181822] shadow-[0_4px_10px_rgba(0,0,0,0.45)]">
-            <Upload className="h-4 w-4 text-zinc-300" />
+          <div className={`flex items-center justify-center rounded-xl bg-[#181822] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+            media.length === 0 ? 'h-9 w-9' : 'h-7 w-7'
+          }`}>
+            <Upload className={media.length === 0 ? 'h-4 w-4 text-zinc-300' : 'h-3.5 w-3.5 text-zinc-300'} />
           </div>
-          <span className="mt-0.5 text-xs font-medium">Video oder Audio ablegen</span>
-          <span className="text-[11px] text-zinc-500">Bis 16 GB · Chunked Upload</span>
+          <span className="mt-0.5 text-[11px] font-medium">
+            {media.length === 0 ? 'Video oder Audio hier ablegen' : 'Weitere Dateien ablegen'}
+          </span>
+          {media.length === 0 && (
+            <span className="text-[10px] text-zinc-500">Bis 16 GB · MP4, MOV, MKV, MP3, WAV</span>
+          )}
         </button>
 
         {/* Active uploads progress */}
@@ -135,7 +257,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
           </div>
         )}
 
-        {/* Quick actions with track-matched subtle tints */}
+        {/* Quick actions */}
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
@@ -155,23 +277,27 @@ export const MediaBin: React.FC<MediaBinProps> = ({
 
         {/* Media list */}
         {media.length === 0 ? (
-          <div className="studio-surface rounded-xl p-3.5 text-center space-y-3">
-            <p className="text-xs leading-relaxed text-zinc-400">
-              Starte direkt mit einem fertigen Beispielprojekt inkl. V1, PiP, Musik und Pop-up.
+          <div className="pt-2 text-center space-y-2">
+            <p className="text-[11px] leading-relaxed text-zinc-500 px-2">
+              Ziehe eigene Clips rein oder nutze eine kurze Vorlage zum Testen.
             </p>
             <button
               type="button"
               onClick={onGenerateDemo}
               disabled={isGeneratingDemo}
-              className="studio-btn-primary flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200 transition-colors disabled:opacity-45 cursor-pointer"
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              {isGeneratingDemo ? 'Erstelle Demo…' : 'Demo-Projekt laden'}
+              <Sparkles className="h-3 w-3 opacity-70" />
+              {isGeneratingDemo ? 'Erstelle Testprojekt…' : 'Testprojekt laden'}
             </button>
+          </div>
+        ) : filteredMedia.length === 0 ? (
+          <div className="studio-well rounded-xl p-4 text-center text-[11px] text-zinc-500">
+            Keine Treffer für diesen Filter.
           </div>
         ) : (
           <div className="space-y-2">
-            {media.map((asset) => (
+            {filteredMedia.map((asset) => (
               <div
                 key={asset.id}
                 draggable
@@ -181,7 +307,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                 }}
                 onDoubleClick={() => onAddMediaToTimeline(asset)}
                 className="studio-surface group flex cursor-pointer items-center gap-2.5 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
-                title="Doppelklick oder auf die Timeline ziehen"
+                title="Doppelklick oder auf eine Timeline-Spur ziehen"
               >
                 <div
                   className={`relative flex h-11 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg shadow-[inset_0_2px_6px_rgba(0,0,0,0.6)] ${
@@ -251,33 +377,48 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                     </div>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onAddMediaToTimeline(asset);
-                  }}
-                  className="studio-btn flex h-7 w-7 shrink-0 items-center justify-center rounded-lg opacity-0 transition-opacity group-hover:opacity-100 cursor-pointer"
-                  title="Zur Timeline hinzufügen"
-                >
-                  <Plus className="h-3 w-3" />
-                </button>
+
+                <div className="flex flex-col gap-1 shrink-0 opacity-0 transition-opacity group-hover:opacity-100">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAddMediaToTimeline(asset);
+                    }}
+                    className="studio-btn flex h-6 w-6 items-center justify-center rounded-md cursor-pointer"
+                    title="Zur Timeline hinzufügen"
+                  >
+                    <Plus className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteMedia(asset);
+                    }}
+                    className="studio-btn flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 hover:text-rose-400 cursor-pointer"
+                    title="Aus Medienlager entfernen"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
         )}
       </div>
 
+      {/* Subtle footer test-project trigger when media list already has items */}
       {media.length > 0 && (
-        <div className="p-3 pt-1">
+        <div className="flex items-center justify-center px-3 py-1.5">
           <button
             type="button"
             onClick={onGenerateDemo}
             disabled={isGeneratingDemo}
-            className="studio-btn flex w-full items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium text-zinc-600 hover:text-zinc-300 transition-colors disabled:opacity-40 cursor-pointer"
           >
-            <Sparkles className="h-3 w-3 text-rose-400" />
-            {isGeneratingDemo ? 'Erstelle Demo…' : 'Demo-Projekt laden'}
+            <Sparkles className="h-2.5 w-2.5 opacity-60" />
+            {isGeneratingDemo ? 'Erstelle Testprojekt…' : 'Testprojekt'}
           </button>
         </div>
       )}

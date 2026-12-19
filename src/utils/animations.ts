@@ -1,4 +1,4 @@
-import type { ClipAnimationType, PopupItem, TransitionType, VideoClip } from '../types';
+import type { ClipAnimationType, KeyframeEasing, KeyframeProperty, PopupItem, TransitionType, VideoClip } from '../types';
 
 export interface AnimTransform {
   offsetX: number; // fraction of canvas width
@@ -137,6 +137,54 @@ export function buildCssFilter(clip: VideoClip): string {
   return parts.length > 0 ? parts.join(' ') : 'none';
 }
 
+function applyKfEasing(t: number, easing: KeyframeEasing): number {
+  const c = Math.max(0, Math.min(1, t));
+  if (easing === 'ease-in') return c * c * c;
+  if (easing === 'ease-out') return 1 - Math.pow(1 - c, 3);
+  if (easing === 'ease-in-out') return 0.5 - 0.5 * Math.cos(c * Math.PI);
+  return c;
+}
+
+export function evaluateClipKeyframes(
+  clip: VideoClip,
+  localTime: number
+): { xPct: number; yPct: number; scale: number; rotation: number; opacity: number } {
+  const base = {
+    xPct: clip.xPct,
+    yPct: clip.yPct,
+    scale: clip.scale,
+    rotation: clip.rotation,
+    opacity: clip.opacity ?? 1,
+  };
+  const kfs = clip.keyframes;
+  if (!kfs || kfs.length === 0) return base;
+
+  const props: KeyframeProperty[] = ['xPct', 'yPct', 'scale', 'rotation', 'opacity'];
+  for (const prop of props) {
+    const list = kfs.filter((k) => k.property === prop).sort((a, b) => a.time - b.time);
+    if (list.length === 0) continue;
+    if (localTime <= list[0].time) {
+      base[prop] = list[0].value;
+      continue;
+    }
+    if (localTime >= list[list.length - 1].time) {
+      base[prop] = list[list.length - 1].value;
+      continue;
+    }
+    for (let i = 0; i < list.length - 1; i++) {
+      const a = list[i];
+      const b = list[i + 1];
+      if (localTime >= a.time && localTime <= b.time) {
+        const span = Math.max(0.001, b.time - a.time);
+        const t = applyKfEasing((localTime - a.time) / span, b.easing || 'ease-in-out');
+        base[prop] = a.value + (b.value - a.value) * t;
+        break;
+      }
+    }
+  }
+  return base;
+}
+
 export function renderTransitionFrame(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -147,7 +195,11 @@ export function renderTransitionFrame(
   drawTo: (c: CanvasRenderingContext2D) => void
 ): void {
   const p = Math.max(0, Math.min(1, rawProgress));
-  const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+  // Silky quintic/sine easing for smoother filmic transitions
+  const ease = p < 0.5
+    ? 4 * p * p * p
+    : 1 - Math.pow(-2 * p + 2, 3) / 2;
+  const smoothSine = 0.5 - 0.5 * Math.cos(p * Math.PI);
 
   if (type === 'none') {
     drawTo(ctx);
@@ -159,9 +211,12 @@ export function renderTransitionFrame(
     case 'dissolve':
     case 'hlwind':
     case 'hrwind': {
-      drawFrom(ctx);
       ctx.save();
-      ctx.globalAlpha = ease;
+      ctx.globalAlpha = 1 - smoothSine * 0.15;
+      drawFrom(ctx);
+      ctx.restore();
+      ctx.save();
+      ctx.globalAlpha = smoothSine;
       if (type === 'hlwind') ctx.translate((1 - ease) * w * 0.06, 0);
       if (type === 'hrwind') ctx.translate(-(1 - ease) * w * 0.06, 0);
       drawTo(ctx);
@@ -170,17 +225,17 @@ export function renderTransitionFrame(
     }
     case 'distance': {
       ctx.save();
-      ctx.globalAlpha = 1 - ease;
+      ctx.globalAlpha = 1 - smoothSine;
       ctx.translate(w / 2, h / 2);
-      const sFrom = 1 - ease * 0.25;
+      const sFrom = 1 - ease * 0.2;
       ctx.scale(sFrom, sFrom);
       ctx.translate(-w / 2, -h / 2);
       drawFrom(ctx);
       ctx.restore();
       ctx.save();
-      ctx.globalAlpha = ease;
+      ctx.globalAlpha = smoothSine;
       ctx.translate(w / 2, h / 2);
-      const sTo = 1.25 - ease * 0.25;
+      const sTo = 1.2 - ease * 0.2;
       ctx.scale(sTo, sTo);
       ctx.translate(-w / 2, -h / 2);
       drawTo(ctx);
@@ -189,24 +244,27 @@ export function renderTransitionFrame(
     }
     case 'fadeblack': {
       if (p < 0.5) {
+        const k = Math.sin(p * Math.PI);
         drawFrom(ctx);
-        ctx.fillStyle = `rgba(0,0,0,${(p * 2).toFixed(3)})`;
+        ctx.fillStyle = `rgba(0,0,0,${k.toFixed(3)})`;
         ctx.fillRect(0, 0, w, h);
       } else {
+        const k = Math.sin(p * Math.PI);
         drawTo(ctx);
-        ctx.fillStyle = `rgba(0,0,0,${((1 - p) * 2).toFixed(3)})`;
+        ctx.fillStyle = `rgba(0,0,0,${k.toFixed(3)})`;
         ctx.fillRect(0, 0, w, h);
       }
       break;
     }
     case 'fadewhite': {
+      const k = Math.sin(p * Math.PI);
       if (p < 0.5) {
         drawFrom(ctx);
-        ctx.fillStyle = `rgba(255,255,255,${(p * 2).toFixed(3)})`;
+        ctx.fillStyle = `rgba(255,255,255,${k.toFixed(3)})`;
         ctx.fillRect(0, 0, w, h);
       } else {
         drawTo(ctx);
-        ctx.fillStyle = `rgba(255,255,255,${((1 - p) * 2).toFixed(3)})`;
+        ctx.fillStyle = `rgba(255,255,255,${k.toFixed(3)})`;
         ctx.fillRect(0, 0, w, h);
       }
       break;
@@ -217,7 +275,7 @@ export function renderTransitionFrame(
       ctx.filter = blurPx > 0.4 ? `blur(${blurPx.toFixed(1)}px)` : 'none';
       ctx.globalAlpha = 1;
       drawFrom(ctx);
-      ctx.globalAlpha = ease;
+      ctx.globalAlpha = smoothSine;
       drawTo(ctx);
       ctx.restore();
       break;
@@ -227,14 +285,14 @@ export function renderTransitionFrame(
       ctx.save();
       ctx.filter = `grayscale(${gray.toFixed(0)}%)`;
       drawFrom(ctx);
-      ctx.globalAlpha = ease;
+      ctx.globalAlpha = smoothSine;
       drawTo(ctx);
       ctx.restore();
       break;
     }
     case 'slideleft':
     case 'smoothleft': {
-      const t = type === 'smoothleft' ? ease : p;
+      const t = ease;
       ctx.save();
       ctx.translate(-t * w, 0);
       drawFrom(ctx);
@@ -682,6 +740,7 @@ export function computePopupVisualState(popup: PopupItem, currentTime: number): 
   visibleText: string;
   opacity: number;
   scale: number;
+  translateX: number;
   translateY: number;
 } {
   const dur = Math.max(0.1, popup.end - popup.start);
@@ -690,31 +749,46 @@ export function computePopupVisualState(popup: PopupItem, currentTime: number): 
 
   let opacity = 1;
   let scale = 1;
+  let translateX = 0;
   let translateY = 0;
   let visibleText = popup.text;
 
   const inP = Math.max(0, Math.min(1, localT / animDur));
   const outP = Math.max(0, Math.min(1, (popup.end - currentTime) / animDur));
+  const outE = easeOutCubic(outP);
 
   if (popup.animation === 'typewriter') {
     const chars = Math.max(1, Math.round(popup.text.length * Math.min(1, localT / Math.max(0.35, animDur * 1.8))));
     visibleText = popup.text.slice(0, chars);
-    opacity = Math.min(1, outP * 1.5);
+    opacity = Math.min(1, outE * 1.4);
   } else if (popup.animation === 'pop') {
     const b = inP < 1 ? easeOutBack(inP) : 1;
-    scale = (0.35 + 0.65 * b) * (outP < 1 ? 0.8 + 0.2 * outP : 1);
-    opacity = Math.min(inP * 3, outP * 2, 1);
+    scale = (0.45 + 0.55 * b) * (outP < 1 ? 0.85 + 0.15 * outE : 1);
+    opacity = Math.min(easeOutCubic(Math.min(1, inP * 1.6)), outE);
+  } else if (popup.animation === 'bounce') {
+    const el = inP < 1 ? easeOutElastic(inP) : 1;
+    scale = (0.55 + 0.45 * el) * (outP < 1 ? 0.85 + 0.15 * outE : 1);
+    translateY = (1 - Math.min(1, inP * 1.5)) * -14;
+    opacity = Math.min(inP * 3, outE, 1);
   } else if (popup.animation === 'slide-up') {
     const e = easeOutCubic(inP);
-    translateY = (1 - e) * 28 + (1 - outP) * -12;
-    opacity = Math.min(e, outP);
+    translateY = (1 - e) * 32 + (1 - outE) * -14;
+    opacity = Math.min(e, outE);
+  } else if (popup.animation === 'slide-left') {
+    const e = easeOutCubic(inP);
+    translateX = (1 - e) * -48 + (1 - outE) * -22;
+    opacity = Math.min(e, outE);
+  } else if (popup.animation === 'slide-right') {
+    const e = easeOutCubic(inP);
+    translateX = (1 - e) * 48 + (1 - outE) * 22;
+    opacity = Math.min(e, outE);
   } else if (popup.animation === 'zoom-pulse') {
-    const pulse = 1 + Math.sin(localT * 5) * 0.035;
-    scale = (0.82 + 0.18 * easeOutCubic(inP)) * pulse;
-    opacity = Math.min(inP * 2, outP * 2, 1);
+    const pulse = 1 + Math.sin(localT * 4.5) * 0.032;
+    scale = (0.85 + 0.15 * easeOutCubic(inP)) * pulse;
+    opacity = Math.min(inP * 2, outE, 1);
   } else {
-    opacity = Math.min(inP, outP);
+    opacity = Math.min(easeOutCubic(inP), outE);
   }
 
-  return { visibleText, opacity, scale, translateY };
+  return { visibleText, opacity, scale, translateX, translateY };
 }

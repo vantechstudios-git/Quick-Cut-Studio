@@ -82,8 +82,12 @@ uniform float u_aspect;
 uniform int u_mode;
 out vec4 outColor;
 
-float easeInOutQuad(float p) {
-  return p < 0.5 ? 2.0 * p * p : 1.0 - pow(-2.0 * p + 2.0, 2.0) / 2.0;
+float easeInOutSmooth(float p) {
+  return p < 0.5 ? 4.0 * p * p * p : 1.0 - pow(-2.0 * p + 2.0, 3.0) / 2.0;
+}
+
+float easeInOutSine(float p) {
+  return 0.5 - 0.5 * cos(p * 3.14159265);
 }
 
 vec4 sampleClamped(sampler2D tex, vec2 uv) {
@@ -93,33 +97,34 @@ vec4 sampleClamped(sampler2D tex, vec2 uv) {
 
 void main() {
   float p = clamp(u_progress, 0.0, 1.0);
-  float e = easeInOutQuad(p);
+  float e = easeInOutSmooth(p);
+  float s = easeInOutSine(p);
   vec2 uv = v_uv;
   vec4 a = texture(u_from, uv);
   vec4 b = texture(u_to, uv);
 
   // 0: fade / dissolve
   if (u_mode == 0) {
-    outColor = mix(a, b, e);
+    outColor = mix(a, b, s);
     return;
   }
   // 1: fadeblack
   if (u_mode == 1) {
-    if (p < 0.5) outColor = mix(a, vec4(0.0, 0.0, 0.0, 1.0), p * 2.0);
-    else outColor = mix(vec4(0.0, 0.0, 0.0, 1.0), b, (p - 0.5) * 2.0);
+    float k = sin(p * 3.14159265);
+    outColor = p < 0.5 ? mix(a, vec4(0.0, 0.0, 0.0, 1.0), k) : mix(b, vec4(0.0, 0.0, 0.0, 1.0), k);
     return;
   }
   // 2: fadewhite
   if (u_mode == 2) {
-    if (p < 0.5) outColor = mix(a, vec4(1.0), p * 2.0);
-    else outColor = mix(vec4(1.0), b, (p - 0.5) * 2.0);
+    float k = sin(p * 3.14159265);
+    outColor = p < 0.5 ? mix(a, vec4(1.0), k) : mix(b, vec4(1.0), k);
     return;
   }
   // 3: fadegrays
   if (u_mode == 3) {
-    vec4 mixC = mix(a, b, e);
+    vec4 mixC = mix(a, b, s);
     float gray = dot(mixC.rgb, vec3(0.2126, 0.7152, 0.0722));
-    float amt = sin(p * 3.1415926);
+    float amt = sin(p * 3.14159265);
     outColor = vec4(mix(mixC.rgb, vec3(gray), amt), 1.0);
     return;
   }
@@ -151,97 +156,99 @@ void main() {
     outColor = (uv.y > e) ? sampleClamped(u_from, fUv) : sampleClamped(u_to, tUv);
     return;
   }
-  // 8: wipeleft
+  // 8: wipeleft (soft feathered)
   if (u_mode == 8) {
-    float mask = smoothstep(1.0 - p - 0.015, 1.0 - p + 0.015, uv.x);
+    float edge = 1.0 - e;
+    float mask = smoothstep(edge - 0.055, edge + 0.055, uv.x);
     outColor = mix(a, b, mask);
     return;
   }
-  // 9: wiperight
+  // 9: wiperight (soft feathered)
   if (u_mode == 9) {
-    float mask = 1.0 - smoothstep(p - 0.015, p + 0.015, uv.x);
+    float mask = 1.0 - smoothstep(e - 0.055, e + 0.055, uv.x);
     outColor = mix(a, b, mask);
     return;
   }
-  // 10: wipeup
+  // 10: wipeup (soft feathered)
   if (u_mode == 10) {
-    float mask = smoothstep(1.0 - p - 0.015, 1.0 - p + 0.015, uv.y);
+    float edge = 1.0 - e;
+    float mask = smoothstep(edge - 0.055, edge + 0.055, uv.y);
     outColor = mix(a, b, mask);
     return;
   }
-  // 11: wipedown
+  // 11: wipedown (soft feathered)
   if (u_mode == 11) {
-    float mask = 1.0 - smoothstep(p - 0.015, p + 0.015, uv.y);
+    float mask = 1.0 - smoothstep(e - 0.055, e + 0.055, uv.y);
     outColor = mix(a, b, mask);
     return;
   }
-  // 12: circleopen
+  // 12: circleopen (soft feathered)
   if (u_mode == 12) {
     vec2 d = (uv - 0.5) * vec2(u_aspect, 1.0);
-    float maxR = length(vec2(0.5 * u_aspect, 0.5)) * 1.05;
+    float maxR = length(vec2(0.5 * u_aspect, 0.5)) * 1.1;
     float r = e * maxR;
-    float mask = 1.0 - smoothstep(r - 0.02, r + 0.02, length(d));
+    float mask = 1.0 - smoothstep(r - 0.06, r + 0.06, length(d));
     outColor = mix(a, b, mask);
     return;
   }
-  // 13: circleclose
+  // 13: circleclose (soft feathered)
   if (u_mode == 13) {
     vec2 d = (uv - 0.5) * vec2(u_aspect, 1.0);
-    float maxR = length(vec2(0.5 * u_aspect, 0.5)) * 1.05;
+    float maxR = length(vec2(0.5 * u_aspect, 0.5)) * 1.1;
     float r = (1.0 - e) * maxR;
-    float mask = 1.0 - smoothstep(r - 0.02, r + 0.02, length(d));
+    float mask = 1.0 - smoothstep(r - 0.06, r + 0.06, length(d));
     outColor = mix(b, a, mask);
     return;
   }
-  // 14: radial
+  // 14: radial (soft feathered)
   if (u_mode == 14) {
     vec2 d = uv - 0.5;
     float ang = atan(d.y, d.x) + 1.5707963;
     if (ang < 0.0) ang += 6.2831853;
     float frac = ang / 6.2831853;
-    float mask = 1.0 - smoothstep(e - 0.01, e + 0.01, frac);
+    float mask = 1.0 - smoothstep(e - 0.035, e + 0.035, frac);
     outColor = mix(a, b, mask);
     return;
   }
   // 15: zoomin
   if (u_mode == 15) {
-    float sA = 1.0 + e * 0.65;
+    float sA = 1.0 + e * 0.55;
     vec2 uvA = (uv - 0.5) / sA + 0.5;
-    outColor = mix(sampleClamped(u_from, uvA), b, e);
+    outColor = mix(sampleClamped(u_from, uvA), b, s);
     return;
   }
   // 16: pixelize (true GPU mosaic!)
   if (u_mode == 16) {
-    float amt = sin(p * 3.1415926);
-    float cells = mix(420.0, 20.0, amt);
+    float amt = sin(p * 3.14159265);
+    float cells = mix(420.0, 22.0, amt);
     vec2 grid = vec2(cells * u_aspect, cells);
     vec2 puv = (floor(uv * grid) + 0.5) / grid;
-    outColor = mix(texture(u_from, puv), texture(u_to, puv), e);
+    outColor = mix(texture(u_from, puv), texture(u_to, puv), s);
     return;
   }
   // 17: distance
   if (u_mode == 17) {
-    vec2 uvA = (uv - 0.5) / max(0.2, 1.0 - e * 0.25) + 0.5;
-    vec2 uvB = (uv - 0.5) / (1.25 - e * 0.25) + 0.5;
-    outColor = mix(sampleClamped(u_from, uvA), sampleClamped(u_to, uvB), e);
+    vec2 uvA = (uv - 0.5) / max(0.2, 1.0 - e * 0.22) + 0.5;
+    vec2 uvB = (uv - 0.5) / (1.22 - e * 0.22) + 0.5;
+    outColor = mix(sampleClamped(u_from, uvA), sampleClamped(u_to, uvB), s);
     return;
   }
-  // 18: horzopen
+  // 18: horzopen (soft feathered)
   if (u_mode == 18) {
     float dist = abs(uv.x - 0.5) * 2.0;
-    float mask = 1.0 - smoothstep(e - 0.015, e + 0.015, dist);
+    float mask = 1.0 - smoothstep(e - 0.055, e + 0.055, dist);
     outColor = mix(a, b, mask);
     return;
   }
-  // 19: vertopen
+  // 19: vertopen (soft feathered)
   if (u_mode == 19) {
     float dist = abs(uv.y - 0.5) * 2.0;
-    float mask = 1.0 - smoothstep(e - 0.015, e + 0.015, dist);
+    float mask = 1.0 - smoothstep(e - 0.055, e + 0.055, dist);
     outColor = mix(a, b, mask);
     return;
   }
 
-  outColor = mix(a, b, e);
+  outColor = mix(a, b, s);
 }
 `;
 

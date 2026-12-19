@@ -23,6 +23,7 @@ import {
   UPLOADS_DIR,
 } from './server/ffmpegUtils';
 import { buildRenderCommand } from './server/renderPipeline';
+import { streamProjectArchive, unpackProjectArchive } from './server/projectArchive';
 
 ensureDataDirs();
 
@@ -113,9 +114,12 @@ const exportMimeByFormat: Record<'mp4' | 'mov' | 'mkv' | 'webm', string> = {
   webm: 'video/webm',
 };
 
-// Parse JSON for non-chunk routes
+// Parse JSON for non-chunk / non-binary routes
 app.use((req, res, next) => {
-  if (req.path.startsWith('/api/uploads/') && req.method === 'PUT') {
+  if (
+    (req.path.startsWith('/api/uploads/') && req.method === 'PUT') ||
+    (req.path === '/api/project/import' && req.method === 'PUT')
+  ) {
     next();
     return;
   }
@@ -883,6 +887,109 @@ app.get('/api/thumbs/:filename', (req: Request, res: Response) => {
   res.setHeader('Content-Type', 'image/jpeg');
   res.setHeader('Cache-Control', 'public, max-age=86400');
   fs.createReadStream(filePath).pipe(res);
+});
+
+// ---- Kompaktes Projektarchiv (.qcs) Export & Import ----
+app.post('/api/project/export', async (req: Request, res: Response) => {
+  const { project, includeAllMedia } = (req.body ?? {}) as {
+    project?: ProjectState;
+    includeAllMedia?: boolean;
+  };
+  if (!project || !Array.isArray(project.clips) || !Array.isArray(project.tracks) || !Array.isArray(project.media)) {
+    res.status(400).json({ error: 'Ungültige Projektdaten für Archiv-Export.' });
+    return;
+  }
+  try {
+    await streamProjectArchive(res, project, Boolean(includeAllMedia));
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Projektarchiv konnte nicht erstellt werden.',
+      });
+    } else {
+      res.end();
+    }
+  }
+});
+
+app.put('/api/project/import', (req: Request, res: Response) => {
+  const tempArchiveName = `import_${crypto.randomBytes(8).toString('hex')}.qcs`;
+  const tempArchivePath = resolveInside(UPLOADS_DIR, tempArchiveName);
+  if (!tempArchivePath) {
+    res.status(400).json({ error: 'Ungültiger Import-Pfad.' });
+    return;
+  }
+
+  let totalBytes = 0;
+  let aborted = false;
+  const ws = fs.createWriteStream(tempArchivePath);
+
+  const cleanup = () => {
+    try {
+      if (fs.existsSync(tempArchivePath)) fs.unlinkSync(tempArchivePath);
+    } catch {
+      // ignore
+    }
+  };
+
+  ws.on('error', (err) => {
+    if (aborted) return;
+    aborted = true;
+    cleanup();
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  req.on('data', (chunk: Buffer) => {
+    if (aborted) return;
+    totalBytes += chunk.length;
+    if (totalBytes > MAX_UPLOAD_BYTES) {
+      aborted = true;
+      ws.destroy();
+      cleanup();
+      if (!res.headersSent) {
+        res.status(413).json({ error: 'Projektarchiv überschreitet 16 GiB.' });
+      }
+      return;
+    }
+    if (!ws.write(chunk)) {
+      req.pause();
+      ws.once('drain', () => {
+        if (!aborted) req.resume();
+      });
+    }
+  });
+
+  req.on('end', () => {
+    if (!aborted) ws.end();
+  });
+
+  req.on('error', (err) => {
+    if (aborted) return;
+    aborted = true;
+    ws.destroy();
+    cleanup();
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  ws.on('finish', async () => {
+    if (aborted) return;
+    try {
+      const restored = await unpackProjectArchive(tempArchivePath);
+      cleanup();
+      res.json({ project: restored });
+    } catch (err) {
+      cleanup();
+      if (!res.headersSent) {
+        res.status(422).json({
+          error: err instanceof Error ? err.message : '.qcs-Datei konnte nicht geöffnet werden.',
+        });
+      }
+    }
+  });
 });
 
 // ---- Asynchrone Render-Jobs ----

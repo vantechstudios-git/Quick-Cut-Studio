@@ -25,8 +25,8 @@ export type HotkeyAction =
   | 'openExport'
   | 'openSettings';
 
-export type AccentId = 'rose' | 'indigo' | 'teal' | 'amber' | 'sky' | 'violet';
-export type SurfaceThemeId = 'midnight' | 'obsidian' | 'slate' | 'espresso';
+export type AccentId = 'rose' | 'indigo' | 'teal' | 'amber' | 'sky' | 'violet' | 'custom';
+export type SurfaceThemeId = 'midnight' | 'obsidian' | 'slate' | 'espresso' | 'custom';
 export type RadiusId = 'sharp' | 'studio' | 'soft';
 export type ShadowDepthId = 'subtle' | 'normal' | 'deep';
 export type PanelKey = 'media' | 'preview' | 'inspector';
@@ -34,7 +34,9 @@ export type PlaybackEndBehavior = 'stop-reset' | 'loop' | 'stop-end';
 
 export interface DesignSettings {
   accent: AccentId;
+  customAccentHex?: string;
   surface: SurfaceThemeId;
+  customSurfaceHex?: string;
   radius: RadiusId;
   shadowDepth: ShadowDepthId;
   uiScale: number;
@@ -128,7 +130,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hotkeys: { ...DEFAULT_HOTKEYS },
   design: {
     accent: 'rose',
+    customAccentHex: '#f43f5e',
     surface: 'midnight',
+    customSurfaceHex: '#121218',
     radius: 'studio',
     shadowDepth: 'normal',
     uiScale: 1,
@@ -140,8 +144,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     headerPosition: 'top',
     timelinePosition: 'bottom',
     mediaWidth: 272,
-    inspectorWidth: 320,
-    timelineHeight: 292,
+    inspectorWidth: 336,
+    timelineHeight: 288,
     panelGap: 10,
     showMedia: true,
     showInspector: true,
@@ -150,7 +154,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   workflow: {
     defaultAspectRatio: '16:9',
-    defaultFitMode: 'contain',
+    defaultFitMode: 'blur-bg',
     defaultPxPerSec: 72,
     defaultSnapping: true,
     autoPlaceFirstImport: true,
@@ -405,12 +409,67 @@ export const LAYOUT_PRESETS: LayoutPreset[] = [
   },
 ];
 
+function hexToRgbTuple(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  const num = parseInt(full, 16);
+  if (!Number.isFinite(num) || full.length !== 6) return [244, 63, 94];
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function clampByte(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)));
+}
+
+function shiftHex([r, g, b]: [number, number, number], delta: number): string {
+  return `#${[r, g, b]
+    .map((c) => clampByte(c + delta).toString(16).padStart(2, '0'))
+    .join('')}`;
+}
+
 export function applyDesignCssVars(design: DesignSettings): void {
   const root = document.documentElement;
-  const accent = ACCENT_SPECS.find((a) => a.id === design.accent) ?? ACCENT_SPECS[0];
-  const surface = SURFACE_SPECS.find((s) => s.id === design.surface) ?? SURFACE_SPECS[0];
+  const presetAccent = ACCENT_SPECS.find((a) => a.id === design.accent) ?? ACCENT_SPECS[0];
+  const presetSurface = SURFACE_SPECS.find((s) => s.id === design.surface) ?? SURFACE_SPECS[0];
   const radiusPx = design.radius === 'sharp' ? 8 : design.radius === 'soft' ? 22 : 16;
   const shadowAlpha = design.shadowDepth === 'subtle' ? 0.34 : design.shadowDepth === 'deep' ? 0.78 : 0.56;
+
+  let surface = presetSurface;
+  if (design.surface === 'custom' && design.customSurfaceHex) {
+    const rgb = hexToRgbTuple(design.customSurfaceHex);
+    // Keep custom surfaces comfortably dark for studio contrast
+    const maxC = Math.max(...rgb, 1);
+    const scale = maxC > 52 ? 52 / maxC : 1;
+    const base: [number, number, number] = [rgb[0] * scale, rgb[1] * scale, rgb[2] * scale];
+    surface = {
+      id: 'obsidian',
+      label: 'Eigene Farbe',
+      description: 'Individuell',
+      appBg: shiftHex(base, -10),
+      panelBg: shiftHex(base, 0),
+      surfaceBg: shiftHex(base, 10),
+      wellBg: shiftHex(base, -7),
+      btnBg: shiftHex(base, 14),
+      btnHover: shiftHex(base, 24),
+      popoverBg: shiftHex(base, 6),
+    };
+  }
+
+  let accent = presetAccent;
+  if (design.accent === 'custom' && design.customAccentHex) {
+    const rgb = hexToRgbTuple(design.customAccentHex);
+    const [r, g, b] = rgb;
+    accent = {
+      id: 'rose',
+      label: 'Eigene Farbe',
+      swatch: design.customAccentHex,
+      strong: shiftHex(rgb, -28),
+      soft: `rgba(${r}, ${g}, ${b}, 0.2)`,
+      text: shiftHex(rgb, 75),
+      glow: `rgba(${r}, ${g}, ${b}, 0.36)`,
+      ring: `rgba(${r}, ${g}, ${b}, 0.34)`,
+    };
+  }
 
   root.style.setProperty('--qc-app-bg', surface.appBg);
   root.style.setProperty('--qc-panel-bg', surface.panelBg);
@@ -457,7 +516,9 @@ export function loadAppSettings(): AppSettings {
       hotkeys: { ...DEFAULT_HOTKEYS, ...(parsed.hotkeys ?? {}) },
       design: {
         accent: parsed.design?.accent ?? DEFAULT_SETTINGS.design.accent,
+        customAccentHex: parsed.design?.customAccentHex ?? DEFAULT_SETTINGS.design.customAccentHex,
         surface: parsed.design?.surface ?? DEFAULT_SETTINGS.design.surface,
+        customSurfaceHex: parsed.design?.customSurfaceHex ?? DEFAULT_SETTINGS.design.customSurfaceHex,
         radius: parsed.design?.radius ?? DEFAULT_SETTINGS.design.radius,
         shadowDepth: parsed.design?.shadowDepth ?? DEFAULT_SETTINGS.design.shadowDepth,
         uiScale:

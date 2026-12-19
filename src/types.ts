@@ -96,8 +96,63 @@ export type ColorPresetId =
   | 'bleach-bypass';
 
 export type SubtitleStyleId = 'classic' | 'box' | 'minimal';
-export type PopupAnimationId = 'pop' | 'slide-up' | 'fade' | 'zoom-pulse' | 'typewriter';
-export type PopupThemeId = 'inverted' | 'dark-box' | 'clean-white' | 'accent-red';
+export type PopupAnimationId =
+  | 'pop'
+  | 'slide-up'
+  | 'slide-left'
+  | 'slide-right'
+  | 'fade'
+  | 'zoom-pulse'
+  | 'bounce'
+  | 'typewriter';
+export type PopupThemeId =
+  | 'inverted'
+  | 'dark-box'
+  | 'clean-white'
+  | 'accent-red'
+  | 'glass-dark'
+  | 'neon-cyan'
+  | 'sunset'
+  | 'emerald'
+  | 'gold';
+export type PopupTemplateId =
+  | 'badge'
+  | 'lower-third'
+  | 'callout'
+  | 'subscribe'
+  | 'social'
+  | 'quote'
+  | 'chapter'
+  | 'breaking'
+  | 'info-card'
+  | 'countdown'
+  | 'cta-pill'
+  | 'sticker';
+
+export type KeyframeProperty = 'xPct' | 'yPct' | 'scale' | 'rotation' | 'opacity';
+export type KeyframeEasing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out';
+
+export interface ClipKeyframe {
+  id: string;
+  time: number; // local clip time in seconds
+  property: KeyframeProperty;
+  value: number;
+  easing: KeyframeEasing;
+}
+
+export interface AudioFxSettings {
+  pan: number; // -1 (L) .. 1 (R)
+  bass: number; // -12 .. +12 dB
+  mid: number; // -12 .. +12 dB
+  treble: number; // -12 .. +12 dB
+  pitch: number; // -6 .. +6 semitones
+  compressor: boolean;
+  voiceEnhance: boolean;
+  highPass: boolean;
+  echo: number; // 0 .. 1
+  reverb: number; // 0 .. 1
+  preset?: string;
+}
 
 export type ExportFormat = 'mp4' | 'mov' | 'mkv' | 'webm';
 export type ExportResolution = '480p' | '720p' | '1080p' | '1440p' | '2160p';
@@ -189,6 +244,8 @@ export interface VideoClip {
   flipV?: boolean;
   invert?: boolean;
   audioDetached?: boolean;
+  keyframes?: ClipKeyframe[];
+  audioFx?: AudioFxSettings;
 }
 
 export interface AudioClip {
@@ -205,6 +262,7 @@ export interface AudioClip {
   muted: boolean;
   fadeInSec: number;
   fadeOutSec: number;
+  audioFx?: AudioFxSettings;
 }
 
 export type TimelineClip = VideoClip | AudioClip;
@@ -221,6 +279,8 @@ export interface SubtitleSettings {
   style: SubtitleStyleId;
   fontSize: number;
   items: SubtitleItem[];
+  showTrack?: boolean;
+  trackName?: string;
 }
 
 export interface PopupItem {
@@ -228,6 +288,9 @@ export interface PopupItem {
   start: number;
   end: number;
   text: string;
+  subtitle?: string;
+  template?: PopupTemplateId;
+  accentColor?: string;
   xPct: number;
   yPct: number;
   fontSize: number;

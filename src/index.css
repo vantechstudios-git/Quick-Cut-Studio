@@ -197,14 +197,15 @@
   content: "";
   position: absolute;
   border-radius: 9999px;
-  background-color: var(--qc-accent);
-  opacity: 0;
-  transition: opacity 0.15s ease;
+  background-color: rgba(255, 255, 255, 0.14);
+  opacity: 0.45;
+  transition: opacity 0.15s ease, background-color 0.15s ease, transform 0.15s ease;
 }
 
 .qc-resize-gutter:hover::after,
 .qc-resize-gutter[data-dragging="true"]::after {
-  opacity: 0.72;
+  background-color: var(--qc-accent);
+  opacity: 0.9;
 }
 
 .qc-resize-gutter-x::after {
@@ -215,12 +216,32 @@
   transform: translate(-50%, -50%);
 }
 
+.qc-resize-gutter-x:hover::after,
+.qc-resize-gutter-x[data-dragging="true"]::after {
+  transform: translate(-50%, -50%) scaleX(1.35);
+}
+
 .qc-resize-gutter-y::after {
   top: 50%;
   left: 50%;
   height: 3px;
   width: 56px;
   transform: translate(-50%, -50%);
+}
+
+.qc-resize-gutter-y:hover::after,
+.qc-resize-gutter-y[data-dragging="true"]::after {
+  transform: translate(-50%, -50%) scaleY(1.35);
+}
+
+.qc-preview-stage:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  background-color: #050508;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0;
 }
 
 @keyframes qc-pop-in {

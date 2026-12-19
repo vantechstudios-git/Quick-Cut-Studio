@@ -5,6 +5,7 @@ import {
   buildCssFilter,
   computeClipAnimTransform,
   computePopupVisualState,
+  evaluateClipKeyframes,
   renderTransitionFrame,
 } from '../utils/animations';
 import { WebGLCompositor } from '../utils/webglCompositor';
@@ -265,19 +266,20 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
       const clipDur = getClipDuration(clip);
       const localT = Math.max(0, Math.min(clipDur, t - clip.start));
+      const kf = evaluateClipKeyframes(clip, localT);
       const anim = computeClipAnimTransform(clip, localT, clipDur);
       const cssFilter = buildCssFilter(clip);
 
       const fit = projectRef.current.fitMode;
-      const baseScale = clip.scale || 1;
+      const baseScale = kf.scale || 1;
       const combinedScale = baseScale * anim.scale;
 
       ctx.save();
-      ctx.globalAlpha *= Math.max(0, Math.min(1, (clip.opacity ?? 1) * anim.opacity));
+      ctx.globalAlpha *= Math.max(0, Math.min(1, (kf.opacity ?? 1) * anim.opacity));
 
-      const cx = (clip.xPct / 100) * cw + anim.offsetX * cw;
-      const cy = (clip.yPct / 100) * ch + anim.offsetY * ch;
-      const totalRot = ((clip.rotation || 0) + anim.rotationDeg) * (Math.PI / 180);
+      const cx = (kf.xPct / 100) * cw + anim.offsetX * cw;
+      const cy = (kf.yPct / 100) * ch + anim.offsetY * ch;
+      const totalRot = ((kf.rotation || 0) + anim.rotationDeg) * (Math.PI / 180);
 
       let drawW = cw;
       let drawH = ch;
@@ -374,7 +376,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         cy,
         w: finalW,
         h: finalH,
-        rotation: (clip.rotation || 0) + anim.rotationDeg,
+        rotation: (kf.rotation || 0) + anim.rotationDeg,
       });
     },
     [mediaMap]
@@ -916,40 +918,89 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       }
     }
 
-    // Pop-ups
+    // Pop-ups (rich templates with optional subtitle & accent bar)
     for (const p of proj.popups) {
       if (t < p.start || t > p.end || !p.text.trim()) continue;
       const state = computePopupVisualState(p, t);
       const theme = POPUP_THEMES.find((th) => th.id === p.theme) ?? POPUP_THEMES[0];
+      const accentColor = p.accentColor || theme.accent;
       const fsPx = Math.max(12, p.fontSize || 24);
-      const x = (p.xPct / 100) * cw;
+      const subText = (p.subtitle ?? '').trim();
+      const subFsPx = Math.max(10, Math.round(fsPx * 0.56));
+      const x = (p.xPct / 100) * cw + (state.translateX ?? 0);
       const y = (p.yPct / 100) * ch + state.translateY;
+      const isLeftAccent =
+        p.template === 'lower-third' ||
+        p.template === 'callout' ||
+        p.template === 'info-card' ||
+        p.template === 'breaking' ||
+        p.template === 'social';
+      const isPill =
+        p.template === 'cta-pill' ||
+        p.template === 'subscribe' ||
+        p.template === 'sticker';
 
       ctx.save();
       ctx.globalAlpha = Math.max(0, Math.min(1, state.opacity));
       ctx.translate(x, y);
       ctx.scale(state.scale, state.scale);
-      ctx.font = `700 ${fsPx}px "Plus Jakarta Sans", sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
 
-      const metrics = ctx.measureText(state.visibleText);
-      const padX = Math.max(14, fsPx * 0.7);
-      const padY = Math.max(8, fsPx * 0.42);
-      const boxW = metrics.width + padX * 2;
-      const boxH = fsPx + padY * 2;
-      const r = 6;
+      ctx.font = `700 ${fsPx}px "Outfit", "Plus Jakarta Sans", sans-serif`;
+      const mainMetrics = ctx.measureText(state.visibleText);
+      let subWidth = 0;
+      if (subText) {
+        ctx.font = `500 ${subFsPx}px "Plus Jakarta Sans", sans-serif`;
+        subWidth = ctx.measureText(subText).width;
+      }
+
+      const contentW = Math.max(mainMetrics.width, subWidth);
+      const padX = Math.max(16, fsPx * 0.78);
+      const padY = Math.max(9, fsPx * 0.42);
+      const accentBarW = isLeftAccent ? Math.max(4, Math.round(fsPx * 0.2)) : 0;
+      const gapY = subText ? Math.max(4, fsPx * 0.2) : 0;
+      const boxW = contentW + padX * 2 + (isLeftAccent ? accentBarW + 6 : 0);
+      const boxH = fsPx + (subText ? gapY + subFsPx : 0) + padY * 2;
+      const r = isPill ? boxH / 2 : 10;
+
+      // Soft studio drop shadow
+      ctx.shadowColor = 'rgba(0,0,0,0.48)';
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 6;
 
       ctx.beginPath();
       ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, r);
       ctx.fillStyle = theme.bg;
       ctx.fill();
+
+      ctx.shadowColor = 'transparent';
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = theme.border;
       ctx.stroke();
 
+      if (isLeftAccent) {
+        ctx.beginPath();
+        ctx.roundRect(-boxW / 2 + 5, -boxH / 2 + 6, accentBarW, boxH - 12, accentBarW / 2);
+        ctx.fillStyle = accentColor;
+        ctx.fill();
+      }
+
+      const textAlignLeft = isLeftAccent;
+      const textX = textAlignLeft ? -boxW / 2 + 5 + accentBarW + 11 : 0;
+      ctx.textAlign = textAlignLeft ? 'left' : 'center';
+      ctx.textBaseline = 'middle';
+
+      const mainY = subText ? -(subFsPx + gapY) / 2 : 1;
+      ctx.font = `700 ${fsPx}px "Outfit", "Plus Jakarta Sans", sans-serif`;
       ctx.fillStyle = theme.text;
-      ctx.fillText(state.visibleText, 0, 1);
+      ctx.fillText(state.visibleText, textX, mainY);
+
+      if (subText) {
+        ctx.font = `500 ${subFsPx}px "Plus Jakarta Sans", sans-serif`;
+        ctx.globalAlpha = Math.max(0, Math.min(1, state.opacity * 0.82));
+        ctx.fillStyle = theme.text;
+        ctx.fillText(subText, textX, mainY + fsPx * 0.56 + gapY + subFsPx * 0.3);
+      }
+
       ctx.restore();
     }
 
@@ -1240,10 +1291,10 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         })}
       </div>
 
-      {/* Aspect-locked stage with deep soft shadow instead of hard border */}
+      {/* Aspect-locked sharp unrounded stage */}
       <div
         ref={containerRef}
-        className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-xl bg-black shadow-[0_18px_48px_rgba(0,0,0,0.68),0_4px_14px_rgba(0,0,0,0.5)]"
+        className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-none bg-black shadow-[0_18px_48px_rgba(0,0,0,0.68),0_4px_14px_rgba(0,0,0,0.5)]"
         style={{ aspectRatio: `${spec.previewWidth} / ${spec.previewHeight}` }}
         onClick={() => {
           onSelectPopup(null);
@@ -1324,7 +1375,9 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         {/* Direct drag handle for active selected popup */}
         {activeSelectedPopup && (
           <div
-            className="absolute h-10 min-w-[120px] -translate-x-1/2 -translate-y-1/2 cursor-move rounded-lg border border-rose-400/80 bg-rose-500/10"
+            className={`absolute min-w-[140px] -translate-x-1/2 -translate-y-1/2 cursor-move rounded-lg border border-rose-400/80 bg-rose-500/10 ${
+              activeSelectedPopup.subtitle ? 'h-16 px-4' : 'h-11 px-3'
+            }`}
             style={{
               left: `${activeSelectedPopup.xPct}%`,
               top: `${activeSelectedPopup.yPct}%`,

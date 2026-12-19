@@ -1,13 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
   Download,
+  FileJson,
+  FolderOpen,
+  HardDrive,
+  Loader2,
+  Maximize2,
+  Minimize2,
   Minus,
   Pause,
   Play,
+  Save,
   Settings,
   SkipBack,
   Square,
@@ -19,6 +27,7 @@ import {
   formatTimecode,
   getClipDuration,
   getProjectDuration,
+  type PopupTemplateDef,
 } from './catalog';
 import { ExportModal } from './components/ExportModal';
 import { Inspector, type InspectorTab } from './components/Inspector';
@@ -64,7 +73,7 @@ const makeInitialProject = (defaults?: Pick<AppSettings['workflow'], 'defaultAsp
   id: 'proj_main',
   name: 'Mein Projekt',
   aspectRatio: defaults?.defaultAspectRatio ?? '16:9',
-  fitMode: defaults?.defaultFitMode ?? 'contain',
+  fitMode: defaults?.defaultFitMode ?? 'blur-bg',
   tracks: [
     { id: 'v1', name: 'Video 1', kind: 'video', order: 0, muted: false, solo: false, locked: false, visible: true },
     { id: 'v2', name: 'Video 2 (Overlay)', kind: 'video', order: 1, muted: false, solo: false, locked: false, visible: true },
@@ -174,9 +183,48 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [renderVersion, setRenderVersion] = useState(0);
   const [draggingGutter, setDraggingGutter] = useState<string | null>(null);
+  const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
+  const [saveMenuOpen, setSaveMenuOpen] = useState(false);
+  const [includeAllMediaOnSave, setIncludeAllMediaOnSave] = useState(false);
+  const [isArchivingProject, setIsArchivingProject] = useState(false);
+  const [isImportingArchive, setIsImportingArchive] = useState(false);
+  const previewStageRef = useRef<HTMLDivElement | null>(null);
+  const saveMenuRef = useRef<HTMLDivElement | null>(null);
+  const projectFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isDesktop = useMemo(() => isDesktopApp(), []);
   const [isWinMaximized, setIsWinMaximized] = useState(false);
+
+  // Keep fullscreen state synced with browser/Esc exits
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsPreviewFullscreen(document.fullscreenElement === previewStageRef.current);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // Close save menu on outside click
+  useEffect(() => {
+    if (!saveMenuOpen) return;
+    const onClickOutside = (e: MouseEvent) => {
+      if (saveMenuRef.current && !saveMenuRef.current.contains(e.target as Node)) {
+        setSaveMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onClickOutside);
+    return () => window.removeEventListener('mousedown', onClickOutside);
+  }, [saveMenuOpen]);
+
+  const togglePreviewFullscreen = useCallback(() => {
+    const el = previewStageRef.current;
+    if (!el) return;
+    if (document.fullscreenElement === el) {
+      void document.exitFullscreen().catch(() => {});
+    } else {
+      void el.requestFullscreen?.().catch(() => {});
+    }
+  }, []);
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -413,6 +461,16 @@ export default function App() {
       }
       return [id];
     });
+    const clicked = projectRef.current.clips.find((c) => c.id === id);
+    if (clicked) {
+      setSelectedPopupId(null);
+      setSelectedSubtitleId(null);
+      if (clicked.kind === 'audio') {
+        setInspectorTab('audio');
+      } else {
+        setInspectorTab((prev) => (prev === 'popups' || prev === 'subtitles' ? 'clip' : prev));
+      }
+    }
   }, []);
 
   const updateClip = useCallback(
@@ -476,6 +534,79 @@ export default function App() {
       });
     },
     [snapshotHistory]
+  );
+
+  const reorderTrack = useCallback(
+    (trackId: string, direction: -1 | 1) => {
+      snapshotHistory();
+      setProject((prev) => {
+        const target = prev.tracks.find((t) => t.id === trackId);
+        if (!target) return prev;
+        const sameKind = prev.tracks
+          .filter((t) => t.kind === target.kind)
+          .sort((a, b) => a.order - b.order);
+        const idx = sameKind.findIndex((t) => t.id === trackId);
+        const swapIdx = idx + direction;
+        if (swapIdx < 0 || swapIdx >= sameKind.length) return prev;
+        const copy = [...sameKind];
+        const tmp = copy[idx];
+        copy[idx] = copy[swapIdx];
+        copy[swapIdx] = tmp;
+        const orderMap = new Map(copy.map((tr, i) => [tr.id, i]));
+        return {
+          ...prev,
+          tracks: prev.tracks.map((tr) =>
+            orderMap.has(tr.id) ? { ...tr, order: orderMap.get(tr.id)! } : tr
+          ),
+        };
+      });
+      setRenderVersion((v) => v + 1);
+    },
+    [snapshotHistory]
+  );
+
+  const deleteTrack = useCallback(
+    (trackId: string) => {
+      const target = projectRef.current.tracks.find((t) => t.id === trackId);
+      if (!target) return;
+      const sameKind = projectRef.current.tracks.filter((t) => t.kind === target.kind);
+      if (sameKind.length <= 1) {
+        showToast('Mindestens eine Spur dieses Typs muss erhalten bleiben.', 'info');
+        return;
+      }
+      snapshotHistory();
+      setProject((prev) => {
+        const remaining = prev.tracks.filter((t) => t.id !== trackId);
+        const reorderedSame = remaining
+          .filter((t) => t.kind === target.kind)
+          .sort((a, b) => a.order - b.order)
+          .map((t, i) => ({ ...t, order: i }));
+        const orderMap = new Map(reorderedSame.map((t) => [t.id, t.order]));
+        return {
+          ...prev,
+          tracks: remaining.map((t) => (orderMap.has(t.id) ? { ...t, order: orderMap.get(t.id)! } : t)),
+          clips: prev.clips.filter((c) => c.trackId !== trackId),
+        };
+      });
+      setSelectedClipIds([]);
+      setRenderVersion((v) => v + 1);
+      showToast(`Spur „${target.name}“ gelöscht.`);
+    },
+    [showToast, snapshotHistory]
+  );
+
+  const deleteMedia = useCallback(
+    (asset: MediaAsset) => {
+      snapshotHistory();
+      setProject((prev) => ({
+        ...prev,
+        media: prev.media.filter((m) => m.id !== asset.id),
+        clips: prev.clips.filter((c) => c.mediaId !== asset.id),
+      }));
+      setRenderVersion((v) => v + 1);
+      showToast(`„${asset.name}“ aus dem Medienlager entfernt.`);
+    },
+    [showToast, snapshotHistory]
   );
 
   const proxyPollTimersRef = useRef<Map<string, number>>(new Map());
@@ -764,7 +895,7 @@ export default function App() {
         id: 'proj_demo',
         name: 'Quick Cut Demo',
         aspectRatio: '16:9',
-        fitMode: 'contain',
+        fitMode: 'blur-bg',
         tracks: [
           { id: 'v1', name: 'Video 1', kind: 'video', order: 0, muted: false, solo: false, locked: false, visible: true },
           { id: 'v2', name: 'Video 2 (Overlay)', kind: 'video', order: 1, muted: false, solo: false, locked: false, visible: true },
@@ -961,33 +1092,164 @@ export default function App() {
     };
     setProject((prev) => ({
       ...prev,
-      subtitles: { ...prev.subtitles, enabled: true, items: [...prev.subtitles.items, item] },
+      subtitles: { ...prev.subtitles, enabled: true, showTrack: true, items: [...prev.subtitles.items, item] },
     }));
+    setSelectedClipIds([]);
+    setSelectedPopupId(null);
     setSelectedSubtitleId(item.id);
-    setInspectorTab('text');
+    setInspectorTab('subtitles');
     setRenderVersion((v) => v + 1);
   }, [snapshotHistory]);
 
-  const addPopup = useCallback(() => {
+  const addPopup = useCallback((template?: PopupTemplateDef) => {
     snapshotHistory();
     const start = Math.round(playheadRef.current * 100) / 100;
-    const item: PopupItem = {
-      id: `pop_${Date.now()}`,
-      start,
-      end: Math.round((start + 3.5) * 100) / 100,
-      text: 'Hinweis',
-      xPct: 50,
-      yPct: 78,
-      fontSize: 26,
-      animDuration: 0.4,
-      animation: 'pop',
-      theme: 'inverted',
-    };
+    const item: PopupItem = template
+      ? {
+          id: `pop_${Date.now()}`,
+          start,
+          end: Math.round((start + template.duration) * 100) / 100,
+          text: template.defaultText,
+          subtitle: template.defaultSubtitle,
+          template: template.id,
+          accentColor: template.accentColor,
+          xPct: template.xPct,
+          yPct: template.yPct,
+          fontSize: template.fontSize,
+          animDuration: 0.4,
+          animation: template.animation,
+          theme: template.theme,
+        }
+      : {
+          id: `pop_${Date.now()}`,
+          start,
+          end: Math.round((start + 3.5) * 100) / 100,
+          text: 'Hinweis',
+          template: 'badge',
+          xPct: 50,
+          yPct: 78,
+          fontSize: 24,
+          animDuration: 0.4,
+          animation: 'pop',
+          theme: 'inverted',
+        };
     setProject((prev) => ({ ...prev, popups: [...prev.popups, item] }));
+    setSelectedClipIds([]);
+    setSelectedSubtitleId(null);
     setSelectedPopupId(item.id);
-    setInspectorTab('text');
+    setInspectorTab('popups');
     setRenderVersion((v) => v + 1);
   }, [snapshotHistory]);
+
+  // Compact .qcs project archive save / open / local snapshot
+  const handleSaveProjectArchive = useCallback(async () => {
+    setIsArchivingProject(true);
+    try {
+      const res = await fetch('/api/project/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          project: projectRef.current,
+          includeAllMedia: includeAllMediaOnSave,
+        }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Projektarchiv konnte nicht erstellt werden.');
+      }
+      const blob = await res.blob();
+      const safeStem = (projectRef.current.name || 'projekt')
+        .replace(/[^a-zA-Z0-9._-]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'projekt';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeStem}.qcs`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setSaveMenuOpen(false);
+      showToast(`Projekt „${safeStem}.qcs“ inkl. Medien gespeichert.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.', 'error');
+    } finally {
+      setIsArchivingProject(false);
+    }
+  }, [includeAllMediaOnSave, showToast]);
+
+  const handleImportProjectArchive = useCallback(async (file: File) => {
+    setIsImportingArchive(true);
+    try {
+      const res = await fetch('/api/project/import', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.project) {
+        throw new Error(data.error || '.qcs-Datei konnte nicht geladen werden.');
+      }
+      snapshotHistory();
+      setProject(data.project as ProjectState);
+      setSelectedClipIds([]);
+      setSelectedPopupId(null);
+      setSelectedSubtitleId(null);
+      setSaveMenuOpen(false);
+      seekTo(0);
+      showToast(`Projekt „${data.project.name || file.name}“ geladen.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Laden fehlgeschlagen.', 'error');
+    } finally {
+      setIsImportingArchive(false);
+    }
+  }, [seekTo, showToast, snapshotHistory]);
+
+  const handleSaveProjectJsonOnly = useCallback(() => {
+    const safeStem = (projectRef.current.name || 'projekt')
+      .replace(/[^a-zA-Z0-9._-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'projekt';
+    const blob = new Blob([JSON.stringify(projectRef.current, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeStem}.qcsmeta.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setSaveMenuOpen(false);
+    showToast(`Projektdatei „${safeStem}.qcsmeta.json“ gespeichert.`);
+  }, [showToast]);
+
+  const handleQuickSaveLocal = useCallback(() => {
+    try {
+      localStorage.setItem('quickcut.project.snapshot.v1', JSON.stringify(projectRef.current));
+      setSaveMenuOpen(false);
+      showToast('Projekt lokal zwischengespeichert.');
+    } catch {
+      showToast('Lokaler Speicher voll – bitte als .qcs speichern.', 'error');
+    }
+  }, [showToast]);
+
+  const handleLoadLocalSnapshot = useCallback(() => {
+    try {
+      const raw = localStorage.getItem('quickcut.project.snapshot.v1');
+      if (!raw) {
+        showToast('Kein lokaler Zwischenstand gefunden.', 'info');
+        return;
+      }
+      const parsed = JSON.parse(raw) as ProjectState;
+      if (!parsed || !Array.isArray(parsed.tracks)) {
+        throw new Error('Ungültiger Zwischenstand.');
+      }
+      snapshotHistory();
+      setProject(parsed);
+      setSaveMenuOpen(false);
+      seekTo(0);
+      showToast(`Zwischenstand „${parsed.name}“ geladen.`);
+    } catch {
+      showToast('Zwischenstand konnte nicht gelesen werden.', 'error');
+    }
+  }, [seekTo, showToast, snapshotHistory]);
 
   // Global customizable keyboard shortcuts
   useEffect(() => {
@@ -1192,13 +1454,126 @@ export default function App() {
           </span>
         </div>
 
-        <input
-          type="text"
-          value={project.name}
-          onChange={(e) => setProject((prev) => ({ ...prev, name: e.target.value }))}
-          className="studio-well w-44 rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-200 outline-none transition-shadow focus:ring-1 focus:ring-[var(--qc-accent-ring)]"
-          aria-label="Projektname"
-        />
+        <div className="flex items-center gap-1.5 min-w-0">
+          <input
+            type="text"
+            value={project.name}
+            onChange={(e) => setProject((prev) => ({ ...prev, name: e.target.value }))}
+            className="studio-well w-44 rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-200 outline-none transition-shadow focus:ring-1 focus:ring-[var(--qc-accent-ring)]"
+            aria-label="Projektname"
+          />
+
+          {/* Compact Project Save Menu next to project name */}
+          <div ref={saveMenuRef} className="relative" data-no-drag="true">
+            <button
+              type="button"
+              onClick={() => setSaveMenuOpen((o) => !o)}
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+                saveMenuOpen ? 'studio-btn-active' : 'studio-btn'
+              }`}
+              title="Projekt speichern oder öffnen (.qcs)"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Speichern</span>
+              <ChevronDown className="h-3 w-3 opacity-70" />
+            </button>
+
+            <input
+              ref={projectFileInputRef}
+              type="file"
+              accept=".qcs,application/octet-stream"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void handleImportProjectArchive(file);
+                e.target.value = '';
+              }}
+            />
+
+            {saveMenuOpen && (
+              <div className="studio-popover absolute left-0 top-full z-50 mt-2 w-72 rounded-2xl p-2.5 space-y-1.5">
+                <div className="px-2 pb-1">
+                  <div className="text-[11px] font-bold text-zinc-100">Projekt-Speichermenü</div>
+                  <div className="text-[10px] text-zinc-500">
+                    Kompaktes <span className="font-mono text-zinc-300">.qcs</span>-Format inkl. Medien
+                  </div>
+                </div>
+
+                <label className="studio-well flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300">
+                  <input
+                    type="checkbox"
+                    checked={includeAllMediaOnSave}
+                    onChange={(e) => setIncludeAllMediaOnSave(e.target.checked)}
+                    className="accent-[var(--qc-accent)]"
+                  />
+                  <span>Alle Medien im Medienlager einpacken</span>
+                </label>
+
+                <button
+                  type="button"
+                  disabled={isArchivingProject}
+                  onClick={() => void handleSaveProjectArchive()}
+                  className="studio-btn-primary flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {isArchivingProject ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <div>{isArchivingProject ? 'Packe Archiv…' : 'Speichern als .qcs'}</div>
+                    <div className="text-[9px] font-normal opacity-80">
+                      Projekt + {includeAllMediaOnSave ? 'alle' : 'genutzte'} Medien
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isImportingArchive}
+                  onClick={() => projectFileInputRef.current?.click()}
+                  className="studio-btn flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {isImportingArchive ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <FolderOpen className="h-3.5 w-3.5 shrink-0 text-indigo-300" />
+                  )}
+                  <span>{isImportingArchive ? 'Entpacke…' : 'Projekt öffnen (.qcs)'}</span>
+                </button>
+
+                <div className="pt-1 flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleQuickSaveLocal}
+                    className="studio-btn flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-semibold cursor-pointer"
+                    title="Metadaten lokal speichern"
+                  >
+                    <HardDrive className="h-3 w-3 text-teal-300" />
+                    Lokal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLoadLocalSnapshot}
+                    className="studio-btn flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-semibold cursor-pointer"
+                    title="Letzten lokalen Zwischenstand laden"
+                  >
+                    Laden
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveProjectJsonOnly}
+                    className="studio-btn flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-[10px] font-semibold cursor-pointer"
+                    title="Nur Projektstruktur als JSON sichern"
+                  >
+                    <FileJson className="h-3 w-3 text-amber-300" />
+                    JSON
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
@@ -1326,9 +1701,14 @@ export default function App() {
             isGeneratingDemo={isGeneratingDemo}
             onFilesSelected={handleFilesSelected}
             onAddMediaToTimeline={(asset) => addMediaToTimeline(asset)}
+            onDeleteMedia={deleteMedia}
             onGenerateDemo={handleGenerateDemo}
-            onOpenSubtitlesTab={() => setInspectorTab('text')}
-            onAddPopup={addPopup}
+            onOpenSubtitlesTab={() => {
+              setSelectedClipIds([]);
+              setSelectedPopupId(null);
+              setInspectorTab('subtitles');
+            }}
+            onAddPopup={() => addPopup()}
             onGenerateProxy={handleGenerateProxy}
             onDeleteProxy={handleDeleteProxy}
           />
@@ -1351,6 +1731,7 @@ export default function App() {
             selectedPopupId={selectedPopupId}
             selectedSubtitleId={selectedSubtitleId}
             playheadTime={playheadRef.current}
+            onSeek={seekTo}
             onSnapshotHistory={snapshotHistory}
             onUpdateClip={updateClip}
             onResetTransform={resetTransform}
@@ -1424,7 +1805,10 @@ export default function App() {
         className="flex min-w-0 flex-1 flex-col overflow-hidden"
         style={{ gap: `${layout.panelGap}px` }}
       >
-        <div className="studio-panel min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={previewStageRef}
+          className="qc-preview-stage studio-panel min-h-0 flex-1 overflow-hidden"
+        >
           <PreviewCanvas
             project={project}
             playheadRef={playheadRef}
@@ -1496,6 +1880,21 @@ export default function App() {
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
+              <button
+                type="button"
+                onClick={togglePreviewFullscreen}
+                className={`ml-1 flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer ${
+                  isPreviewFullscreen ? 'studio-btn-active' : 'studio-btn'
+                }`}
+                title={isPreviewFullscreen ? 'Vollbild beenden' : 'Vorschau im Vollbild'}
+                aria-label={isPreviewFullscreen ? 'Vollbild beenden' : 'Vorschau im Vollbild'}
+              >
+                {isPreviewFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </button>
             </div>
 
             {design.showShortcutHints ? (
@@ -1528,15 +1927,30 @@ export default function App() {
         razorMode={razorMode}
         setRazorMode={setRazorMode}
         selectedClipIds={selectedClipIds}
-        selectedPopupId={selectedPopupId}
         selectedSubtitleId={selectedSubtitleId}
         onSelectClip={selectClip}
-        onSelectPopup={setSelectedPopupId}
-        onSelectSubtitle={setSelectedSubtitleId}
+        onSelectPopup={(id) => {
+          setSelectedPopupId(id);
+          if (id) {
+            setSelectedClipIds([]);
+            setSelectedSubtitleId(null);
+            setInspectorTab('popups');
+          }
+        }}
+        onSelectSubtitle={(id) => {
+          setSelectedSubtitleId(id);
+          if (id) {
+            setSelectedClipIds([]);
+            setSelectedPopupId(null);
+            setInspectorTab('subtitles');
+          }
+        }}
         onSeek={seekTo}
         onSnapshotHistory={snapshotHistory}
         onUpdateClipsBatch={updateClipsBatch}
         onUpdateTrack={updateTrack}
+        onReorderTrack={reorderTrack}
+        onDeleteTrack={deleteTrack}
         onAddTrack={addTrack}
         onSplitAtPlayhead={splitAtPlayhead}
         onDetachAudio={detachAudio}
@@ -1554,10 +1968,11 @@ export default function App() {
           }));
           setRenderVersion((v) => v + 1);
         }}
-        onUpdatePopupItem={(id, patch) => {
+        onUpdateSubtitlesSettings={(patch) => {
+          snapshotHistory();
           setProject((prev) => ({
             ...prev,
-            popups: prev.popups.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+            subtitles: { ...prev.subtitles, ...patch },
           }));
           setRenderVersion((v) => v + 1);
         }}

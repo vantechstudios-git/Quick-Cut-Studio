@@ -150,26 +150,37 @@ try {
   Ensure-Command 'node'   'OpenJS.NodeJS.LTS' 'Node.js LTS'
   Ensure-Command 'rustup' 'Rustlang.Rustup'   'Rust (rustup)'
 
+  $RustTarget = 'x86_64-pc-windows-msvc'
+  if (Get-Command 'rustc' -ErrorAction SilentlyContinue) {
+    $hostLine = (& rustc -vV) | Where-Object { $_ -match '^host:\s*(.+)$' } | Select-Object -First 1
+    if ($hostLine -match '^host:\s*(.+)$') {
+      $RustTarget = $Matches[1].Trim()
+    }
+  }
+  Write-Ok "Aktives Rust-Target: $RustTarget"
+
   if (Get-Command 'rustup' -ErrorAction SilentlyContinue) {
     $targets = (& rustup target list --installed) -join "`n"
-    if ($targets -notmatch 'x86_64-pc-windows-msvc') {
-      Write-Info 'Installiere Rust-Target x86_64-pc-windows-msvc...'
-      & rustup target add x86_64-pc-windows-msvc
+    if ($targets -notmatch [regex]::Escape($RustTarget)) {
+      Write-Info "Installiere Rust-Target $RustTarget..."
+      & rustup target add $RustTarget
     }
   }
 
-  $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-  $hasMsvc = $false
-  if (Test-Path $vswhere) {
-    $vcPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-    if ($vcPath) { $hasMsvc = $true }
-  }
-  if (-not $hasMsvc) {
-    Write-Host "    HINWEIS: Visual Studio C++ Build Tools wurden nicht automatisch erkannt." -ForegroundColor Yellow
-    Write-Host "    Falls der Rust-Build fehlschlaegt, installiere sie mit:" -ForegroundColor Yellow
-    Write-Host "    winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override `"--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended`"" -ForegroundColor DarkYellow
-  } else {
-    Write-Ok 'Visual Studio C++ Build Tools gefunden.'
+  if ($RustTarget -like '*-msvc') {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $hasMsvc = $false
+    if (Test-Path $vswhere) {
+      $vcPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+      if ($vcPath) { $hasMsvc = $true }
+    }
+    if (-not $hasMsvc) {
+      Write-Host "    HINWEIS: Visual Studio C++ Build Tools wurden nicht automatisch erkannt." -ForegroundColor Yellow
+      Write-Host "    Falls der Rust-Build fehlschlaegt, installiere sie mit:" -ForegroundColor Yellow
+      Write-Host "    winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override `"--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended`"" -ForegroundColor DarkYellow
+    } else {
+      Write-Ok 'Visual Studio C++ Build Tools gefunden.'
+    }
   }
 
   # 2. Frontend installieren & bauen
@@ -206,8 +217,25 @@ try {
 
   # 4. Statische FFmpeg & FFprobe Windows-Sidecars herunterladen
   Write-Step '4/7' 'FFmpeg & FFprobe Sidecars pruefen / herunterladen (inkl. NVENC, AMF, QSV)'
-  $ffmpegTarget  = Join-Path $BinariesDir 'ffmpeg-x86_64-pc-windows-msvc.exe'
-  $ffprobeTarget = Join-Path $BinariesDir 'ffprobe-x86_64-pc-windows-msvc.exe'
+  $ffmpegTarget  = Join-Path $BinariesDir "ffmpeg-$RustTarget.exe"
+  $ffprobeTarget = Join-Path $BinariesDir "ffprobe-$RustTarget.exe"
+
+  if (-not $ForceRedownload) {
+    if (-not (Test-Path $ffmpegTarget)) {
+      $existingFfmpeg = Get-ChildItem -Path $BinariesDir -Filter 'ffmpeg-*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($existingFfmpeg) {
+        Write-Info "Uebernehme vorhandenes Sidecar: $($existingFfmpeg.Name) -> ffmpeg-$RustTarget.exe"
+        Copy-Item -Path $existingFfmpeg.FullName -Destination $ffmpegTarget -Force
+      }
+    }
+    if (-not (Test-Path $ffprobeTarget)) {
+      $existingFfprobe = Get-ChildItem -Path $BinariesDir -Filter 'ffprobe-*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($existingFfprobe) {
+        Write-Info "Uebernehme vorhandenes Sidecar: $($existingFfprobe.Name) -> ffprobe-$RustTarget.exe"
+        Copy-Item -Path $existingFfprobe.FullName -Destination $ffprobeTarget -Force
+      }
+    }
+  }
 
   if ($ForceRedownload -or -not (Test-Path $ffmpegTarget) -or -not (Test-Path $ffprobeTarget)) {
     $ffmpegZip = Join-Path $TempDir 'ffmpeg.zip'
@@ -222,14 +250,23 @@ try {
     }
     Copy-Item -Path $foundFfmpeg.FullName  -Destination $ffmpegTarget  -Force
     Copy-Item -Path $foundFfprobe.FullName -Destination $ffprobeTarget -Force
-    Write-Ok 'FFmpeg & FFprobe Sidecars aktualisiert.'
+    Write-Ok "FFmpeg & FFprobe Sidecars ($RustTarget) aktualisiert."
   } else {
-    Write-Ok 'FFmpeg & FFprobe Sidecars bereits vorhanden.'
+    Write-Ok "FFmpeg & FFprobe Sidecars ($RustTarget) bereits vorhanden."
   }
 
   # 5. Portable Node.js-Runtime als Sidecar herunterladen (Endnutzer braucht kein Node)
   Write-Step '5/7' 'Portable Node.js-Runtime als Sidecar pruefen / herunterladen'
-  $nodeTarget = Join-Path $BinariesDir 'node-x86_64-pc-windows-msvc.exe'
+  $nodeTarget = Join-Path $BinariesDir "node-$RustTarget.exe"
+
+  if (-not $ForceRedownload -and -not (Test-Path $nodeTarget)) {
+    $existingNode = Get-ChildItem -Path $BinariesDir -Filter 'node-*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($existingNode) {
+      Write-Info "Uebernehme vorhandenes Sidecar: $($existingNode.Name) -> node-$RustTarget.exe"
+      Copy-Item -Path $existingNode.FullName -Destination $nodeTarget -Force
+    }
+  }
+
   if ($ForceRedownload -or -not (Test-Path $nodeTarget)) {
     $nodeVersion = 'v22.14.0'
     try {
@@ -249,9 +286,9 @@ try {
       throw 'node.exe wurde im heruntergeladenen Archiv nicht gefunden.'
     }
     Copy-Item -Path $foundNode.FullName -Destination $nodeTarget -Force
-    Write-Ok "Node.js Sidecar ($nodeVersion) bereit."
+    Write-Ok "Node.js Sidecar ($nodeVersion, $RustTarget) bereit."
   } else {
-    Write-Ok 'Node.js Sidecar bereits vorhanden.'
+    Write-Ok "Node.js Sidecar ($RustTarget) bereits vorhanden."
   }
 
   # 6. App-Icons erzeugen (falls icon.ico fehlt)

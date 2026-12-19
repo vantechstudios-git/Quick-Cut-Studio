@@ -1,8 +1,10 @@
 import {
   AspectRatioId,
+  AudioFxSettings,
   ClipAnimationType,
   ColorPresetId,
   PopupAnimationId,
+  PopupTemplateId,
   PopupThemeId,
   SubtitleStyleId,
   TransitionCategory,
@@ -168,17 +170,234 @@ export const SUBTITLE_STYLES: { id: SubtitleStyleId; label: string }[] = [
 
 export const POPUP_ANIMATIONS: { id: PopupAnimationId; label: string }[] = [
   { id: 'pop', label: 'Pop' },
+  { id: 'bounce', label: 'Bounce' },
   { id: 'slide-up', label: 'Hochschieben' },
+  { id: 'slide-left', label: 'Links rein' },
+  { id: 'slide-right', label: 'Rechts rein' },
   { id: 'fade', label: 'Überblenden' },
   { id: 'zoom-pulse', label: 'Zoom-Puls' },
   { id: 'typewriter', label: 'Schreibmaschine' },
 ];
 
-export const POPUP_THEMES: { id: PopupThemeId; label: string; bg: string; text: string; border: string }[] = [
-  { id: 'inverted', label: 'Invertiert', bg: '#f4f4f5', text: '#09090b', border: '#18181b' },
-  { id: 'dark-box', label: 'Dunkel', bg: 'rgba(15,15,18,0.9)', text: '#f4f4f5', border: '#27272a' },
-  { id: 'clean-white', label: 'Weiß', bg: '#ffffff', text: '#111827', border: '#27272a' },
-  { id: 'accent-red', label: 'Rot-Akzent', bg: '#dc2626', text: '#ffffff', border: '#991b1b' },
+export const POPUP_THEMES: { id: PopupThemeId; label: string; bg: string; text: string; border: string; accent: string }[] = [
+  { id: 'inverted', label: 'Invertiert', bg: '#f4f4f5', text: '#09090b', border: 'rgba(24,24,27,0.2)', accent: '#f43f5e' },
+  { id: 'dark-box', label: 'Dunkel', bg: 'rgba(15,15,20,0.92)', text: '#f4f4f5', border: 'rgba(255,255,255,0.12)', accent: '#f43f5e' },
+  { id: 'glass-dark', label: 'Glas Dunkel', bg: 'rgba(18,18,28,0.68)', text: '#f4f4f8', border: 'rgba(255,255,255,0.2)', accent: '#818cf8' },
+  { id: 'clean-white', label: 'Weiß', bg: '#ffffff', text: '#111827', border: 'rgba(17,24,39,0.15)', accent: '#2563eb' },
+  { id: 'accent-red', label: 'Studio Rose', bg: '#e11d48', text: '#ffffff', border: 'rgba(255,255,255,0.22)', accent: '#fda4af' },
+  { id: 'neon-cyan', label: 'Neon Cyan', bg: 'rgba(8,24,36,0.9)', text: '#ecfeff', border: 'rgba(34,211,238,0.65)', accent: '#22d3ee' },
+  { id: 'sunset', label: 'Sonnenuntergang', bg: 'rgba(42,16,28,0.92)', text: '#fff1f2', border: 'rgba(251,146,60,0.6)', accent: '#fb923c' },
+  { id: 'emerald', label: 'Smaragd', bg: 'rgba(9,32,26,0.92)', text: '#ecfdf5', border: 'rgba(52,211,153,0.55)', accent: '#34d399' },
+  { id: 'gold', label: 'Gold Edition', bg: 'rgba(26,20,10,0.94)', text: '#fef3c7', border: 'rgba(251,191,36,0.65)', accent: '#fbbf24' },
+];
+
+export interface PopupTemplateDef {
+  id: PopupTemplateId;
+  label: string;
+  desc: string;
+  defaultText: string;
+  defaultSubtitle?: string;
+  xPct: number;
+  yPct: number;
+  fontSize: number;
+  duration: number;
+  animation: PopupAnimationId;
+  theme: PopupThemeId;
+  accentColor?: string;
+}
+
+export const POPUP_TEMPLATES: PopupTemplateDef[] = [
+  {
+    id: 'badge',
+    label: 'Badge',
+    desc: 'Kompaktes Label',
+    defaultText: 'HIGHLIGHT',
+    xPct: 50,
+    yPct: 80,
+    fontSize: 22,
+    duration: 3.2,
+    animation: 'pop',
+    theme: 'inverted',
+  },
+  {
+    id: 'lower-third',
+    label: 'Lower Third',
+    desc: 'Name & Rolle links unten',
+    defaultText: 'Max Mustermann',
+    defaultSubtitle: 'Creator · Vantech Studios',
+    xPct: 26,
+    yPct: 82,
+    fontSize: 22,
+    duration: 4.5,
+    animation: 'slide-left',
+    theme: 'glass-dark',
+    accentColor: '#f43f5e',
+  },
+  {
+    id: 'subscribe',
+    label: 'Abonnieren',
+    desc: 'YouTube Call-to-Action',
+    defaultText: 'ABONNIEREN',
+    defaultSubtitle: 'Glocke aktivieren',
+    xPct: 50,
+    yPct: 82,
+    fontSize: 20,
+    duration: 4.0,
+    animation: 'bounce',
+    theme: 'accent-red',
+  },
+  {
+    id: 'social',
+    label: 'Social Handle',
+    desc: '@username Einblendung',
+    defaultText: '@vantechstudios',
+    defaultSubtitle: 'Instagram · TikTok · X',
+    xPct: 24,
+    yPct: 16,
+    fontSize: 18,
+    duration: 4.0,
+    animation: 'slide-right',
+    theme: 'dark-box',
+    accentColor: '#38bdf8',
+  },
+  {
+    id: 'callout',
+    label: 'Callout / Tipp',
+    desc: 'Wichtiger Hinweis',
+    defaultText: 'Pro-Tipp',
+    defaultSubtitle: 'Hier klicken für mehr Details',
+    xPct: 72,
+    yPct: 24,
+    fontSize: 19,
+    duration: 3.8,
+    animation: 'pop',
+    theme: 'neon-cyan',
+  },
+  {
+    id: 'chapter',
+    label: 'Kapitel',
+    desc: 'Abschnitt-Titelkarte',
+    defaultText: 'Kapitel 01',
+    defaultSubtitle: 'Einleitung & Setup',
+    xPct: 50,
+    yPct: 50,
+    fontSize: 28,
+    duration: 3.0,
+    animation: 'fade',
+    theme: 'glass-dark',
+  },
+  {
+    id: 'breaking',
+    label: 'Eilmeldung',
+    desc: 'Markanter News-Banner',
+    defaultText: 'NEU',
+    defaultSubtitle: 'Großes Studio-Update ist live',
+    xPct: 50,
+    yPct: 86,
+    fontSize: 20,
+    duration: 4.5,
+    animation: 'slide-up',
+    theme: 'accent-red',
+  },
+  {
+    id: 'quote',
+    label: 'Zitat',
+    desc: 'Edle Zitat-Karte',
+    defaultText: '„Qualität steckt im Detail.“',
+    defaultSubtitle: '— Vantech Studios',
+    xPct: 50,
+    yPct: 52,
+    fontSize: 24,
+    duration: 4.5,
+    animation: 'fade',
+    theme: 'gold',
+  },
+  {
+    id: 'info-card',
+    label: 'Info-Karte',
+    desc: 'Fakten & Werte',
+    defaultText: '4K · 60 FPS',
+    defaultSubtitle: 'Hardware-beschleunigter Export',
+    xPct: 76,
+    yPct: 78,
+    fontSize: 20,
+    duration: 4.0,
+    animation: 'slide-right',
+    theme: 'dark-box',
+    accentColor: '#34d399',
+  },
+  {
+    id: 'countdown',
+    label: 'Teaser / Timer',
+    desc: 'Spannungselement',
+    defaultText: '00:03',
+    defaultSubtitle: 'GLEICH GEHTS LOS',
+    xPct: 50,
+    yPct: 48,
+    fontSize: 38,
+    duration: 3.0,
+    animation: 'zoom-pulse',
+    theme: 'sunset',
+  },
+  {
+    id: 'cta-pill',
+    label: 'Link / Promo',
+    desc: 'Link in Beschreibung',
+    defaultText: 'Link in der Beschreibung',
+    xPct: 50,
+    yPct: 84,
+    fontSize: 18,
+    duration: 4.0,
+    animation: 'slide-up',
+    theme: 'clean-white',
+  },
+  {
+    id: 'sticker',
+    label: 'Sticker',
+    desc: 'Verspieltes Akzent-Badge',
+    defaultText: 'WOAH!',
+    xPct: 78,
+    yPct: 22,
+    fontSize: 24,
+    duration: 2.4,
+    animation: 'bounce',
+    theme: 'emerald',
+  },
+];
+
+export const DEFAULT_AUDIO_FX: AudioFxSettings = {
+  pan: 0,
+  bass: 0,
+  mid: 0,
+  treble: 0,
+  pitch: 0,
+  compressor: false,
+  voiceEnhance: false,
+  highPass: false,
+  echo: 0,
+  reverb: 0,
+  preset: 'original',
+};
+
+export function resolveAudioFx(fx?: Partial<AudioFxSettings>): AudioFxSettings {
+  return { ...DEFAULT_AUDIO_FX, ...(fx ?? {}) };
+}
+
+export interface AudioFxPreset {
+  id: string;
+  label: string;
+  fx: Partial<AudioFxSettings>;
+}
+
+export const AUDIO_FX_PRESETS: AudioFxPreset[] = [
+  { id: 'original', label: 'Original', fx: { ...DEFAULT_AUDIO_FX } },
+  { id: 'podcast', label: 'Podcast', fx: { bass: 2.5, mid: 2, treble: 3, compressor: true, voiceEnhance: true, highPass: true, echo: 0, reverb: 0, pitch: 0 } },
+  { id: 'radio', label: 'Radio', fx: { bass: -3, mid: 5, treble: 2, compressor: true, highPass: true, echo: 0, reverb: 0.08, pitch: 0 } },
+  { id: 'bass-boost', label: 'Bass Boost', fx: { bass: 8, mid: -1, treble: 1, compressor: true, voiceEnhance: false, highPass: false, echo: 0, reverb: 0, pitch: 0 } },
+  { id: 'warm', label: 'Warm Kino', fx: { bass: 3, mid: 0, treble: -2, compressor: false, reverb: 0.22, echo: 0, highPass: false, pitch: 0 } },
+  { id: 'hall', label: 'Halle / Raum', fx: { bass: 1, mid: 0, treble: 1, reverb: 0.72, echo: 0.35, compressor: false, highPass: false, pitch: 0 } },
+  { id: 'echo', label: 'Echo-FX', fx: { echo: 0.65, reverb: 0.25, bass: 0, mid: 0, treble: 1, compressor: false, highPass: false, pitch: 0 } },
+  { id: 'deep', label: 'Tiefe Stimme', fx: { pitch: -3, bass: 3, mid: 1, treble: 0, compressor: true, highPass: false, echo: 0, reverb: 0.1 } },
 ];
 
 export const formatTimecode = (seconds: number): string => {

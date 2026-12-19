@@ -43,6 +43,7 @@ import type {
   FitMode,
 } from '../types';
 import { detectWebGL2Info } from '../utils/webglCompositor';
+import { ColorWheel } from './ColorWheel';
 
 type SettingsSection = 'hotkeys' | 'design' | 'layout' | 'workflow' | 'export';
 
@@ -491,7 +492,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        ...settings,
+                        design: {
+                          ...design,
+                          accent: 'custom',
+                          customAccentHex: design.customAccentHex || '#f43f5e',
+                        },
+                      })
+                    }
+                    className={`studio-surface flex items-center justify-between rounded-xl px-3.5 py-3 text-left transition-all cursor-pointer ${
+                      design.accent === 'custom' ? 'ring-1 ring-[var(--qc-accent)]' : 'hover:scale-[1.01]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span
+                        className="h-5 w-5 rounded-full shadow-[0_2px_8px_rgba(0,0,0,0.5)]"
+                        style={{
+                          background:
+                            design.accent === 'custom'
+                              ? design.customAccentHex || '#f43f5e'
+                              : 'conic-gradient(from 0deg, #f43f5e, #f59e0b, #10b981, #06b6d4, #6366f1, #d946ef, #f43f5e)',
+                        }}
+                      />
+                      <span className="text-xs font-semibold text-zinc-100">Farbrad (Eigen)</span>
+                    </div>
+                    {design.accent === 'custom' && <Check className="h-3.5 w-3.5 qc-accent-text" />}
+                  </button>
                 </div>
+
+                {design.accent === 'custom' && (
+                  <div className="studio-surface rounded-2xl p-4">
+                    <ColorWheel
+                      label="Eigene Akzentfarbe wählen"
+                      value={design.customAccentHex || '#f43f5e'}
+                      minLightness={0.32}
+                      maxLightness={0.74}
+                      onChange={(hex) =>
+                        onChange({
+                          ...settings,
+                          design: { ...design, accent: 'custom', customAccentHex: hex },
+                        })
+                      }
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Surface Theme */}
@@ -523,7 +571,62 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        ...settings,
+                        design: {
+                          ...design,
+                          surface: 'custom',
+                          customSurfaceHex: design.customSurfaceHex || '#121218',
+                        },
+                      })
+                    }
+                    className={`studio-surface flex items-center gap-3 rounded-xl px-4 py-3 text-left transition-all cursor-pointer sm:col-span-2 ${
+                      design.surface === 'custom' ? 'ring-1 ring-[var(--qc-accent)]' : 'hover:scale-[1.01]'
+                    }`}
+                  >
+                    <span
+                      className="flex h-9 w-12 shrink-0 items-center justify-center rounded-lg shadow-[inset_0_1px_4px_rgba(0,0,0,0.65)]"
+                      style={{
+                        background:
+                          design.surface === 'custom'
+                            ? design.customSurfaceHex || '#121218'
+                            : 'conic-gradient(from 0deg, #1e1b4b, #172554, #052e16, #3f2e10, #3f1528, #1e1b4b)',
+                      }}
+                    >
+                      <span
+                        className="h-5 w-7 rounded-sm shadow-md"
+                        style={{ backgroundColor: design.customSurfaceHex || '#121218' }}
+                      />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-zinc-100">Eigene Studio-Farbe (Farbrad)</div>
+                      <div className="text-[11px] text-zinc-400">
+                        Dunkler Grundton für Panels, Flächen und Kontrast-Tiefe.
+                      </div>
+                    </div>
+                    {design.surface === 'custom' && <Check className="h-4 w-4 shrink-0 qc-accent-text" />}
+                  </button>
                 </div>
+
+                {design.surface === 'custom' && (
+                  <div className="studio-surface rounded-2xl p-4">
+                    <ColorWheel
+                      label="Grundton der Studio-Oberfläche"
+                      value={design.customSurfaceHex || '#121218'}
+                      minLightness={0.04}
+                      maxLightness={0.2}
+                      onChange={(hex) =>
+                        onChange({
+                          ...settings,
+                          design: { ...design, surface: 'custom', customSurfaceHex: hex },
+                        })
+                      }
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Radius, Shadow & Scale */}

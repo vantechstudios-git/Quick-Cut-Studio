@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import type {
   AudioClip,
+  AudioFxSettings,
   EncoderAvailability,
   ExportSettings,
   FitMode,
@@ -106,8 +107,13 @@ function buildAssFileContent(
   const popupThemeStyles: Record<string, { primary: string; back: string; outline: string }> = {
     inverted: { primary: '&H000B0909', back: '&H00F5F4F4', outline: '&H00F5F4F4' },
     'dark-box': { primary: '&H00F5F4F4', back: '&H14120F0F', outline: '&H14120F0F' },
+    'glass-dark': { primary: '&H00F8F4F4', back: '&H521C1212', outline: '&H33FFFFFF' },
     'clean-white': { primary: '&H00271811', back: '&H00FFFFFF', outline: '&H00FFFFFF' },
-    'accent-red': { primary: '&H00FFFFFF', back: '&H002626DC', outline: '&H002626DC' },
+    'accent-red': { primary: '&H00FFFFFF', back: '&H00481DE1', outline: '&H00481DE1' },
+    'neon-cyan': { primary: '&H00FFFEEC', back: '&H1A241808', outline: '&H00EED322' },
+    sunset: { primary: '&H00F2F1FF', back: '&H141C102A', outline: '&H003C92FB' },
+    emerald: { primary: '&H00F5FDEC', back: '&H141A2009', outline: '&H0099D334' },
+    gold: { primary: '&H00C7F3FE', back: '&H100A141A', outline: '&H0024BFFB' },
   };
 
   const styles: string[] = [subStyleLine];
@@ -134,21 +140,32 @@ function buildAssFileContent(
       const x = Math.round((Math.max(-50, Math.min(150, p.xPct)) / 100) * width);
       const y = Math.round((Math.max(-50, Math.min(150, p.yPct)) / 100) * height);
       const fsPx = Math.max(14, Math.round((p.fontSize || 24) * scaleFactor));
+      const subFsPx = Math.max(11, Math.round(fsPx * 0.56));
       const fadeMs = Math.round(Math.min(0.6, p.animDuration || 0.35) * 1000);
       const styleName = popupThemeStyles[p.theme] ? `Pop_${p.theme}` : 'Pop_inverted';
 
       let tags = `\\pos(${x},${y})\\fs${fsPx}\\fad(${fadeMs},${fadeMs})`;
-      if (p.animation === 'pop') {
-        tags += `\\fscx70\\fscy70\\t(0,${Math.max(120, Math.round(fadeMs * 0.7))},\\fscx104\\fscy104)\\t(${Math.max(120, Math.round(fadeMs * 0.7))},${fadeMs},\\fscx100\\fscy100)`;
+      if (p.animation === 'pop' || p.animation === 'bounce') {
+        tags += `\\fscx70\\fscy70\\t(0,${Math.max(120, Math.round(fadeMs * 0.7))},\\fscx108\\fscy108)\\t(${Math.max(120, Math.round(fadeMs * 0.7))},${fadeMs},\\fscx100\\fscy100)`;
       } else if (p.animation === 'zoom-pulse') {
         tags += `\\fscx85\\fscy85\\t(0,${fadeMs},\\fscx100\\fscy100)`;
       } else if (p.animation === 'slide-up') {
-        const startY = y + Math.round(30 * scaleFactor);
+        const startY = y + Math.round(32 * scaleFactor);
         tags = `\\move(${x},${startY},${x},${y},0,${fadeMs})\\fs${fsPx}\\fad(${fadeMs},${fadeMs})`;
+      } else if (p.animation === 'slide-left') {
+        const startX = x - Math.round(48 * scaleFactor);
+        tags = `\\move(${startX},${y},${x},${y},0,${fadeMs})\\fs${fsPx}\\fad(${fadeMs},${fadeMs})`;
+      } else if (p.animation === 'slide-right') {
+        const startX = x + Math.round(48 * scaleFactor);
+        tags = `\\move(${startX},${y},${x},${y},0,${fadeMs})\\fs${fsPx}\\fad(${fadeMs},${fadeMs})`;
       }
 
+      const subLine = (p.subtitle ?? '').trim()
+        ? `\\N{\\fs${subFsPx}}${escapeAssText(p.subtitle!)}`
+        : '';
+
       events.push(
-        `Dialogue: 2,${formatAssTime(p.start)},${formatAssTime(p.end)},${styleName},,0,0,0,,{${tags}}${escapeAssText(p.text)}`
+        `Dialogue: 2,${formatAssTime(p.start)},${formatAssTime(p.end)},${styleName},,0,0,0,,{${tags}}${escapeAssText(p.text)}${subLine}`
       );
     }
   }
@@ -231,6 +248,53 @@ function getColorFilterChain(clip: VideoClip): string[] {
   if (vignette > 0.05) {
     const angle = (Math.PI / 5) * (0.4 + vignette * 0.6);
     filters.push(`vignette=angle=${angle.toFixed(3)}`);
+  }
+
+  return filters;
+}
+
+function buildAudioFxFilters(fx?: AudioFxSettings): string[] {
+  if (!fx) return [];
+  const filters: string[] = [];
+
+  if (fx.highPass) {
+    filters.push('highpass=f=90');
+  }
+  if (Math.abs(fx.bass || 0) >= 0.25) {
+    filters.push(`bass=g=${Math.max(-12, Math.min(12, fx.bass)).toFixed(1)}:f=120`);
+  }
+  if (Math.abs(fx.mid || 0) >= 0.25) {
+    filters.push(`equalizer=f=1200:t=q:w=1.2:g=${Math.max(-12, Math.min(12, fx.mid)).toFixed(1)}`);
+  }
+  if (Math.abs(fx.treble || 0) >= 0.25) {
+    filters.push(`treble=g=${Math.max(-12, Math.min(12, fx.treble)).toFixed(1)}:f=8000`);
+  }
+  if (fx.voiceEnhance) {
+    filters.push('equalizer=f=3200:t=q:w=1.4:g=3.5');
+  }
+  if (fx.compressor) {
+    filters.push('acompressor=threshold=-18dB:ratio=3:attack=15:release=180:makeup=2');
+  }
+  if (fx.pitch && Math.abs(fx.pitch) >= 1) {
+    const ratio = Math.pow(2, Math.max(-6, Math.min(6, fx.pitch)) / 12);
+    const inv = atempoChain(1 / ratio);
+    filters.push(`asetrate=${Math.round(48000 * ratio)}`);
+    filters.push('aresample=48000');
+    if (inv) filters.push(inv);
+  }
+  if ((fx.reverb || 0) > 0.05) {
+    const decay = Math.min(0.85, 0.25 + fx.reverb * 0.55).toFixed(2);
+    filters.push(`aecho=0.8:0.88:45|90:${decay}|${(Number(decay) * 0.65).toFixed(2)}`);
+  }
+  if ((fx.echo || 0) > 0.05) {
+    const decay = Math.min(0.8, 0.2 + fx.echo * 0.55).toFixed(2);
+    filters.push(`aecho=0.8:0.75:260|520:${decay}|${(Number(decay) * 0.55).toFixed(2)}`);
+  }
+  if (Math.abs(fx.pan || 0) >= 0.04) {
+    const p = Math.max(-1, Math.min(1, fx.pan));
+    const lGain = p <= 0 ? 1 : Math.max(0, 1 - p);
+    const rGain = p >= 0 ? 1 : Math.max(0, 1 + p);
+    filters.push(`pan=stereo|c0=${lGain.toFixed(3)}*c0|c1=${rGain.toFixed(3)}*c1`);
   }
 
   return filters;
@@ -559,6 +623,7 @@ export function buildRenderCommand(
       ...(tempo ? [tempo] : []),
       'aresample=48000',
       'aformat=sample_fmts=fltp:channel_layouts=stereo',
+      ...buildAudioFxFilters(clip.audioFx),
       `volume=${Math.max(0, Math.min(2, clip.volume ?? 1)).toFixed(3)}`,
       ...(fadeIn > 0.02 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`] : []),
       ...(fadeOut > 0.02 ? [`afade=t=out:st=${Math.max(0, dur - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`] : []),
@@ -584,6 +649,7 @@ export function buildRenderCommand(
       ...(tempo ? [tempo] : []),
       'aresample=48000',
       'aformat=sample_fmts=fltp:channel_layouts=stereo',
+      ...buildAudioFxFilters(clip.audioFx),
       `volume=${Math.max(0, Math.min(2, clip.volume ?? 1)).toFixed(3)}`,
       ...(fadeIn > 0.02 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`] : []),
       ...(fadeOut > 0.02 ? [`afade=t=out:st=${Math.max(0, dur - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`] : []),
