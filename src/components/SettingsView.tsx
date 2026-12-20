@@ -19,12 +19,14 @@ import {
   ACCENT_SPECS,
   DEFAULT_HOTKEYS,
   DEFAULT_SETTINGS,
+  DESIGN_STYLE_SPECS,
   formatHotkeyDisplay,
   HOTKEY_META,
   LAYOUT_PRESETS,
   serializeKeyboardEvent,
   SURFACE_SPECS,
   type AppSettings,
+  type DesignStyleId,
   type HotkeyAction,
   type PanelKey,
   type PlaybackEndBehavior,
@@ -55,6 +57,7 @@ interface SettingsViewProps {
   onClose: () => void;
   onResetAll: () => void;
   onNotify: (msg: string, kind?: 'info' | 'error') => void;
+  onThemeWoosh?: (label: string) => void;
 }
 
 const PANEL_LABELS: Record<PanelKey, { label: string; tone: string }> = {
@@ -132,6 +135,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onClose,
   onResetAll,
   onNotify,
+  onThemeWoosh,
 }) => {
   const [section, setSection] = useState<SettingsSection>('hotkeys');
   const [recordingAction, setRecordingAction] = useState<HotkeyAction | null>(null);
@@ -244,7 +248,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div
-      className={`flex min-h-0 flex-1 gap-3 overflow-hidden ${
+      className={`qc-settings-view flex min-h-0 flex-1 overflow-hidden ${
         isClosing ? 'qc-settings-exit' : 'qc-settings-enter'
       }`}
     >
@@ -466,6 +470,150 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
+              {/* 9 Visual Design Styles */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold text-zinc-200">Design-Stil (9 Themes)</h3>
+                  <span className="text-[10px] text-zinc-500">Alle Stile passen sich dynamisch an deine Hauptfarbe an</span>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  {DESIGN_STYLE_SPECS.map((st) => {
+                    const selected = design.style === st.id;
+                    const isEdgeToEdge =
+                      st.id === 'compact' || st.id === 'overprofessional' || st.id === 'macos';
+                    const previewRadius =
+                      st.id === 'square' || st.id === 'compact' || st.id === 'industrial' || st.id === 'overprofessional'
+                        ? 'rounded-none'
+                        : st.id === 'win11' || st.id === 'win7'
+                          ? 'rounded-md'
+                          : 'rounded-xl';
+                    const previewInnerRadius =
+                      st.id === 'square' || st.id === 'compact' || st.id === 'industrial' || st.id === 'overprofessional'
+                        ? 'rounded-none'
+                        : st.id === 'macos'
+                          ? 'rounded-full'
+                          : st.id === 'win11' || st.id === 'win7'
+                            ? 'rounded-[4px]'
+                            : 'rounded-lg';
+                    const previewShellStyle: React.CSSProperties =
+                      st.id === 'win7'
+                        ? {
+                            background:
+                              'linear-gradient(135deg, color-mix(in srgb, var(--qc-accent) 32%, #0c233a), #081320 60%, #102a44)',
+                            border: '1px solid rgba(255,255,255,0.42)',
+                            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.5)',
+                          }
+                        : st.id === 'futuristic'
+                          ? {
+                              background:
+                                'radial-gradient(circle at 20% 20%, color-mix(in srgb, var(--qc-accent) 26%, #070910), #070910)',
+                              border: '1px solid var(--qc-accent)',
+                              boxShadow: '0 0 12px var(--qc-accent-glow)',
+                              clipPath:
+                                'polygon(7px 0, 100% 0, 100% calc(100% - 7px), calc(100% - 7px) 100%, 0 100%, 0 7px)',
+                            }
+                          : st.id === 'industrial'
+                            ? {
+                                background: 'linear-gradient(180deg, #25282e, #15171b)',
+                                border: '2px solid #353942',
+                                borderTopColor: 'var(--qc-accent)',
+                              }
+                            : st.id === 'overprofessional'
+                              ? {
+                                  background: '#0d0d10',
+                                  border: '1px solid #26262c',
+                                }
+                              : st.id === 'win11'
+                                ? {
+                                    background:
+                                      'radial-gradient(ellipse at 25% 15%, color-mix(in srgb, var(--qc-accent) 28%, #151822), #101218)',
+                                    border: '1px solid rgba(255,255,255,0.12)',
+                                  }
+                                : st.id === 'macos'
+                                  ? {
+                                      background:
+                                        'linear-gradient(145deg, rgba(42,44,54,0.9), rgba(20,22,28,0.96))',
+                                      border: '1px solid rgba(255,255,255,0.14)',
+                                    }
+                                  : st.id === 'square'
+                                    ? {
+                                        background: '#0d0d12',
+                                        border: '1px solid color-mix(in srgb, var(--qc-accent) 45%, #333)',
+                                      }
+                                    : {
+                                        background: '#0d0d14',
+                                      };
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => {
+                          onChange({
+                            ...settings,
+                            design: { ...design, style: st.id as DesignStyleId },
+                          });
+                          onThemeWoosh?.(`Design: ${st.label}`);
+                        }}
+                        className={`studio-surface flex flex-col gap-2 rounded-xl p-3 text-left transition-all cursor-pointer ${
+                          selected ? 'ring-2 ring-[var(--qc-accent)]' : 'hover:scale-[1.01]'
+                        }`}
+                      >
+                        <div
+                          className={`flex h-12 w-full items-stretch overflow-hidden ${
+                            isEdgeToEdge ? 'gap-[1px] p-0' : 'gap-1.5 p-1.5'
+                          } ${previewRadius}`}
+                          style={previewShellStyle}
+                        >
+                          <div
+                            className={`h-full w-6 ${
+                              isEdgeToEdge ? 'bg-white/[0.08]' : 'bg-white/10'
+                            } ${isEdgeToEdge ? 'rounded-none' : previewInnerRadius}`}
+                          />
+                          <div
+                            className={`flex-1 h-full flex flex-col justify-between p-1.5 ${
+                              isEdgeToEdge ? 'bg-white/[0.04] rounded-none' : `bg-white/5 ${previewInnerRadius}`
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <div
+                                className={`h-1.5 w-10 ${st.id === 'macos' ? 'rounded-full' : 'rounded-[1px]'}`}
+                                style={{ backgroundColor: 'var(--qc-accent)' }}
+                              />
+                              {st.id === 'macos' && (
+                                <div className="flex gap-0.5">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-rose-400/90" />
+                                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400/90" />
+                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/90" />
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex gap-1">
+                              <div className={`h-2.5 flex-1 bg-white/15 ${previewInnerRadius}`} />
+                              <div
+                                className={`h-2.5 flex-1 opacity-85 ${previewInnerRadius}`}
+                                style={{ backgroundColor: 'var(--qc-accent)' }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-bold text-zinc-100">{st.label}</span>
+                              <span className="rounded bg-white/10 px-1 py-0.5 font-mono text-[9px] text-zinc-300">
+                                {st.badge}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-[10px] leading-snug text-zinc-400">{st.shortDesc}</p>
+                          </div>
+                          {selected && <Check className="h-4 w-4 shrink-0 qc-accent-text" />}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Accent Swatches */}
               <div className="space-y-2.5">
                 <h3 className="text-xs font-semibold text-zinc-200">Akzentfarbe</h3>
@@ -476,7 +624,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <button
                         key={acc.id}
                         type="button"
-                        onClick={() => onChange({ ...settings, design: { ...design, accent: acc.id } })}
+                        onClick={() => {
+                          onChange({ ...settings, design: { ...design, accent: acc.id } });
+                          onThemeWoosh?.(`Farbe: ${acc.label}`);
+                        }}
                         className={`studio-surface flex items-center justify-between rounded-xl px-3.5 py-3 text-left transition-all cursor-pointer ${
                           selected ? 'ring-1 ring-[var(--qc-accent)]' : 'hover:scale-[1.01]'
                         }`}
@@ -552,7 +703,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <button
                         key={sf.id}
                         type="button"
-                        onClick={() => onChange({ ...settings, design: { ...design, surface: sf.id } })}
+                        onClick={() => {
+                          onChange({ ...settings, design: { ...design, surface: sf.id } });
+                          onThemeWoosh?.(`Fläche: ${sf.label}`);
+                        }}
                         className={`studio-surface flex items-center gap-3 rounded-xl px-4 py-3 text-left transition-all cursor-pointer ${
                           selected ? 'ring-1 ring-[var(--qc-accent)]' : 'hover:scale-[1.01]'
                         }`}

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Camera,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -9,17 +11,21 @@ import {
   FileArchive,
   FileJson,
   FileWarning,
+  Film,
   FolderOpen,
   HardDrive,
   Loader2,
   Maximize2,
+  Mic,
   Minimize2,
   Minus,
   Pause,
   Play,
   Save,
   Settings,
+  Shuffle,
   SkipBack,
+  Sparkles,
   Square,
   Undo2,
   X,
@@ -36,14 +42,28 @@ import {
   POPUP_TEMPLATES,
   type PopupTemplateDef,
 } from './catalog';
+import { AudioMixer, type AudioMeterSnapshot } from './components/AudioMixer';
+import { CropZoomModal } from './components/CropZoomModal';
+import { EffectCreator } from './components/EffectCreator';
 import { ExportModal } from './components/ExportModal';
 import { Inspector, type InspectorTab } from './components/Inspector';
 import { MediaBin, type ActiveUpload } from './components/MediaBin';
-import { PreviewCanvas } from './components/PreviewCanvas';
+import { PreviewCanvas, type PreviewCanvasHandle } from './components/PreviewCanvas';
 import { ProjectImportModal } from './components/ProjectImportModal';
 import { SettingsView } from './components/SettingsView';
 import { SplashIntro } from './components/SplashIntro';
+import { StudioRecorder } from './components/StudioRecorder';
 import { Timeline } from './components/Timeline';
+import { TransitionCreator } from './components/TransitionCreator';
+import { WooshOverlay } from './components/WooshOverlay';
+import {
+  BUILTIN_EFFECTS,
+  BUILTIN_TRANSITIONS,
+  loadUserEffects,
+  loadUserTransitions,
+  saveUserEffects,
+  saveUserTransitions,
+} from './studioLibrary';
 import type { ProjectImportResult } from './types/projectImport';
 import {
   applyDesignCssVars,
@@ -59,14 +79,20 @@ import type {
   AspectRatioId,
   AudioClip,
   ClipAnimationType,
+  CropZoomSettings,
+  CustomEffectDef,
+  CustomTransitionDef,
   EncoderAvailability,
   FitMode,
   MediaAsset,
   PopupItem,
   ProjectState,
+  StudioMode,
   SubtitleItem,
   SubtitleStyleId,
   TimelineClip,
+  TimelineMarker,
+  TimelineMarkerColor,
   Track,
   TransitionType,
   VideoClip,
@@ -112,10 +138,10 @@ const makeVideoClip = (asset: MediaAsset, trackId: string, start: number, isOver
   kind: 'video',
   start: Math.round(start * 100) / 100,
   trimStart: 0,
-  trimEnd: Math.max(0.5, asset.duration),
+  trimEnd: Math.max(0.5, asset.type === 'image' ? (asset.duration > 0.5 ? asset.duration : 5) : asset.duration),
   speed: 1,
   volume: 1,
-  muted: isOverlay,
+  muted: asset.type === 'image' ? true : isOverlay,
   fadeInSec: 0,
   fadeOutSec: 0,
   xPct: isOverlay ? 80 : 50,
@@ -125,7 +151,7 @@ const makeVideoClip = (asset: MediaAsset, trackId: string, start: number, isOver
   opacity: 1,
   transitionIn: 'none',
   transitionDuration: 0.6,
-  animIn: isOverlay ? 'pop-bounce' : 'none',
+  animIn: asset.type === 'image' ? 'none' : isOverlay ? 'pop-bounce' : 'none',
   animOut: 'none',
   animDuration: 0.45,
   colorPreset: 'none',
@@ -204,9 +230,70 @@ export default function App() {
   const [externalImportOpen, setExternalImportOpen] = useState(false);
   const [reportViewOnly, setReportViewOnly] = useState(false);
   const [lastImportReport, setLastImportReport] = useState<ProjectImportResult | null>(null);
+  const [studioMode, setStudioMode] = useState<StudioMode>('cut');
+  const [studioMenuOpen, setStudioMenuOpen] = useState(false);
+  const [wooshState, setWooshState] = useState<{ key: number; label: string }>({ key: 0, label: '' });
+  const [userEffects, setUserEffects] = useState<CustomEffectDef[]>(() => loadUserEffects());
+  const [userTransitions, setUserTransitions] = useState<CustomTransitionDef[]>(() => loadUserTransitions());
+  const [cropZoomClipId, setCropZoomClipId] = useState<string | null>(null);
+  const [recorderOpen, setRecorderOpen] = useState(false);
+  const [mixerOpen, setMixerOpen] = useState(false);
+  const [masterVolume, setMasterVolume] = useState(1);
+  const [masterMuted, setMasterMuted] = useState(false);
+  const [capturingScreenshot, setCapturingScreenshot] = useState(false);
   const previewStageRef = useRef<HTMLDivElement | null>(null);
+  const previewRef = useRef<PreviewCanvasHandle | null>(null);
   const saveMenuRef = useRef<HTMLDivElement | null>(null);
+  const studioMenuRef = useRef<HTMLDivElement | null>(null);
   const projectFileInputRef = useRef<HTMLInputElement | null>(null);
+  const meterRef = useRef<AudioMeterSnapshot>({
+    left: 0,
+    right: 0,
+    spectrum: new Float32Array(32),
+    trackLevels: {},
+  });
+
+  const allEffects = useMemo(
+    () => [...userEffects, ...BUILTIN_EFFECTS],
+    [userEffects]
+  );
+  const allTransitions = useMemo(
+    () => [...userTransitions, ...BUILTIN_TRANSITIONS],
+    [userTransitions]
+  );
+
+  const triggerWoosh = useCallback((label: string) => {
+    setWooshState((prev) => ({ key: prev.key + 1, label }));
+  }, []);
+
+  const switchStudioMode = useCallback(
+    (next: StudioMode) => {
+      setStudioMenuOpen(false);
+      if (settingsOpen && !settingsClosing) {
+        setSettingsOpen(false);
+        setSettingsClosing(false);
+      }
+      if (next === studioMode) return;
+      setIsPlaying(false);
+      setStudioMode(next);
+      const label =
+        next === 'effects'
+          ? 'Quick Effects'
+          : next === 'transitions'
+            ? 'Quick Transitions'
+            : 'Quick Cut';
+      triggerWoosh(label);
+    },
+    [settingsClosing, settingsOpen, studioMode, triggerWoosh]
+  );
+
+  useEffect(() => {
+    saveUserEffects(userEffects);
+  }, [userEffects]);
+
+  useEffect(() => {
+    saveUserTransitions(userTransitions);
+  }, [userTransitions]);
 
   const isDesktop = useMemo(() => isDesktopApp(), []);
   const [isWinMaximized, setIsWinMaximized] = useState(false);
@@ -220,17 +307,20 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Close save menu on outside click
+  // Close save & studio menus on outside click
   useEffect(() => {
-    if (!saveMenuOpen) return;
+    if (!saveMenuOpen && !studioMenuOpen) return;
     const onClickOutside = (e: MouseEvent) => {
-      if (saveMenuRef.current && !saveMenuRef.current.contains(e.target as Node)) {
+      if (saveMenuOpen && saveMenuRef.current && !saveMenuRef.current.contains(e.target as Node)) {
         setSaveMenuOpen(false);
+      }
+      if (studioMenuOpen && studioMenuRef.current && !studioMenuRef.current.contains(e.target as Node)) {
+        setStudioMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', onClickOutside);
     return () => window.removeEventListener('mousedown', onClickOutside);
-  }, [saveMenuOpen]);
+  }, [saveMenuOpen, studioMenuOpen]);
 
   const togglePreviewFullscreen = useCallback(() => {
     const el = previewStageRef.current;
@@ -602,6 +692,7 @@ export default function App() {
           ...prev,
           tracks: remaining.map((t) => (orderMap.has(t.id) ? { ...t, order: orderMap.get(t.id)! } : t)),
           clips: prev.clips.filter((c) => c.trackId !== trackId),
+          popups: prev.popups.filter((p) => p.trackId !== trackId),
         };
       });
       setSelectedClipIds([]);
@@ -768,9 +859,9 @@ export default function App() {
             const nextMedia = [...prev.media, asset];
             if (prev.clips.length === 0 && settingsRef.current.workflow.autoPlaceFirstImport) {
               const targetTrack =
-                asset.type === 'video'
-                  ? prev.tracks.filter((t) => t.kind === 'video').sort((a, b) => a.order - b.order)[0]
-                  : prev.tracks.filter((t) => t.kind === 'audio').sort((a, b) => a.order - b.order)[0];
+                asset.type === 'audio'
+                  ? prev.tracks.filter((t) => t.kind === 'audio').sort((a, b) => a.order - b.order)[0]
+                  : prev.tracks.filter((t) => t.kind === 'video').sort((a, b) => a.order - b.order)[0];
               if (targetTrack) {
                 const autoClip =
                   asset.type === 'audio'
@@ -828,7 +919,7 @@ export default function App() {
           : undefined;
 
         if (!targetTrack) {
-          targetTrack = asset.type === 'video' ? videoTracks[0] : audioTracks[0];
+          targetTrack = asset.type === 'audio' ? audioTracks[0] : videoTracks[0];
         } else if (asset.type === 'audio' && targetTrack.kind === 'video') {
           const fallback = audioTracks.find((t) => !t.locked) ?? audioTracks[0];
           if (fallback) {
@@ -838,11 +929,11 @@ export default function App() {
         }
         if (!targetTrack) return prev;
 
-        if (asset.type === 'video' && targetTrack.kind === 'audio' && !asset.hasAudio) {
+        if ((asset.type === 'video' || asset.type === 'image') && targetTrack.kind === 'audio' && !asset.hasAudio) {
           const fallback = videoTracks.find((t) => !t.locked) ?? videoTracks[0];
           if (fallback) {
             targetTrack = fallback;
-            redirectedNote = `Clip ohne Tonspur – auf „${fallback.name}“ abgelegt.`;
+            redirectedNote = `${asset.type === 'image' ? 'Bild' : 'Clip ohne Tonspur'} – auf „${fallback.name}“ abgelegt.`;
           }
         }
 
@@ -916,6 +1007,7 @@ export default function App() {
 
       const demoPopup: PopupItem = {
         id: `pop_demo_${Date.now()}`,
+        trackId: 'v2',
         start: 1.5,
         end: 5.2,
         text: 'Quick Cut Studio',
@@ -1151,53 +1243,70 @@ export default function App() {
     setRenderVersion((v) => v + 1);
   }, [seekTo, snapshotHistory]);
 
-  const addPopup = useCallback((template?: PopupTemplateDef, startOverride?: number) => {
-    snapshotHistory();
-    const start = Math.round((startOverride !== undefined ? startOverride : playheadRef.current) * 100) / 100;
-    const item: PopupItem = template
-      ? {
-          id: `pop_${Date.now()}`,
-          start,
-          end: Math.round((start + template.duration) * 100) / 100,
-          text: template.defaultText,
-          subtitle: template.defaultSubtitle,
-          template: template.id,
-          accentColor: template.accentColor,
-          xPct: template.xPct,
-          yPct: template.yPct,
-          fontSize: template.fontSize,
-          animDuration: 0.4,
-          animation: template.animation,
-          theme: template.theme,
-        }
-      : {
-          id: `pop_${Date.now()}`,
-          start,
-          end: Math.round((start + 3.5) * 100) / 100,
-          text: 'Hinweis',
-          template: 'badge',
-          xPct: 50,
-          yPct: 78,
-          fontSize: 24,
-          animDuration: 0.4,
-          animation: 'pop',
-          theme: 'inverted',
-        };
-    setProject((prev) => ({ ...prev, popups: [...prev.popups, item] }));
-    setSelectedClipIds([]);
-    setSelectedSubtitleId(null);
-    setSelectedPopupId(item.id);
-    setInspectorTab('popups');
-    if (startOverride !== undefined) seekTo(start + 0.15);
-    setRenderVersion((v) => v + 1);
-  }, [seekTo, snapshotHistory]);
+  const addPopup = useCallback(
+    (template?: PopupTemplateDef, startOverride?: number, targetTrackId?: string) => {
+      snapshotHistory();
+      const start = Math.round((startOverride !== undefined ? startOverride : playheadRef.current) * 100) / 100;
+      const videoTracks = projectRef.current.tracks
+        .filter((t) => t.kind === 'video')
+        .sort((a, b) => b.order - a.order);
+      const requestedTrack = targetTrackId
+        ? videoTracks.find((t) => t.id === targetTrackId && !t.locked)
+        : undefined;
+      const resolvedTrack =
+        requestedTrack ?? videoTracks.find((t) => !t.locked) ?? videoTracks[0];
+
+      const item: PopupItem = template
+        ? {
+            id: `pop_${Date.now()}`,
+            trackId: resolvedTrack?.id,
+            start,
+            end: Math.round((start + template.duration) * 100) / 100,
+            text: template.defaultText,
+            subtitle: template.defaultSubtitle,
+            template: template.id,
+            accentColor: template.accentColor,
+            xPct: template.xPct,
+            yPct: template.yPct,
+            fontSize: template.fontSize,
+            animDuration: 0.4,
+            animation: template.animation,
+            theme: template.theme,
+          }
+        : {
+            id: `pop_${Date.now()}`,
+            trackId: resolvedTrack?.id,
+            start,
+            end: Math.round((start + 3.5) * 100) / 100,
+            text: 'Hinweis',
+            template: 'badge',
+            xPct: 50,
+            yPct: 78,
+            fontSize: 24,
+            animDuration: 0.4,
+            animation: 'pop',
+            theme: 'inverted',
+          };
+      setProject((prev) => ({ ...prev, popups: [...prev.popups, item] }));
+      setSelectedClipIds([]);
+      setSelectedSubtitleId(null);
+      setSelectedPopupId(item.id);
+      setInspectorTab('popups');
+      if (startOverride !== undefined) seekTo(start + 0.15);
+      setRenderVersion((v) => v + 1);
+      return resolvedTrack;
+    },
+    [seekTo, snapshotHistory]
+  );
 
   const handleDropTemplateOnTimeline = useCallback(
     (payload: TemplateDragPayload, ctx: { trackId?: string; clipId?: string; time: number }) => {
       if (payload.kind === 'popup') {
         const tpl = POPUP_TEMPLATES.find((p) => p.id === payload.id);
-        addPopup(tpl, ctx.time);
-        showToast(`Pop-up „${tpl?.label ?? payload.label}“ bei ${formatTimecode(ctx.time)} eingefügt.`);
+        const placedTrack = addPopup(tpl, ctx.time, ctx.trackId);
+        showToast(
+          `Pop-up „${tpl?.label ?? payload.label}“ auf „${placedTrack?.name ?? 'Videospur'}“ bei ${formatTimecode(ctx.time)} eingefügt.`
+        );
         return;
       }
 
@@ -1276,6 +1385,54 @@ export default function App() {
         return;
       }
 
+      if (payload.kind === 'effect') {
+        if (clip.kind !== 'video') {
+          showToast('Effekte können nur auf Video-Clips angewendet werden.', 'info');
+          return;
+        }
+        const def = allEffects.find((e) => e.id === payload.id);
+        if (!def) return;
+        const existing = clip.appliedEffects ?? [];
+        const nextInst = {
+          id: `afi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          effectId: def.id,
+          name: def.name,
+          enabled: true,
+          intensity: 1,
+        };
+        updateClip(clip.id, { appliedEffects: [...existing, nextInst] }, true);
+        setSelectedClipIds([clip.id]);
+        setSelectedPopupId(null);
+        setSelectedSubtitleId(null);
+        setInspectorTab('fx');
+        showToast(`Effekt „${def.name}“ angewendet.`);
+        return;
+      }
+
+      if (payload.kind === 'custom-transition') {
+        if (clip.kind !== 'video') {
+          showToast('Übergänge können nur auf Video-Clips angewendet werden.', 'info');
+          return;
+        }
+        const def = allTransitions.find((t) => t.id === payload.id);
+        if (!def) return;
+        updateClip(
+          clip.id,
+          {
+            customTransitionId: def.id,
+            transitionIn: 'fade',
+            transitionDuration: def.duration || 0.6,
+          },
+          true
+        );
+        setSelectedClipIds([clip.id]);
+        setSelectedPopupId(null);
+        setSelectedSubtitleId(null);
+        setInspectorTab('fx');
+        showToast(`Übergang „${def.name}“ angewendet.`);
+        return;
+      }
+
       if (payload.kind === 'audiofx') {
         const preset = AUDIO_FX_PRESETS.find((p) => p.id === payload.id);
         if (!preset) return;
@@ -1291,7 +1448,184 @@ export default function App() {
         showToast(`Audio-Preset „${preset.label}“ angewendet.`);
       }
     },
-    [addPopup, addSubtitleItem, selectedClipIds, showToast, updateClip]
+    [addPopup, addSubtitleItem, allEffects, allTransitions, selectedClipIds, showToast, updateClip]
+  );
+
+  const handleAddMarker = useCallback(
+    (time: number, color: TimelineMarkerColor, label: string) => {
+      snapshotHistory();
+      const marker: TimelineMarker = {
+        id: `mk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        time: Math.max(0, Math.round(time * 100) / 100),
+        color,
+        label: label.trim() || 'Markierung',
+      };
+      setProject((prev) => ({
+        ...prev,
+        markers: [...(prev.markers ?? []), marker],
+      }));
+      showToast(`Markierung „${marker.label}“ bei ${formatTimecode(marker.time)} gesetzt.`);
+    },
+    [showToast, snapshotHistory]
+  );
+
+  const handleUpdateMarker = useCallback((id: string, patch: Partial<TimelineMarker>) => {
+    setProject((prev) => ({
+      ...prev,
+      markers: (prev.markers ?? []).map((m) => (m.id === id ? { ...m, ...patch } : m)),
+    }));
+  }, []);
+
+  const handleDeleteMarker = useCallback(
+    (id: string) => {
+      snapshotHistory();
+      setProject((prev) => ({
+        ...prev,
+        markers: (prev.markers ?? []).filter((m) => m.id !== id),
+      }));
+    },
+    [snapshotHistory]
+  );
+
+  const handleCaptureScreenshot = useCallback(async () => {
+    if (capturingScreenshot) return;
+    if (!previewRef.current) return;
+    const shot = previewRef.current.captureScreenshot();
+    if (!shot) {
+      showToast('Kein Vorschaubild verfügbar.', 'error');
+      return;
+    }
+    setCapturingScreenshot(true);
+    try {
+      const res = await fetch('/api/media/screenshot', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dataUrl: shot.dataUrl,
+          width: shot.width,
+          height: shot.height,
+          name: `Screenshot_${formatTimecode(playheadRef.current).replace(/[:.]/g, '-')}.png`,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      const rawAsset = (data?.asset ?? data) as MediaAsset | undefined;
+      if (!res.ok || !rawAsset?.id || !rawAsset?.url) {
+        throw new Error(data?.error || 'Screenshot konnte nicht gespeichert werden.');
+      }
+      const asset = rawAsset;
+      const insertAt = Math.round(playheadRef.current * 100) / 100;
+      snapshotHistory();
+      setProject((prev) => {
+        const videoTracks = prev.tracks
+          .filter((t) => t.kind === 'video')
+          .sort((a, b) => a.order - b.order);
+        const overlayTrack = videoTracks.find((t) => t.order > 0 && !t.locked) ?? videoTracks[0];
+        if (!overlayTrack) {
+          return { ...prev, media: [...prev.media, asset] };
+        }
+        const stillClip = makeVideoClip(asset, overlayTrack.id, insertAt, false);
+        stillClip.trimEnd = 4;
+        return {
+          ...prev,
+          media: [...prev.media, asset],
+          clips: [...prev.clips, stillClip],
+        };
+      });
+      setRenderVersion((v) => v + 1);
+      showToast(`Screenshot (${shot.width}×${shot.height}) als Clip eingefügt.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Screenshot fehlgeschlagen.', 'error');
+    } finally {
+      setCapturingScreenshot(false);
+    }
+  }, [capturingScreenshot, showToast, snapshotHistory]);
+
+  const handleSaveCustomEffect = useCallback(
+    (def: CustomEffectDef) => {
+      setUserEffects((prev) => {
+        const idx = prev.findIndex((e) => e.id === def.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...def, isBuiltIn: false };
+          return next;
+        }
+        return [{ ...def, isBuiltIn: false }, ...prev];
+      });
+      setRenderVersion((v) => v + 1);
+    },
+    []
+  );
+
+  const handleDeleteCustomEffect = useCallback((id: string) => {
+    setUserEffects((prev) => prev.filter((e) => e.id !== id));
+    setRenderVersion((v) => v + 1);
+  }, []);
+
+  const handleSaveCustomTransition = useCallback((def: CustomTransitionDef) => {
+    setUserTransitions((prev) => {
+      const idx = prev.findIndex((t) => t.id === def.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...def, isBuiltIn: false };
+        return next;
+      }
+      return [{ ...def, isBuiltIn: false }, ...prev];
+    });
+    setRenderVersion((v) => v + 1);
+  }, []);
+
+  const handleDeleteCustomTransition = useCallback((id: string) => {
+    setUserTransitions((prev) => prev.filter((t) => t.id !== id));
+    setRenderVersion((v) => v + 1);
+  }, []);
+
+  const handleApplyEffectFromCreator = useCallback(
+    (def: CustomEffectDef) => {
+      const selId = selectedClipIds[0];
+      const clip = projectRef.current.clips.find((c): c is VideoClip => c.id === selId && c.kind === 'video');
+      if (!clip) {
+        showToast('Bitte zuerst einen Video-Clip im Schnittbereich auswählen.', 'info');
+        return;
+      }
+      handleSaveCustomEffect(def);
+      const nextInst = {
+        id: `afi_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        effectId: def.id,
+        name: def.name,
+        enabled: true,
+        intensity: 1,
+      };
+      updateClip(clip.id, { appliedEffects: [...(clip.appliedEffects ?? []), nextInst] }, true);
+      showToast(`Effekt „${def.name}“ auf „${clip.name}“ angewendet.`);
+      switchStudioMode('cut');
+      setInspectorTab('fx');
+    },
+    [handleSaveCustomEffect, selectedClipIds, showToast, switchStudioMode, updateClip]
+  );
+
+  const handleApplyTransitionFromCreator = useCallback(
+    (def: CustomTransitionDef) => {
+      const selId = selectedClipIds[0];
+      const clip = projectRef.current.clips.find((c): c is VideoClip => c.id === selId && c.kind === 'video');
+      if (!clip) {
+        showToast('Bitte zuerst einen Video-Clip im Schnittbereich auswählen.', 'info');
+        return;
+      }
+      handleSaveCustomTransition(def);
+      updateClip(
+        clip.id,
+        {
+          customTransitionId: def.id,
+          transitionIn: 'fade',
+          transitionDuration: def.duration || 0.6,
+        },
+        true
+      );
+      showToast(`Übergang „${def.name}“ auf „${clip.name}“ angewendet.`);
+      switchStudioMode('cut');
+      setInspectorTab('fx');
+    },
+    [handleSaveCustomTransition, selectedClipIds, showToast, switchStudioMode, updateClip]
   );
 
   const handleQuickApplyTemplate = useCallback(
@@ -1471,10 +1805,10 @@ export default function App() {
         setSnapping((s) => !s);
       } else if (matchesHotkey(e, hk.zoomIn)) {
         e.preventDefault();
-        setPxPerSec((z) => Math.min(200, z + 15));
+        setPxPerSec((z) => Math.min(600, Math.round(z * 1.25)));
       } else if (matchesHotkey(e, hk.zoomOut)) {
         e.preventDefault();
-        setPxPerSec((z) => Math.max(15, z - 15));
+        setPxPerSec((z) => Math.max(2, Math.round(z / 1.25)));
       } else if (matchesHotkey(e, hk.openExport)) {
         e.preventDefault();
         setExportOpen(true);
@@ -1563,7 +1897,7 @@ export default function App() {
       data-tauri-drag-region={isDesktop ? '' : undefined}
       onPointerDown={handleHeaderPointerDown}
       onDoubleClick={handleHeaderDoubleClick}
-      className="studio-panel flex h-13 shrink-0 items-center justify-between gap-4 px-4 select-none"
+      className="qc-header studio-panel flex h-13 shrink-0 items-center justify-between gap-4 px-4 select-none"
     >
       <div className="flex items-center gap-3.5 min-w-0">
         {/* Playful QC Logo Tile: morphs into a Settings Gear on hover & toggles SettingsView */}
@@ -1606,12 +1940,81 @@ export default function App() {
             )}
             <span className="qc-accent-dot absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full transition-transform duration-200 group-hover:scale-75" />
           </button>
-          <span
-            className="text-[15px] font-bold tracking-tight text-zinc-50 whitespace-nowrap"
-            style={{ fontFamily: 'var(--font-display)' }}
-          >
-            Quick Cut
-          </span>
+          <div ref={studioMenuRef} className="relative" data-no-drag="true">
+            <button
+              type="button"
+              onClick={() => setStudioMenuOpen((o) => !o)}
+              className="group flex items-center gap-1.5 rounded-lg px-2 py-1 text-left transition-colors hover:bg-white/8 cursor-pointer"
+              title="Studio wechseln (Quick Cut / Quick Effects / Quick Transitions)"
+            >
+              <span
+                className="text-[15px] font-bold tracking-tight text-zinc-50 whitespace-nowrap"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                {studioMode === 'effects'
+                  ? 'Quick Effects'
+                  : studioMode === 'transitions'
+                    ? 'Quick Transitions'
+                    : 'Quick Cut'}
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-zinc-400 transition-transform duration-150 ${
+                  studioMenuOpen ? 'rotate-180 qc-accent-text' : 'group-hover:text-zinc-200'
+                }`}
+              />
+            </button>
+
+            {studioMenuOpen && (
+              <div className="studio-popover absolute left-0 top-full z-[70] mt-2 w-64 rounded-2xl p-2 space-y-1">
+                <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                  Studio wechseln
+                </div>
+                {(
+                  [
+                    {
+                      id: 'cut' as StudioMode,
+                      title: 'Quick Cut',
+                      desc: 'Timeline, Schnitt, Audio & Color Grading',
+                      Icon: Film,
+                    },
+                    {
+                      id: 'effects' as StudioMode,
+                      title: 'Quick Effects',
+                      desc: 'Modularer Effekt-Baukasten mit Keyframes',
+                      Icon: Sparkles,
+                    },
+                    {
+                      id: 'transitions' as StudioMode,
+                      title: 'Quick Transitions',
+                      desc: 'Eigene Übergänge mit Live A→B Vorschau',
+                      Icon: Shuffle,
+                    },
+                  ] as const
+                ).map(({ id, title, desc, Icon }) => {
+                  const active = studioMode === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => switchStudioMode(id)}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                        active ? 'studio-btn-active' : 'hover:bg-white/6 text-zinc-200'
+                      }`}
+                    >
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white/6">
+                        <Icon className={`h-4 w-4 ${active ? 'qc-accent-text' : 'text-zinc-300'}`} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold leading-tight">{title}</div>
+                        <div className="truncate text-[10px] text-zinc-400">{desc}</div>
+                      </div>
+                      {active && <Check className="h-3.5 w-3.5 shrink-0 qc-accent-text" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 min-w-0">
@@ -1912,6 +2315,8 @@ export default function App() {
             media={project.media}
             uploads={uploads}
             isGeneratingDemo={isGeneratingDemo}
+            customEffects={allEffects}
+            customTransitions={allTransitions}
             onFilesSelected={handleFilesSelected}
             onAddMediaToTimeline={(asset) => addMediaToTimeline(asset)}
             onDeleteMedia={deleteMedia}
@@ -1925,6 +2330,8 @@ export default function App() {
             onQuickApplyTemplate={handleQuickApplyTemplate}
             onGenerateProxy={handleGenerateProxy}
             onDeleteProxy={handleDeleteProxy}
+            onOpenEffectCreator={() => switchStudioMode('effects')}
+            onOpenTransitionCreator={() => switchStudioMode('transitions')}
           />
         </div>
       );
@@ -2009,6 +2416,9 @@ export default function App() {
             }}
             onSelectPopup={setSelectedPopupId}
             onSelectSubtitle={setSelectedSubtitleId}
+            customEffects={allEffects}
+            onOpenCropZoom={(id) => setCropZoomClipId(id)}
+            onOpenEffectCreator={() => switchStudioMode('effects')}
           />
         </div>
       );
@@ -2016,14 +2426,14 @@ export default function App() {
 
     return (
       <main
-        className="flex min-w-0 flex-1 flex-col overflow-hidden"
-        style={{ gap: `${layout.panelGap}px` }}
+        className="qc-preview-col flex min-w-0 flex-1 flex-col overflow-hidden"
       >
         <div
           ref={previewStageRef}
           className="qc-preview-stage studio-panel min-h-0 flex-1 overflow-hidden"
         >
           <PreviewCanvas
+            ref={previewRef}
             project={project}
             playheadRef={playheadRef}
             isPlaying={isPlaying}
@@ -2048,11 +2458,16 @@ export default function App() {
             renderEngine={settings.workflow.renderEngine}
             isFullscreen={isPreviewFullscreen}
             onToggleFullscreen={togglePreviewFullscreen}
+            customEffects={allEffects}
+            customTransitions={allTransitions}
+            masterVolume={masterVolume}
+            masterMuted={masterMuted}
+            meterRef={meterRef}
           />
         </div>
 
         {layout.showTransport && (
-          <div className="studio-panel flex h-12 shrink-0 items-center justify-between px-4 select-none">
+          <div className="qc-transport studio-panel flex h-12 shrink-0 items-center justify-between px-4 select-none">
             <div className="studio-well rounded-lg px-2.5 py-1 font-mono text-xs tabular-nums text-zinc-400">
               <span ref={transportTimeRef} className="font-medium text-zinc-100">
                 {formatTimecode(playheadRef.current)}
@@ -2102,7 +2517,7 @@ export default function App() {
                 className={`ml-1 flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer ${
                   isPreviewFullscreen ? 'studio-btn-active' : 'studio-btn'
                 }`}
-                title={isPreviewFullscreen ? 'Vollbild beenden' : 'Vorschau im Vollbild'}
+                title={isPreviewFullscreen ? 'Vollbild beenden (Esc)' : 'Vorschau im Vollbild'}
                 aria-label={isPreviewFullscreen ? 'Vollbild beenden' : 'Vorschau im Vollbild'}
               >
                 {isPreviewFullscreen ? (
@@ -2113,25 +2528,65 @@ export default function App() {
               </button>
             </div>
 
-            {design.showShortcutHints ? (
-              <div className="hidden font-mono text-[10px] text-zinc-500 sm:block">
-                {formatHotkeyDisplay(hotkeys.playPause)} · {formatHotkeyDisplay(hotkeys.split)} Teilen · {formatHotkeyDisplay(hotkeys.razor)} Klinge
-              </div>
-            ) : (
-              <div className="hidden w-24 sm:block" />
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleCaptureScreenshot()}
+                disabled={capturingScreenshot}
+                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-50 cursor-pointer"
+                title="Screenshot in voller Projektauflösung auf die Timeline legen"
+                aria-label="Screenshot aufnehmen"
+              >
+                {capturingScreenshot ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Camera className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  setRecorderOpen(true);
+                }}
+                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer"
+                title="Eigene Audio-Aufnahme am Zeitstrahl starten"
+                aria-label="Audio-Aufnahme starten"
+              >
+                <Mic className="h-3.5 w-3.5 text-rose-400" />
+              </button>
+            </div>
           </div>
         )}
       </main>
     );
   };
 
+  const audioMixerNode = (
+    <AudioMixer
+      open={mixerOpen}
+      onToggleOpen={() => setMixerOpen((o) => !o)}
+      tracks={project.tracks}
+      masterVolume={masterVolume}
+      masterMuted={masterMuted}
+      onMasterVolumeChange={setMasterVolume}
+      onMasterMuteToggle={() => setMasterMuted((m) => !m)}
+      onTrackMuteToggle={(trackId) => {
+        const tr = project.tracks.find((t) => t.id === trackId);
+        if (tr) updateTrack(trackId, { muted: !tr.muted });
+      }}
+      meterRef={meterRef}
+      isPlaying={isPlaying}
+    />
+  );
+
   const timelineSection = layout.showTimeline ? (
     <div
-      className="w-full shrink-0"
+      className="qc-timeline-row flex w-full shrink-0"
       style={{ height: `${layout.timelineHeight}px` }}
     >
-      <Timeline
+      <div className="relative h-full min-w-0 flex-1">
+        <Timeline
         project={project}
         playheadRef={playheadRef}
         playheadLineRef={playheadLineRef}
@@ -2143,6 +2598,7 @@ export default function App() {
         razorMode={razorMode}
         setRazorMode={setRazorMode}
         selectedClipIds={selectedClipIds}
+        selectedPopupId={selectedPopupId}
         selectedSubtitleId={selectedSubtitleId}
         onSelectClip={selectClip}
         onSelectPopup={(id) => {
@@ -2164,6 +2620,23 @@ export default function App() {
         onSeek={seekTo}
         onSnapshotHistory={snapshotHistory}
         onUpdateClipsBatch={updateClipsBatch}
+        onUpdatePopup={(id, patch, rec) => {
+          if (rec) snapshotHistory();
+          setProject((prev) => ({
+            ...prev,
+            popups: prev.popups.map((p) => (p.id === id ? { ...p, ...patch } : p)),
+          }));
+          setRenderVersion((v) => v + 1);
+        }}
+        onDeletePopup={(id) => {
+          snapshotHistory();
+          setProject((prev) => ({
+            ...prev,
+            popups: prev.popups.filter((p) => p.id !== id),
+          }));
+          if (selectedPopupId === id) setSelectedPopupId(null);
+          setRenderVersion((v) => v + 1);
+        }}
         onUpdateTrack={updateTrack}
         onReorderTrack={reorderTrack}
         onDeleteTrack={deleteTrack}
@@ -2194,7 +2667,18 @@ export default function App() {
         }}
         onDropMediaOnTrack={handleDropMediaOnTrack}
         onDropTemplateOnTimeline={handleDropTemplateOnTimeline}
+        onAddMarker={handleAddMarker}
+        onUpdateMarker={handleUpdateMarker}
+        onDeleteMarker={handleDeleteMarker}
+        onOpenCropZoom={(clipId) => setCropZoomClipId(clipId)}
       />
+        {!mixerOpen && (
+          <div className="pointer-events-none absolute bottom-2.5 right-2.5 z-40">
+            {audioMixerNode}
+          </div>
+        )}
+      </div>
+      {mixerOpen && audioMixerNode}
     </div>
   ) : null;
 
@@ -2227,7 +2711,6 @@ export default function App() {
                 className={`qc-resize-gutter qc-resize-gutter-x ${
                   gutterPanel ? 'cursor-col-resize' : ''
                 }`}
-                style={{ width: `${layout.panelGap}px` }}
                 title={gutterPanel ? 'Ziehen, um Panel-Breite anzupassen' : undefined}
               />
             )}
@@ -2240,13 +2723,14 @@ export default function App() {
   return (
     <>
       <div
-        className={`flex h-screen w-screen flex-col overflow-hidden bg-[var(--qc-app-bg)] text-zinc-100 ${
+        className={`qc-app-shell flex h-screen w-screen flex-col overflow-hidden bg-[var(--qc-app-bg)] text-zinc-100 ${
           splashRevealing ? 'qc-ui-reveal' : ''
         }`}
-        style={{
-          padding: `${layout.panelGap}px`,
-          gap: `${layout.panelGap}px`,
-        }}
+        style={
+          {
+            '--qc-user-gap': `${layout.panelGap}px`,
+          } as React.CSSProperties
+        }
       >
         {layout.headerPosition === 'top' && headerBar}
 
@@ -2257,14 +2741,39 @@ export default function App() {
             isClosing={settingsClosing}
             onChange={setSettings}
             onClose={closeSettings}
+            onThemeWoosh={(label) => triggerWoosh(label)}
             onResetAll={() => {
               setSettings(structuredClone(DEFAULT_SETTINGS));
               setPxPerSec(DEFAULT_SETTINGS.workflow.defaultPxPerSec);
               setSnapping(DEFAULT_SETTINGS.workflow.defaultSnapping);
+              triggerWoosh('Standard-Design');
               showToast('Alle Einstellungen zurückgesetzt.');
             }}
             onNotify={showToast}
           />
+        ) : studioMode === 'effects' ? (
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            <EffectCreator
+              effects={allEffects}
+              onSaveEffect={handleSaveCustomEffect}
+              onDeleteEffect={handleDeleteCustomEffect}
+              onApplyToSelectedClip={handleApplyEffectFromCreator}
+              hasSelectedVideoClip={Boolean(selectedClip && selectedClip.kind === 'video')}
+              onNotify={(msg) => showToast(msg)}
+              previewImageUrl={project.media.find((m) => m.thumbnailUrl || m.type === 'image')?.thumbnailUrl ?? project.media.find((m) => m.type === 'image')?.url}
+            />
+          </div>
+        ) : studioMode === 'transitions' ? (
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            <TransitionCreator
+              transitions={allTransitions}
+              onSaveTransition={handleSaveCustomTransition}
+              onDeleteTransition={handleDeleteCustomTransition}
+              onApplyToSelectedClip={handleApplyTransitionFromCreator}
+              hasSelectedVideoClip={Boolean(selectedClip && selectedClip.kind === 'video')}
+              onNotify={(msg) => showToast(msg)}
+            />
+          </div>
         ) : layout.timelinePosition === 'top' ? (
           <div
             className={`flex min-h-0 flex-1 flex-col overflow-hidden ${
@@ -2277,7 +2786,6 @@ export default function App() {
                 onPointerDown={startTimelineResize}
                 data-dragging={draggingGutter === 'timeline' ? 'true' : undefined}
                 className="qc-resize-gutter qc-resize-gutter-y cursor-row-resize"
-                style={{ height: `${layout.panelGap}px` }}
                 title="Ziehen, um Timeline-Höhe anzupassen"
               />
             )}
@@ -2295,7 +2803,6 @@ export default function App() {
                 onPointerDown={startTimelineResize}
                 data-dragging={draggingGutter === 'timeline' ? 'true' : undefined}
                 className="qc-resize-gutter qc-resize-gutter-y cursor-row-resize"
-                style={{ height: `${layout.panelGap}px` }}
                 title="Ziehen, um Timeline-Höhe anzupassen"
               />
             )}
@@ -2328,7 +2835,20 @@ export default function App() {
           isReportViewOnly={reportViewOnly}
           onApplyImport={(importedProject, report) => {
             snapshotHistory();
-            setProject(importedProject);
+            const topVideoTrackId = importedProject.tracks
+              .filter((t) => t.kind === 'video')
+              .sort((a, b) => b.order - a.order)[0]?.id;
+            const normalizedProject: ProjectState = {
+              ...importedProject,
+              popups: importedProject.popups.map((p) => ({
+                ...p,
+                trackId:
+                  p.trackId && importedProject.tracks.some((t) => t.id === p.trackId && t.kind === 'video')
+                    ? p.trackId
+                    : topVideoTrackId,
+              })),
+            };
+            setProject(normalizedProject);
             setLastImportReport(report);
             setSelectedClipIds([]);
             setSelectedPopupId(null);
@@ -2342,17 +2862,71 @@ export default function App() {
           onJumpToTime={(timeSec) => seekTo(timeSec)}
         />
 
+        {/* Crop & Dynamic Zoom Modal */}
+        {(() => {
+          const czClip = cropZoomClipId
+            ? project.clips.find((c): c is VideoClip => c.id === cropZoomClipId && c.kind === 'video')
+            : undefined;
+          if (!czClip) return null;
+          const czAsset = project.media.find((m) => m.id === czClip.mediaId);
+          return (
+            <CropZoomModal
+              clip={czClip}
+              asset={czAsset}
+              onApply={(next: CropZoomSettings) => {
+                updateClip(czClip.id, { cropZoom: next }, true);
+                setCropZoomClipId(null);
+                showToast('Zuschneiden & Dynamischer Zoom angewendet.');
+              }}
+              onClose={() => setCropZoomClipId(null)}
+            />
+          );
+        })()}
+
+        {/* Studio Audio Recorder Modal */}
+        {recorderOpen && (
+          <StudioRecorder
+            playheadSec={playheadRef.current}
+            onRecorded={(asset, insertAtSec) => {
+              snapshotHistory();
+              setProject((prev) => {
+                const audioTracks = prev.tracks
+                  .filter((t) => t.kind === 'audio')
+                  .sort((a, b) => a.order - b.order);
+                const targetTrack = audioTracks.find((t) => !t.locked) ?? audioTracks[0];
+                const nextMedia = [...prev.media, asset];
+                if (!targetTrack) return { ...prev, media: nextMedia };
+                const newClip = makeAudioClip(asset, targetTrack.id, insertAtSec);
+                newClip.volume = 1;
+                newClip.fadeInSec = 0;
+                newClip.fadeOutSec = 0;
+                return { ...prev, media: nextMedia, clips: [...prev.clips, newClip] };
+              });
+              setRenderVersion((v) => v + 1);
+              showToast(`Aufnahme „${asset.name}“ bei ${formatTimecode(insertAtSec)} eingefügt.`);
+            }}
+            onClose={() => setRecorderOpen(false)}
+          />
+        )}
+
         {/* Soft Floating Toast */}
         {toast && (
           <div
-            className={`studio-popover fixed bottom-5 right-5 z-50 rounded-xl px-4 py-2.5 text-xs font-medium ${
-              toast.kind === 'error' ? 'text-rose-300' : 'text-zinc-100'
-            }`}
+            className={`studio-popover fixed z-50 rounded-xl px-4 py-2.5 text-xs font-medium ${
+              !settingsOpen && studioMode === 'cut' ? 'bottom-16 right-4' : 'bottom-5 right-5'
+            } ${toast.kind === 'error' ? 'text-rose-300' : 'text-zinc-100'}`}
           >
             {toast.msg}
           </div>
         )}
       </div>
+
+      {/* Smooth Woosh transition overlay for Studio & Theme switches */}
+      <WooshOverlay
+        triggerKey={wooshState.key}
+        label={wooshState.label}
+        reducedMotion={design.reducedMotion}
+      />
 
       {showSplash && (
         <SplashIntro

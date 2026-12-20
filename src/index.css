@@ -21,6 +21,7 @@
   --qc-accent-text: #fda4af;
   --qc-accent-glow: rgba(244, 63, 94, 0.36);
   --qc-accent-ring: rgba(244, 63, 94, 0.32);
+  --qc-border: rgba(255, 255, 255, 0.07);
   --qc-radius: 16px;
   --qc-shadow-alpha: 0.56;
 }
@@ -187,10 +188,50 @@
   color: var(--qc-accent-text);
 }
 
+/* ---- Workspace Layout Geometry (overridable per Design Style) ---- */
+.qc-app-shell {
+  padding: var(--qc-outer-pad, var(--qc-user-gap, 10px));
+  gap: var(--qc-panel-gap, var(--qc-user-gap, 10px));
+}
+
+.qc-preview-col,
+.qc-timeline-row,
+.qc-settings-view {
+  gap: var(--qc-panel-gap, var(--qc-user-gap, 10px));
+}
+
 .qc-resize-gutter {
   position: relative;
   flex-shrink: 0;
   transition: background-color 0.15s ease;
+}
+
+.qc-resize-gutter::before {
+  content: "";
+  position: absolute;
+  z-index: 20;
+}
+
+.qc-resize-gutter-x {
+  width: var(--qc-gutter-size, var(--qc-user-gap, 10px));
+}
+
+.qc-resize-gutter-x::before {
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  right: -3px;
+}
+
+.qc-resize-gutter-y {
+  height: var(--qc-gutter-size, var(--qc-user-gap, 10px));
+}
+
+.qc-resize-gutter-y::before {
+  left: 0;
+  right: 0;
+  top: -3px;
+  bottom: -3px;
 }
 
 .qc-resize-gutter::after {
@@ -574,4 +615,820 @@ html[data-reduced-motion="true"] *::after {
   background-color: rgba(244, 63, 94, 0.88);
   box-shadow: 0 6px 16px rgba(244, 63, 94, 0.38);
 }
+
+/* =========================================================================
+ *  9 DEEP, DISTINCT UI DESIGN STYLES (all wired dynamically to --qc-accent*)
+ * ========================================================================= */
+
+/* -------------------------------------------------------------------------
+ * 1. RUND — Soft borderless floating studio cards, airy generous gaps
+ * ------------------------------------------------------------------------- */
+html[data-design-style="round"] .qc-app-shell {
+  --qc-outer-pad: var(--qc-user-gap, 10px);
+  --qc-panel-gap: var(--qc-user-gap, 10px);
+  --qc-gutter-size: var(--qc-user-gap, 10px);
+}
+html[data-design-style="round"] .studio-panel {
+  border-radius: 22px;
+  border: none;
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, var(--qc-shadow-alpha)),
+    0 3px 10px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.02);
+}
+html[data-design-style="round"] .studio-btn,
+html[data-design-style="round"] .studio-btn-primary,
+html[data-design-style="round"] .studio-btn-active {
+  border-radius: 14px;
+}
+
+/* -------------------------------------------------------------------------
+ * 2. ECKIG — Swiss Geometric / Architectural 0px Sharp Precision Grid
+ * ------------------------------------------------------------------------- */
+html[data-design-style="square"] .qc-app-shell {
+  --qc-outer-pad: 6px;
+  --qc-panel-gap: 6px;
+  --qc-gutter-size: 6px;
+}
+html[data-design-style="square"] .studio-panel,
+html[data-design-style="square"] .studio-surface,
+html[data-design-style="square"] .studio-popover,
+html[data-design-style="square"] .studio-well,
+html[data-design-style="square"] .studio-btn,
+html[data-design-style="square"] .studio-btn-primary,
+html[data-design-style="square"] .studio-btn-active,
+html[data-design-style="square"] .qc-logo-tile,
+html[data-design-style="square"] .qc-win-btn,
+html[data-design-style="square"] input,
+html[data-design-style="square"] select,
+html[data-design-style="square"] button {
+  border-radius: 0px !important;
+}
+html[data-design-style="square"] .studio-panel {
+  border: 1px solid color-mix(in srgb, var(--qc-accent) 34%, rgba(255, 255, 255, 0.15));
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.58);
+}
+html[data-design-style="square"] .qc-header {
+  border-bottom: 2px solid var(--qc-accent);
+}
+html[data-design-style="square"] .studio-surface {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.5);
+}
+html[data-design-style="square"] .studio-well {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.55);
+}
+html[data-design-style="square"] .studio-btn {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.5);
+}
+html[data-design-style="square"] .studio-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--qc-accent) 70%, #ffffff 30%);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 color-mix(in srgb, var(--qc-accent) 38%, #000000);
+}
+html[data-design-style="square"] .studio-btn-active,
+html[data-design-style="square"] .studio-btn-primary {
+  border: 1px solid var(--qc-accent);
+  box-shadow: 3px 3px 0 color-mix(in srgb, var(--qc-accent) 42%, #000000);
+}
+html[data-design-style="square"] .studio-range::-webkit-slider-runnable-track {
+  border-radius: 0;
+  height: 4px;
+}
+html[data-design-style="square"] .studio-range::-webkit-slider-thumb {
+  border-radius: 0;
+  width: 10px;
+  height: 16px;
+  margin-top: -6px;
+  background: var(--qc-accent);
+  box-shadow: 2px 2px 0 #000000;
+}
+html[data-design-style="square"] .qc-resize-gutter::after {
+  border-radius: 0;
+}
+html[data-design-style="square"] *::-webkit-scrollbar-thumb {
+  border-radius: 0;
+}
+
+/* -------------------------------------------------------------------------
+ * 3. COMPACT — Edge-to-Edge Zero-Margin, Zero-Gap High-Density Power Editor
+ * ------------------------------------------------------------------------- */
+html[data-design-style="compact"] {
+  font-size: 90% !important;
+}
+html[data-design-style="compact"] .qc-app-shell {
+  --qc-outer-pad: 0px;
+  --qc-panel-gap: 0px;
+  --qc-gutter-size: 1px;
+  background-color: #060609;
+}
+html[data-design-style="compact"] .studio-panel {
+  border-radius: 0px !important;
+  border: none;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.065);
+}
+html[data-design-style="compact"] .qc-header {
+  height: 2.35rem !important;
+  padding-left: 0.5rem !important;
+  padding-right: 0.5rem !important;
+  gap: 0.5rem !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: none;
+}
+html[data-design-style="compact"] .qc-transport {
+  height: 2.2rem !important;
+  padding-left: 0.5rem !important;
+  padding-right: 0.5rem !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: none;
+}
+html[data-design-style="compact"] .qc-resize-gutter {
+  background-color: rgba(255, 255, 255, 0.09);
+}
+html[data-design-style="compact"] .qc-resize-gutter:hover,
+html[data-design-style="compact"] .qc-resize-gutter[data-dragging="true"] {
+  background-color: var(--qc-accent);
+}
+html[data-design-style="compact"] .qc-resize-gutter::after {
+  display: none;
+}
+html[data-design-style="compact"] .studio-surface,
+html[data-design-style="compact"] .studio-popover,
+html[data-design-style="compact"] .studio-well,
+html[data-design-style="compact"] .studio-btn,
+html[data-design-style="compact"] .studio-btn-primary,
+html[data-design-style="compact"] .studio-btn-active,
+html[data-design-style="compact"] .qc-logo-tile,
+html[data-design-style="compact"] .qc-win-btn {
+  border-radius: 3px !important;
+  box-shadow: none;
+}
+html[data-design-style="compact"] .studio-surface {
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+html[data-design-style="compact"] .studio-btn {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+html[data-design-style="compact"] .studio-btn:hover:not(:disabled),
+html[data-design-style="compact"] .studio-btn-primary:hover:not(:disabled) {
+  transform: none;
+}
+html[data-design-style="compact"] .studio-btn-active {
+  border: 1px solid var(--qc-accent);
+  box-shadow: none;
+}
+html[data-design-style="compact"] .qc-settings-view > aside {
+  width: 13.5rem !important;
+  padding: 0.5rem !important;
+}
+html[data-design-style="compact"] .qc-settings-view > section {
+  padding: 1rem !important;
+}
+html[data-design-style="compact"] .studio-range::-webkit-slider-runnable-track {
+  height: 4px;
+}
+html[data-design-style="compact"] .studio-range::-webkit-slider-thumb {
+  width: 10px;
+  height: 10px;
+  margin-top: -3px;
+}
+html[data-design-style="compact"] *::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+/* -------------------------------------------------------------------------
+ * 4. FUTURISTISCH — Sci-Fi Cyber-HUD Deck (Chamfered Panels + Grid + Glow)
+ * ------------------------------------------------------------------------- */
+html[data-design-style="futuristic"] .qc-app-shell {
+  --qc-outer-pad: 10px;
+  --qc-panel-gap: 10px;
+  --qc-gutter-size: 10px;
+  background-color: #05070d;
+  background-image:
+    radial-gradient(circle at 16% 0%, color-mix(in srgb, var(--qc-accent) 24%, transparent), transparent 42%),
+    radial-gradient(circle at 86% 100%, color-mix(in srgb, var(--qc-accent) 16%, transparent), transparent 44%),
+    linear-gradient(color-mix(in srgb, var(--qc-accent) 7%, rgba(255, 255, 255, 0.02)) 1px, transparent 1px),
+    linear-gradient(90deg, color-mix(in srgb, var(--qc-accent) 7%, rgba(255, 255, 255, 0.02)) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 26px 26px, 26px 26px;
+}
+html[data-design-style="futuristic"] .studio-panel {
+  border-radius: 2px !important;
+  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+  border: 1px solid color-mix(in srgb, var(--qc-accent) 58%, rgba(255, 255, 255, 0.14));
+  box-shadow:
+    0 0 24px color-mix(in srgb, var(--qc-accent) 20%, transparent),
+    inset 0 0 24px color-mix(in srgb, var(--qc-accent) 9%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--qc-accent) 55%, rgba(255, 255, 255, 0.35));
+  background:
+    repeating-linear-gradient(180deg, rgba(255, 255, 255, 0.015) 0px, rgba(255, 255, 255, 0.015) 1px, transparent 1px, transparent 4px),
+    linear-gradient(155deg, color-mix(in srgb, var(--qc-panel-bg) 86%, var(--qc-accent) 14%) 0%, rgba(7, 10, 18, 0.94) 100%);
+}
+html[data-design-style="futuristic"] .studio-surface {
+  border-radius: 2px !important;
+  border: 1px solid color-mix(in srgb, var(--qc-accent) 30%, rgba(255, 255, 255, 0.1));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--qc-surface-bg) 90%, var(--qc-accent) 10%), rgba(9, 13, 22, 0.9));
+}
+html[data-design-style="futuristic"] .studio-well {
+  border-radius: 2px !important;
+  border: 1px solid color-mix(in srgb, var(--qc-accent) 28%, rgba(255, 255, 255, 0.06));
+  background: rgba(4, 7, 14, 0.88);
+  box-shadow: inset 0 0 14px color-mix(in srgb, var(--qc-accent) 14%, #000000);
+}
+html[data-design-style="futuristic"] .studio-popover {
+  border-radius: 2px !important;
+  border: 1px solid var(--qc-accent);
+  box-shadow: 0 0 32px color-mix(in srgb, var(--qc-accent) 32%, rgba(0, 0, 0, 0.85));
+}
+html[data-design-style="futuristic"] .studio-btn,
+html[data-design-style="futuristic"] .studio-btn-primary,
+html[data-design-style="futuristic"] .studio-btn-active,
+html[data-design-style="futuristic"] .qc-logo-tile {
+  border-radius: 2px !important;
+  font-family: var(--font-mono);
+  letter-spacing: 0.04em;
+  border: 1px solid color-mix(in srgb, var(--qc-accent) 44%, rgba(255, 255, 255, 0.15));
+}
+html[data-design-style="futuristic"] .studio-btn {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--qc-accent) 12%, rgba(16, 22, 36, 0.9)), rgba(9, 13, 24, 0.94));
+}
+html[data-design-style="futuristic"] .studio-btn-primary,
+html[data-design-style="futuristic"] .studio-btn-active {
+  clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+  box-shadow:
+    0 0 18px color-mix(in srgb, var(--qc-accent) 55%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+html[data-design-style="futuristic"] .studio-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--qc-accent) 22%, #080c16);
+  border: 1px solid color-mix(in srgb, var(--qc-accent) 45%, transparent);
+}
+html[data-design-style="futuristic"] .studio-range::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 0;
+  transform: rotate(45deg);
+  margin-top: -5px;
+  background: var(--qc-accent);
+  box-shadow: 0 0 12px var(--qc-accent), 0 0 0 1px #ffffff;
+}
+html[data-design-style="futuristic"] .qc-resize-gutter::after {
+  background-color: color-mix(in srgb, var(--qc-accent) 60%, transparent);
+  box-shadow: 0 0 8px var(--qc-accent-glow);
+}
+
+/* -------------------------------------------------------------------------
+ * 5. WINDOWS 11 — Fluent Design Mica Acrylic, Top Light Bevel & Accent Bar
+ * ------------------------------------------------------------------------- */
+html[data-design-style="win11"] {
+  font-family: "Segoe UI Variable", "Segoe UI", "Plus Jakarta Sans", system-ui, sans-serif;
+}
+html[data-design-style="win11"] .qc-app-shell {
+  --qc-outer-pad: 7px;
+  --qc-panel-gap: 7px;
+  --qc-gutter-size: 7px;
+  background:
+    radial-gradient(ellipse 68% 54% at 18% 12%, color-mix(in srgb, var(--qc-accent) 30%, transparent), transparent 62%),
+    radial-gradient(ellipse 56% 52% at 88% 88%, rgba(56, 189, 248, 0.18), transparent 58%),
+    radial-gradient(ellipse 48% 44% at 55% 42%, rgba(99, 102, 241, 0.14), transparent 55%),
+    #14151c;
+}
+html[data-design-style="win11"] .studio-panel {
+  border-radius: 8px !important;
+  background: color-mix(in srgb, var(--qc-panel-bg) 74%, rgba(36, 38, 48, 0.56));
+  backdrop-filter: blur(28px) saturate(155%);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  border-top-color: rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+html[data-design-style="win11"] .studio-surface {
+  border-radius: 6px !important;
+  background: rgba(255, 255, 255, 0.048);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: none;
+}
+html[data-design-style="win11"] .studio-well {
+  border-radius: 5px !important;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1.5px solid rgba(255, 255, 255, 0.26);
+  box-shadow: none;
+}
+html[data-design-style="win11"] .studio-well:focus-within {
+  border-bottom-color: var(--qc-accent);
+}
+html[data-design-style="win11"] .studio-popover {
+  border-radius: 8px !important;
+  background: rgba(34, 36, 44, 0.88);
+  backdrop-filter: blur(32px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+html[data-design-style="win11"] .studio-btn,
+html[data-design-style="win11"] .studio-btn-primary,
+html[data-design-style="win11"] .studio-btn-active,
+html[data-design-style="win11"] .qc-logo-tile {
+  border-radius: 5px !important;
+}
+html[data-design-style="win11"] .studio-btn {
+  background: rgba(255, 255, 255, 0.062);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  border-top-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+html[data-design-style="win11"] .studio-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.095);
+  transform: none;
+}
+html[data-design-style="win11"] .studio-btn-active {
+  background: rgba(255, 255, 255, 0.085);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: 2.5px solid var(--qc-accent);
+  box-shadow: none;
+}
+html[data-design-style="win11"] .studio-btn-primary {
+  background: var(--qc-accent);
+  border: 1px solid color-mix(in srgb, var(--qc-accent) 75%, #ffffff 25%);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--qc-accent) 30%, transparent);
+}
+html[data-design-style="win11"] .studio-range::-webkit-slider-runnable-track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.2);
+  box-shadow: none;
+}
+html[data-design-style="win11"] .studio-range::-webkit-slider-thumb {
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  background: var(--qc-accent);
+  border: 4px solid #30323c;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+/* -------------------------------------------------------------------------
+ * 6. WINDOWS 7 — Authentic Aero Glass, Aurora Streaks & Glossy Horizon Buttons
+ * ------------------------------------------------------------------------- */
+html[data-design-style="win7"] {
+  font-family: "Segoe UI", "Plus Jakarta Sans", Tahoma, sans-serif;
+}
+html[data-design-style="win7"] .qc-app-shell {
+  --qc-outer-pad: 9px;
+  --qc-panel-gap: 8px;
+  --qc-gutter-size: 8px;
+  background:
+    linear-gradient(118deg, transparent 22%, rgba(255, 255, 255, 0.085) 26%, transparent 33%),
+    linear-gradient(124deg, transparent 58%, rgba(255, 255, 255, 0.06) 61%, transparent 67%),
+    radial-gradient(ellipse 80% 60% at 15% 15%, color-mix(in srgb, var(--qc-accent) 38%, #154370), transparent 60%),
+    radial-gradient(ellipse 70% 60% at 85% 90%, rgba(14, 165, 233, 0.3), transparent 58%),
+    linear-gradient(160deg, #0b1e34 0%, #071220 52%, #0c2238 100%);
+}
+html[data-design-style="win7"] .studio-panel {
+  border-radius: 7px !important;
+  background:
+    linear-gradient(132deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.04) 22%, transparent 23%),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--qc-accent) 18%, rgba(180, 215, 245, 0.18)) 0%,
+      rgba(16, 28, 44, 0.84) 30%,
+      rgba(10, 18, 30, 0.92) 100%
+    );
+  backdrop-filter: blur(20px) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.44);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.72),
+    0 12px 30px rgba(0, 0, 0, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.62),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+html[data-design-style="win7"] .qc-header {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.30) 0%,
+      color-mix(in srgb, var(--qc-accent) 24%, rgba(120, 180, 235, 0.18)) 49%,
+      rgba(10, 22, 38, 0.82) 50%,
+      rgba(14, 28, 46, 0.92) 100%
+    );
+}
+html[data-design-style="win7"] .studio-surface {
+  border-radius: 5px !important;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(18, 30, 48, 0.72) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+html[data-design-style="win7"] .studio-well {
+  border-radius: 4px !important;
+  background: rgba(5, 11, 20, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.78);
+}
+html[data-design-style="win7"] .studio-btn,
+html[data-design-style="win7"] .studio-btn-primary,
+html[data-design-style="win7"] .studio-btn-active,
+html[data-design-style="win7"] .qc-logo-tile {
+  border-radius: 4px !important;
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.34) 0%,
+    rgba(255, 255, 255, 0.12) 48%,
+    rgba(0, 0, 0, 0.22) 50%,
+    rgba(255, 255, 255, 0.08) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.58),
+    0 1px 4px rgba(0, 0, 0, 0.45);
+}
+html[data-design-style="win7"] .studio-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--qc-accent) 70%, #ffffff 30%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.72),
+    0 0 12px color-mix(in srgb, var(--qc-accent) 55%, rgba(125, 211, 252, 0.5));
+}
+html[data-design-style="win7"] .studio-btn-primary,
+html[data-design-style="win7"] .studio-btn-active {
+  background-color: var(--qc-accent);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.65);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.68),
+    0 0 14px var(--qc-accent-glow);
+}
+html[data-design-style="win7"] .studio-range::-webkit-slider-runnable-track {
+  height: 7px;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, #07101c 0%, #162a42 100%);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+html[data-design-style="win7"] .studio-range::-webkit-slider-thumb {
+  width: 14px;
+  height: 18px;
+  border-radius: 3px;
+  margin-top: -6px;
+  background: linear-gradient(180deg, #ffffff 0%, #c8dcf2 49%, #89afd6 51%, #d6e8f9 100%);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.6);
+}
+
+/* -------------------------------------------------------------------------
+ * 7. MACOS — Seamless Edge-to-Edge Apple Vibrancy, Hairlines & Pill Controls
+ * ------------------------------------------------------------------------- */
+html[data-design-style="macos"] {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Plus Jakarta Sans", sans-serif;
+}
+html[data-design-style="macos"] .qc-app-shell {
+  --qc-outer-pad: 0px;
+  --qc-panel-gap: 0px;
+  --qc-gutter-size: 1px;
+  background:
+    radial-gradient(circle at 12% 8%, color-mix(in srgb, var(--qc-accent) 26%, transparent), transparent 44%),
+    radial-gradient(circle at 86% 88%, rgba(56, 189, 248, 0.16), transparent 46%),
+    #111217;
+}
+html[data-design-style="macos"] .studio-panel {
+  border-radius: 0px !important;
+  background: rgba(28, 29, 36, 0.72);
+  backdrop-filter: blur(36px) saturate(180%);
+  border: none;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+}
+html[data-design-style="macos"] .qc-header {
+  height: 2.85rem !important;
+  background: rgba(36, 37, 45, 0.82);
+  border-bottom: 0.5px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.18);
+}
+html[data-design-style="macos"] .qc-preview-stage {
+  background: rgba(13, 14, 18, 0.92) !important;
+}
+html[data-design-style="macos"] .qc-transport {
+  height: 2.65rem !important;
+  background: rgba(30, 31, 38, 0.78);
+  border-top: 0.5px solid rgba(255, 255, 255, 0.11);
+}
+html[data-design-style="macos"] .qc-resize-gutter {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+html[data-design-style="macos"] .qc-resize-gutter:hover,
+html[data-design-style="macos"] .qc-resize-gutter[data-dragging="true"] {
+  background-color: var(--qc-accent);
+}
+html[data-design-style="macos"] .qc-resize-gutter::after {
+  display: none;
+}
+html[data-design-style="macos"] .studio-surface {
+  border-radius: 12px !important;
+  background: rgba(255, 255, 255, 0.055);
+  border: 0.5px solid rgba(255, 255, 255, 0.11);
+  box-shadow: none;
+}
+html[data-design-style="macos"] .studio-popover {
+  border-radius: 14px !important;
+  background: rgba(36, 37, 46, 0.84);
+  backdrop-filter: blur(40px) saturate(190%);
+  border: 0.5px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+html[data-design-style="macos"] .studio-well {
+  border-radius: 10px !important;
+  background: rgba(0, 0, 0, 0.28);
+  border: 0.5px solid rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+html[data-design-style="macos"] .studio-btn,
+html[data-design-style="macos"] .studio-btn-primary,
+html[data-design-style="macos"] .studio-btn-active {
+  border-radius: 9999px !important;
+}
+html[data-design-style="macos"] .studio-btn {
+  background: rgba(255, 255, 255, 0.085);
+  border: 0.5px solid rgba(255, 255, 255, 0.15);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+}
+html[data-design-style="macos"] .studio-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+  transform: none;
+}
+html[data-design-style="macos"] .studio-btn-active {
+  background: color-mix(in srgb, var(--qc-accent) 26%, rgba(255, 255, 255, 0.08));
+  border: 0.5px solid color-mix(in srgb, var(--qc-accent) 80%, #ffffff 20%);
+  box-shadow: none;
+}
+html[data-design-style="macos"] .studio-btn-primary {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--qc-accent) 86%, #ffffff 22%) 0%, var(--qc-accent-strong) 100%);
+  border: 0.5px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--qc-accent) 40%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.38);
+}
+html[data-design-style="macos"] .qc-win-btn {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px !important;
+  color: transparent;
+}
+html[data-design-style="macos"] .qc-win-btn:hover {
+  color: rgba(0, 0, 0, 0.72);
+  transform: none;
+}
+html[data-design-style="macos"] .qc-win-btn:nth-child(1) { background: #febc2e; }
+html[data-design-style="macos"] .qc-win-btn:nth-child(2) { background: #28c840; }
+html[data-design-style="macos"] .qc-win-btn.qc-win-close { background: #ff5f57; }
+html[data-design-style="macos"] .studio-range::-webkit-slider-runnable-track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.18);
+  box-shadow: none;
+}
+html[data-design-style="macos"] .studio-range::-webkit-slider-thumb {
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(0, 0, 0, 0.2);
+}
+
+/* -------------------------------------------------------------------------
+ * 8. INDUSTRIAL — Heavy Rack-Mount Machined Steel, Corner Rivets & Knurled Controls
+ * ------------------------------------------------------------------------- */
+html[data-design-style="industrial"] .qc-app-shell {
+  --qc-outer-pad: 8px;
+  --qc-panel-gap: 8px;
+  --qc-gutter-size: 8px;
+  background-color: #0e1012;
+  background-image:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.025) 0px,
+      rgba(255, 255, 255, 0.025) 6px,
+      transparent 6px,
+      transparent 14px
+    );
+}
+html[data-design-style="industrial"] .studio-panel {
+  border-radius: 3px !important;
+  background-image:
+    radial-gradient(circle at 8px 8px, rgba(255, 255, 255, 0.18) 1.5px, rgba(0, 0, 0, 0.75) 2.5px, transparent 3.5px),
+    radial-gradient(circle at calc(100% - 8px) 8px, rgba(255, 255, 255, 0.18) 1.5px, rgba(0, 0, 0, 0.75) 2.5px, transparent 3.5px),
+    radial-gradient(circle at 8px calc(100% - 8px), rgba(255, 255, 255, 0.18) 1.5px, rgba(0, 0, 0, 0.75) 2.5px, transparent 3.5px),
+    radial-gradient(circle at calc(100% - 8px) calc(100% - 8px), rgba(255, 255, 255, 0.18) 1.5px, rgba(0, 0, 0, 0.75) 2.5px, transparent 3.5px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.018) 0px, rgba(255, 255, 255, 0.018) 1px, transparent 1px, transparent 3px),
+    linear-gradient(180deg, #24272c 0%, #17191d 100%);
+  border: 2px solid #343941;
+  border-top: 3px solid var(--qc-accent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.72),
+    0 8px 18px rgba(0, 0, 0, 0.72);
+}
+html[data-design-style="industrial"] .studio-surface {
+  border-radius: 2px !important;
+  background: linear-gradient(180deg, #272b31 0%, #1d2025 100%);
+  border: 1px solid #3c424c;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 2px 6px rgba(0, 0, 0, 0.55);
+}
+html[data-design-style="industrial"] .studio-well {
+  border-radius: 2px !important;
+  background: #0d0f12;
+  border: 1px solid #2b2f36;
+  box-shadow: inset 0 3px 8px rgba(0, 0, 0, 0.85), 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+html[data-design-style="industrial"] .studio-btn,
+html[data-design-style="industrial"] .studio-btn-primary,
+html[data-design-style="industrial"] .studio-btn-active,
+html[data-design-style="industrial"] .qc-logo-tile {
+  border-radius: 2px !important;
+  font-family: var(--font-mono);
+  letter-spacing: 0.02em;
+}
+html[data-design-style="industrial"] .studio-btn {
+  border: 1px solid #454b55;
+  background: linear-gradient(180deg, #323740 0%, #20242a 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.55),
+    0 2px 4px rgba(0, 0, 0, 0.55);
+}
+html[data-design-style="industrial"] .studio-btn:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.78);
+}
+html[data-design-style="industrial"] .studio-btn-active {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--qc-accent) 28%, #252930), #1a1d22);
+  border: 1px solid var(--qc-accent);
+  box-shadow: inset 0 0 10px color-mix(in srgb, var(--qc-accent) 30%, transparent);
+}
+html[data-design-style="industrial"] .studio-btn-primary {
+  background: linear-gradient(180deg, var(--qc-accent) 0%, var(--qc-accent-strong) 100%);
+  border: 1px solid color-mix(in srgb, var(--qc-accent) 60%, #ffffff 40%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), inset 0 -2px 0 rgba(0, 0, 0, 0.45);
+}
+html[data-design-style="industrial"] .studio-range::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 1px;
+  background: #0a0c0e;
+  border: 1px solid #353a42;
+}
+html[data-design-style="industrial"] .studio-range::-webkit-slider-thumb {
+  width: 14px;
+  height: 20px;
+  border-radius: 2px;
+  margin-top: -7px;
+  background: repeating-linear-gradient(180deg, #545b66 0px, #545b66 2px, #252930 2px, #252930 4px);
+  border: 1px solid var(--qc-accent);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.8);
+}
+
+/* -------------------------------------------------------------------------
+ * 9. OVERPROFESSIONAL — Edge-to-Edge Calibrated Matte Broadcast Suite (DaVinci / Avid)
+ * ------------------------------------------------------------------------- */
+html[data-design-style="overprofessional"] {
+  font-size: 94% !important;
+}
+html[data-design-style="overprofessional"] .qc-app-shell {
+  --qc-outer-pad: 0px;
+  --qc-panel-gap: 2px;
+  --qc-gutter-size: 2px;
+  background: #08080a;
+}
+html[data-design-style="overprofessional"] .studio-panel {
+  border-radius: 0px !important;
+  background: #141417;
+  border: 1px solid #222227;
+  box-shadow: none;
+}
+html[data-design-style="overprofessional"] .qc-header {
+  height: 2.55rem !important;
+  background: #111114;
+  border-bottom: 1px solid #26262c;
+}
+html[data-design-style="overprofessional"] .qc-transport {
+  height: 2.4rem !important;
+  background: #111114;
+}
+html[data-design-style="overprofessional"] .qc-preview-stage {
+  background: #09090b !important;
+}
+html[data-design-style="overprofessional"] .qc-resize-gutter {
+  background: #08080a;
+}
+html[data-design-style="overprofessional"] .qc-resize-gutter:hover,
+html[data-design-style="overprofessional"] .qc-resize-gutter[data-dragging="true"] {
+  background: var(--qc-accent);
+}
+html[data-design-style="overprofessional"] .qc-resize-gutter::after {
+  display: none;
+}
+html[data-design-style="overprofessional"] .studio-surface {
+  border-radius: 2px !important;
+  background: #1a1a1e;
+  border: 1px solid #28282f;
+  box-shadow: none;
+}
+html[data-design-style="overprofessional"] .studio-popover {
+  border-radius: 2px !important;
+  background: #16161a;
+  border: 1px solid #303038;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.7);
+}
+html[data-design-style="overprofessional"] .studio-well {
+  border-radius: 2px !important;
+  background: #0b0b0d;
+  border: 1px solid #222228;
+  box-shadow: none;
+}
+html[data-design-style="overprofessional"] .studio-btn,
+html[data-design-style="overprofessional"] .studio-btn-primary,
+html[data-design-style="overprofessional"] .studio-btn-active,
+html[data-design-style="overprofessional"] .qc-logo-tile,
+html[data-design-style="overprofessional"] .qc-win-btn {
+  border-radius: 2px !important;
+  box-shadow: none;
+}
+html[data-design-style="overprofessional"] .studio-btn {
+  background: #1e1e23;
+  border: 1px solid #2f2f37;
+}
+html[data-design-style="overprofessional"] .studio-btn:hover:not(:disabled) {
+  background: #27272e;
+  border-color: #3f3f4a;
+  transform: none;
+}
+html[data-design-style="overprofessional"] .studio-btn-active {
+  background: color-mix(in srgb, var(--qc-accent) 16%, #1b1b20);
+  border: 1px solid var(--qc-accent);
+  color: var(--qc-accent-text);
+}
+html[data-design-style="overprofessional"] .studio-btn-primary {
+  background: var(--qc-accent-strong);
+  border: 1px solid var(--qc-accent);
+}
+html[data-design-style="overprofessional"] .studio-btn-primary:hover:not(:disabled) {
+  transform: none;
+}
+html[data-design-style="overprofessional"] .studio-range::-webkit-slider-runnable-track {
+  height: 2px;
+  border-radius: 0;
+  background: #34343e;
+  box-shadow: none;
+}
+html[data-design-style="overprofessional"] .studio-range::-webkit-slider-thumb {
+  width: 6px;
+  height: 14px;
+  border-radius: 1px;
+  margin-top: -6px;
+  background: var(--qc-accent);
+  box-shadow: none;
+}
+html[data-design-style="overprofessional"] *::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+html[data-design-style="overprofessional"] *::-webkit-scrollbar-thumb {
+  border-radius: 0;
+  background-color: #2f2f38;
+}
+
+/* =========================================================================
+ *  SMOOTH WOOSH TRANSITION OVERLAY (Studio Switch & Theme Switch)
+ * ========================================================================= */
+@keyframes qc-woosh-sweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(-120%, 0, 0) skewX(-18deg);
+  }
+  22% {
+    opacity: 0.92;
+  }
+  58% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(130%, 0, 0) skewX(-18deg);
+  }
+}
+
+@keyframes qc-woosh-flash {
+  0% {
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.22;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.qc-woosh-band {
+  animation: qc-woosh-sweep 0.56s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.qc-woosh-veil {
+  animation: qc-woosh-flash 0.48s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 

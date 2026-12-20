@@ -32,7 +32,32 @@ const MAX_SINGLE_TEXT_BYTES = 32 * 1024 * 1024; // 32 MiB
 const MAX_TOTAL_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 const ZIP_EMPTY_MAGIC = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
-const TEXT_EXTENSIONS = new Set(['.json', '.xml', '.tscproj', '.camproj', '.wve', '.ws', '.tlp', '.srt', '.txt']);
+const TEXT_EXTENSIONS = new Set([
+  '.json',
+  '.xml',
+  '.tscproj',
+  '.camproj',
+  '.wve',
+  '.ws',
+  '.wsp',
+  '.wsproj',
+  '.ves',
+  '.vep',
+  '.fproj',
+  '.tlp',
+  '.tl',
+  '.timeline',
+  '.proj',
+  '.project',
+  '.fcpxml',
+  '.edl',
+  '.dat',
+  '.cfg',
+  '.info',
+  '.srt',
+  '.vtt',
+  '.txt',
+]);
 
 interface ExtractedEmbeddedMedia {
   relPath: string;
@@ -233,26 +258,64 @@ function openZipEntries(
           return;
         }
 
-        // Text-readable project / metadata / subtitle files
+        // Text-readable project / metadata / subtitle files (including extensionless Filmora data files)
+        const isMediaBinary = /\.(jpg|jpeg|png|webp|gif|bmp|ico|pdf|mp4|mov|mkv|avi|mp3|wav|m4a|aac|ogg|flac|opus|dll|exe|so|dylib|bin|woff2?|ttf)$/i.test(lowerBase);
         const looksLikeText =
-          TEXT_EXTENSIONS.has(ext) ||
-          lowerBase === 'project_info.json' ||
-          lowerBase.endsWith('project.ws');
-        if (looksLikeText && entry.uncompressedSize <= MAX_SINGLE_TEXT_BYTES) {
+          !isMediaBinary &&
+          (TEXT_EXTENSIONS.has(ext) ||
+            ext === '' ||
+            lowerBase === 'project_info.json' ||
+            lowerBase.includes('project') ||
+            lowerBase.includes('timeline') ||
+            lowerBase.includes('media') ||
+            lowerBase.endsWith('project.ws'));
+        if (looksLikeText && entry.uncompressedSize > 0 && entry.uncompressedSize <= MAX_SINGLE_TEXT_BYTES) {
           readZipEntryBuffer(zip, entry, MAX_SINGLE_TEXT_BYTES)
             .then((buf) => {
               totalBytes += buf.length;
-              // Detect binary vs UTF-8 text (presence of lots of null bytes)
-              let nulls = 0;
-              const checkLen = Math.min(buf.length, 4096);
-              for (let i = 0; i < checkLen; i++) {
-                if (buf[i] === 0) nulls++;
-              }
-              if (checkLen > 0 && nulls / checkLen > 0.05) {
+              // Detect SQLite header
+              if (buf.length >= 16 && buf.subarray(0, 15).toString('ascii') === 'SQLite format 3') {
                 textEntries.push({ relPath, isBinary: true, size: buf.length });
+                zip.readEntry();
+                return;
+              }
+              // Detect UTF-16LE / UTF-16BE BOM and decode cleanly
+              let text: string | null = null;
+              if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+                text = buf.subarray(2).toString('utf16le');
+              } else if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+                const swapped = Buffer.from(buf.subarray(2));
+                swapped.swap16();
+                text = swapped.toString('utf16le');
               } else {
-                const text = buf.toString('utf8').replace(/^\uFEFF/, '');
-                textEntries.push({ relPath, textContent: text, size: buf.length });
+                let nulls = 0;
+                const checkLen = Math.min(buf.length, 4096);
+                for (let i = 0; i < checkLen; i++) {
+                  if (buf[i] === 0) nulls++;
+                }
+                if (!(checkLen > 0 && nulls / checkLen > 0.08)) {
+                  text = buf.toString('utf8').replace(/^\uFEFF/, '');
+                }
+              }
+
+              if (text !== null) {
+                // Only keep extensionless/generic .dat files if they look like JSON, XML, SRT or key=value text
+                const trimmed = text.trimStart();
+                const isExplicit = ['.json', '.xml', '.tscproj', '.camproj', '.srt', '.vtt', '.ws', '.fcpxml', '.wve', '.tlp'].includes(ext);
+                if (
+                  isExplicit ||
+                  trimmed.startsWith('{') ||
+                  trimmed.startsWith('[') ||
+                  trimmed.startsWith('<') ||
+                  trimmed.includes('-->') ||
+                  /"(tracks|clips|medias|media_list|timeline|file_path|resource_id|source_id)"/i.test(text.slice(0, 16000))
+                ) {
+                  textEntries.push({ relPath, textContent: text, size: buf.length });
+                } else if (/(timeline|project|ws_project|\.wve|\.tlp|\.vep)/i.test(relPath)) {
+                  textEntries.push({ relPath, isBinary: true, size: buf.length });
+                }
+              } else {
+                textEntries.push({ relPath, isBinary: true, size: buf.length });
               }
               zip.readEntry();
             })

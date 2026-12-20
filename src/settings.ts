@@ -29,10 +29,40 @@ export type AccentId = 'rose' | 'indigo' | 'teal' | 'amber' | 'sky' | 'violet' |
 export type SurfaceThemeId = 'midnight' | 'obsidian' | 'slate' | 'espresso' | 'custom';
 export type RadiusId = 'sharp' | 'studio' | 'soft';
 export type ShadowDepthId = 'subtle' | 'normal' | 'deep';
+export type DesignStyleId =
+  | 'round'
+  | 'square'
+  | 'compact'
+  | 'futuristic'
+  | 'win11'
+  | 'win7'
+  | 'macos'
+  | 'industrial'
+  | 'overprofessional';
 export type PanelKey = 'media' | 'preview' | 'inspector';
 export type PlaybackEndBehavior = 'stop-reset' | 'loop' | 'stop-end';
 
+export interface DesignStyleSpec {
+  id: DesignStyleId;
+  label: string;
+  shortDesc: string;
+  badge: string;
+}
+
+export const DESIGN_STYLE_SPECS: DesignStyleSpec[] = [
+  { id: 'round', label: 'Rund', shortDesc: 'Rahmenlose, schwebende Studio-Karten mit weichen Radien', badge: '22px' },
+  { id: 'square', label: 'Eckig', shortDesc: '0px Präzisionskanten, hartes Raster & Offset-Schatten', badge: '0px' },
+  { id: 'compact', label: 'Compact', shortDesc: 'Randlos ohne Außen- & Panel-Abstände, maximale Fläche', badge: '0px Gap' },
+  { id: 'futuristic', label: 'Futuristisch', shortDesc: 'Abgeschrägte HUD-Panels, Cyber-Grid & Neon-Leuchten', badge: 'HUD' },
+  { id: 'win11', label: 'Windows 11', shortDesc: 'Mica-Acryl, obere Lichtkanten & Fluent-Akzentlinien', badge: 'Fluent' },
+  { id: 'win7', label: 'Windows 7', shortDesc: 'Aero-Glas, Aurora-Backdrop & Glanz-Buttons', badge: 'Aero' },
+  { id: 'macos', label: 'MacOS', shortDesc: 'Randlose Vibrancy-Leisten, Hairlines & Pill-Controls', badge: 'Vibrancy' },
+  { id: 'industrial', label: 'Industrial', shortDesc: 'Gebürsteter Stahl, Ecknieten, Hardware-Tasten & Mono', badge: 'Rack' },
+  { id: 'overprofessional', label: 'Overprofessional', shortDesc: 'Randloses Mattgrau ohne Schatten à la DaVinci / Avid', badge: 'Broadcast' },
+];
+
 export interface DesignSettings {
+  style: DesignStyleId;
   accent: AccentId;
   customAccentHex?: string;
   surface: SurfaceThemeId;
@@ -129,6 +159,7 @@ export const DEFAULT_HOTKEYS: Record<HotkeyAction, string> = {
 export const DEFAULT_SETTINGS: AppSettings = {
   hotkeys: { ...DEFAULT_HOTKEYS },
   design: {
+    style: 'round',
     accent: 'rose',
     customAccentHex: '#f43f5e',
     surface: 'midnight',
@@ -490,6 +521,11 @@ export function applyDesignCssVars(design: DesignSettings): void {
   root.style.setProperty('--qc-shadow-alpha', String(shadowAlpha));
   root.style.fontSize = `${Math.round(design.uiScale * 100)}%`;
 
+  const validStyle: DesignStyleId = DESIGN_STYLE_SPECS.some((s) => s.id === design.style)
+    ? design.style
+    : 'round';
+  root.dataset.designStyle = validStyle;
+
   if (design.reducedMotion) {
     root.dataset.reducedMotion = 'true';
   } else {
@@ -515,6 +551,9 @@ export function loadAppSettings(): AppSettings {
     return {
       hotkeys: { ...DEFAULT_HOTKEYS, ...(parsed.hotkeys ?? {}) },
       design: {
+        style: DESIGN_STYLE_SPECS.some((s) => s.id === parsed.design?.style)
+          ? (parsed.design!.style as DesignStyleId)
+          : DEFAULT_SETTINGS.design.style,
         accent: parsed.design?.accent ?? DEFAULT_SETTINGS.design.accent,
         customAccentHex: parsed.design?.customAccentHex ?? DEFAULT_SETTINGS.design.customAccentHex,
         surface: parsed.design?.surface ?? DEFAULT_SETTINGS.design.surface,

@@ -1,4 +1,17 @@
-import type { ClipAnimationType, ClipKeyframe, KeyframeEasing, KeyframeProperty, PopupItem, TransitionType, VideoClip } from '../types';
+import type {
+  ClipAnimationType,
+  ClipKeyframe,
+  CropZoomRect,
+  CropZoomSettings,
+  CustomTransitionDef,
+  EffectLayer,
+  KeyframeEasing,
+  KeyframeProperty,
+  PopupItem,
+  TransitionType,
+  VideoClip,
+  VolumeKeyframe,
+} from '../types';
 
 export interface AnimTransform {
   offsetX: number; // fraction of canvas width
@@ -952,3 +965,498 @@ export function computePopupVisualState(popup: PopupItem, currentTime: number): 
 
   return { visibleText, opacity, scale, translateX, translateY };
 }
+
+/**
+ * Evaluates effective audio gain for a clip (supports smooth and hard-cut volume keyframes
+ * plus fadeInSec / fadeOutSec and clip base volume).
+ */
+export function evaluateVolumeKeyframes(
+  clip: { volume: number; muted: boolean; fadeInSec: number; fadeOutSec: number; volumeKeyframes?: VolumeKeyframe[] },
+  localTime: number,
+  clipDuration: number
+): number {
+  if (clip.muted) return 0;
+  let gain = Math.max(0, Math.min(2, Number.isFinite(clip.volume) ? clip.volume : 1));
+  const kfs = clip.volumeKeyframes;
+  if (kfs && kfs.length > 0) {
+    const sorted = [...kfs].sort((a, b) => a.time - b.time);
+    if (localTime <= sorted[0].time) {
+      gain = sorted[0].volume;
+    } else if (localTime >= sorted[sorted.length - 1].time) {
+      gain = sorted[sorted.length - 1].volume;
+    } else {
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const a = sorted[i];
+        const b = sorted[i + 1];
+        if (localTime >= a.time && localTime <= b.time) {
+          if (b.mode === 'cut') {
+            gain = a.volume;
+          } else if (b.mode === 'smooth') {
+            const span = Math.max(0.001, b.time - a.time);
+            const t = Math.max(0, Math.min(1, (localTime - a.time) / span));
+            const s = 0.5 - 0.5 * Math.cos(t * Math.PI);
+            gain = a.volume + (b.volume - a.volume) * s;
+          } else {
+            gain = a.volume;
+          }
+          break;
+        }
+      }
+    }
+  }
+  const safeDur = Math.max(0.05, clipDuration);
+  if (clip.fadeInSec > 0.01 && localTime < clip.fadeInSec) {
+    gain *= Math.max(0, Math.min(1, localTime / clip.fadeInSec));
+  }
+  if (clip.fadeOutSec > 0.01 && localTime > safeDur - clip.fadeOutSec) {
+    gain *= Math.max(0, Math.min(1, (safeDur - localTime) / clip.fadeOutSec));
+  }
+  return Math.max(0, Math.min(2, gain));
+}
+
+export function evaluateCropZoom(
+  cropZoom: CropZoomSettings | undefined,
+  localTime: number,
+  clipDuration: number
+): {
+  cropLeft: number;
+  cropRight: number;
+  cropTop: number;
+  cropBottom: number;
+  cropSoftness: number;
+  cornerRadius: number;
+  zoomRect: CropZoomRect | null;
+} {
+  if (!cropZoom || !cropZoom.enabled) {
+    return {
+      cropLeft: 0,
+      cropRight: 0,
+      cropTop: 0,
+      cropBottom: 0,
+      cropSoftness: 0,
+      cornerRadius: 0,
+      zoomRect: null,
+    };
+  }
+  let zoomRect: CropZoomRect | null = null;
+  if (cropZoom.dynamicZoomEnabled) {
+    const pRaw = clipDuration > 0.02 ? Math.max(0, Math.min(1, localTime / clipDuration)) : 0;
+    const t = applyKfEasing(pRaw, cropZoom.dynamicZoomEasing || 'ease-in-out');
+    const a = cropZoom.startBox;
+    const b = cropZoom.endBox;
+    zoomRect = {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+      w: Math.max(0.05, a.w + (b.w - a.w) * t),
+      h: Math.max(0.05, a.h + (b.h - a.h) * t),
+    };
+  }
+  return {
+    cropLeft: Math.max(0, Math.min(0.45, cropZoom.cropLeft || 0)),
+    cropRight: Math.max(0, Math.min(0.45, cropZoom.cropRight || 0)),
+    cropTop: Math.max(0, Math.min(0.45, cropZoom.cropTop || 0)),
+    cropBottom: Math.max(0, Math.min(0.45, cropZoom.cropBottom || 0)),
+    cropSoftness: Math.max(0, Math.min(1, cropZoom.cropSoftness || 0)),
+    cornerRadius: Math.max(0, Math.min(0.4, cropZoom.cornerRadius || 0)),
+    zoomRect,
+  };
+}
+
+export function evaluateEffectLayerIntensity(layer: EffectLayer, progress01: number): number {
+  if (!layer.enabled) return 0;
+  const base = Math.max(0, Math.min(1, layer.intensity));
+  const kfs = layer.keyframes;
+  if (!kfs || kfs.length === 0) return base;
+  const pct = Math.max(0, Math.min(100, progress01 * 100));
+  const sorted = [...kfs].sort((a, b) => a.timePct - b.timePct);
+  if (pct <= sorted[0].timePct) return base * sorted[0].value;
+  if (pct >= sorted[sorted.length - 1].timePct) return base * sorted[sorted.length - 1].value;
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (pct >= a.timePct && pct <= b.timePct) {
+      const span = Math.max(0.001, b.timePct - a.timePct);
+      const t = applyKfEasing((pct - a.timePct) / span, b.easing || 'ease-in-out');
+      return base * (a.value + (b.value - a.value) * t);
+    }
+  }
+  return base;
+}
+
+export function renderCustomTransitionFrame(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  def: CustomTransitionDef,
+  rawProgress: number,
+  drawFrom: (c: CanvasRenderingContext2D) => void,
+  drawTo: (c: CanvasRenderingContext2D) => void
+): void {
+  const p = Math.max(0, Math.min(1, rawProgress));
+  const e = applyKfEasing(p, def.easing || 'ease-in-out');
+  const peak = Math.sin(p * Math.PI);
+  const dir = def.direction || 'left';
+  const blurPx = peak * (def.blur || 0) * 22;
+  const shakeAmp = peak * (def.shake || 0) * 24;
+  const shakeX = shakeAmp > 0.2 ? Math.sin(p * 62.8) * shakeAmp : 0;
+  const shakeY = shakeAmp > 0.2 ? Math.cos(p * 47.1) * shakeAmp * 0.65 : 0;
+  const zoomBoost = peak * (def.zoom || 0) * 0.65;
+  const rotRad = (def.rotate || 0) * Math.PI * (p < 0.5 ? e * 2 : (1 - e) * -2) * 0.5;
+
+  const drawWithFx = (target: CanvasRenderingContext2D, fn: (c: CanvasRenderingContext2D) => void, extraX = 0, extraY = 0, extraScale = 1, extraRot = 0, alpha = 1) => {
+    target.save();
+    target.globalAlpha = Math.max(0, Math.min(1, alpha));
+    if (blurPx > 0.5) target.filter = `blur(${blurPx.toFixed(1)}px)`;
+    target.translate(w / 2 + extraX + shakeX, h / 2 + extraY + shakeY);
+    if (Math.abs(extraRot + rotRad) > 0.001) target.rotate(extraRot + rotRad);
+    const sc = extraScale + zoomBoost;
+    target.scale(sc, sc);
+    target.translate(-w / 2, -h / 2);
+    fn(target);
+    target.restore();
+  };
+
+  switch (def.base) {
+    case 'slide': {
+      const dx = dir === 'left' ? -w : dir === 'right' ? w : 0;
+      const dy = dir === 'up' ? -h : dir === 'down' ? h : 0;
+      drawWithFx(ctx, drawFrom, dx * e, dy * e, 1, 0, 1);
+      drawWithFx(ctx, drawTo, -dx * (1 - e), -dy * (1 - e), 1, 0, 1);
+      break;
+    }
+    case 'wipe': {
+      drawFrom(ctx);
+      ctx.save();
+      ctx.beginPath();
+      if (dir === 'right') ctx.rect(0, 0, w * e, h);
+      else if (dir === 'up') ctx.rect(0, h * (1 - e), w, h * e);
+      else if (dir === 'down') ctx.rect(0, 0, w, h * e);
+      else ctx.rect(w * (1 - e), 0, w * e, h);
+      ctx.clip();
+      drawWithFx(ctx, drawTo, 0, 0, 1, 0, def.softness > 0.3 ? Math.min(1, e * 1.4) : 1);
+      ctx.restore();
+      break;
+    }
+    case 'zoom': {
+      drawWithFx(ctx, drawFrom, 0, 0, 1 + e * (0.4 + def.zoom * 0.9), 0, 1 - e);
+      drawWithFx(ctx, drawTo, 0, 0, 0.72 + e * 0.28, 0, e);
+      break;
+    }
+    case 'spin': {
+      const spinAngle = (def.rotate || 0.7) * Math.PI * 1.4;
+      drawWithFx(ctx, drawFrom, 0, 0, 1 + e * 0.3, e * spinAngle, 1 - e);
+      drawWithFx(ctx, drawTo, 0, 0, 0.8 + e * 0.2, -(1 - e) * spinAngle, e);
+      break;
+    }
+    case 'swirl': {
+      const ang = (def.rotate || 0.8) * Math.PI * 2;
+      drawWithFx(ctx, drawFrom, 0, 0, Math.max(0.15, 1 - e * 0.65), e * ang, 1 - e);
+      drawWithFx(ctx, drawTo, 0, 0, 0.35 + e * 0.65, -(1 - e) * ang, e);
+      break;
+    }
+    case 'iris': {
+      drawFrom(ctx);
+      const maxR = Math.hypot(w / 2, h / 2) * 1.05;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, Math.max(1, e * maxR), 0, Math.PI * 2);
+      ctx.clip();
+      drawWithFx(ctx, drawTo);
+      ctx.restore();
+      if (def.glow > 0.05) {
+        ctx.save();
+        ctx.strokeStyle = def.glowColor || '#ffffff';
+        ctx.globalAlpha = peak * def.glow * 0.85;
+        ctx.lineWidth = Math.max(2, 18 * def.softness);
+        ctx.beginPath();
+        ctx.arc(w / 2, h / 2, Math.max(1, e * maxR), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      break;
+    }
+    case 'split': {
+      drawTo(ctx);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(-w * e * 0.52, 0, w * 0.5, h);
+      ctx.clip();
+      drawFrom(ctx);
+      ctx.restore();
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(w * 0.5 + w * e * 0.52, 0, w * 0.5, h);
+      ctx.clip();
+      drawFrom(ctx);
+      ctx.restore();
+      break;
+    }
+    case 'glitch': {
+      const fn = p < 0.5 ? drawFrom : drawTo;
+      fn(ctx);
+      const slices = 10;
+      const sh = h / slices;
+      for (let i = 0; i < slices; i++) {
+        const offset = Math.sin(p * 40 + i * 7.1) * peak * (w * 0.09) * (0.4 + def.shake);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, i * sh, w, sh + 1);
+        ctx.clip();
+        ctx.translate(offset, 0);
+        if (i % 2 === 0 && p > 0.25 && p < 0.75) drawTo(ctx);
+        else fn(ctx);
+        ctx.restore();
+      }
+      break;
+    }
+    case 'blur': {
+      drawWithFx(ctx, drawFrom, 0, 0, 1 + peak * 0.08, 0, 1 - e);
+      drawWithFx(ctx, drawTo, 0, 0, 1 + peak * 0.08, 0, e);
+      break;
+    }
+    case 'flash': {
+      if (p < 0.5) drawWithFx(ctx, drawFrom);
+      else drawWithFx(ctx, drawTo);
+      break;
+    }
+    case 'fade':
+    default: {
+      drawWithFx(ctx, drawFrom, 0, 0, 1, 0, 1 - e * 0.2);
+      drawWithFx(ctx, drawTo, 0, 0, 1, 0, e);
+      break;
+    }
+  }
+
+  // Luminous accent glow overlay
+  if (def.glow > 0.02 || def.base === 'flash') {
+    const glowAmt = def.base === 'flash' ? peak * Math.max(0.55, def.glow) : peak * def.glow * 0.7;
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = Math.max(0, Math.min(1, glowAmt));
+    const grad = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.hypot(w, h) * 0.55);
+    grad.addColorStop(0, def.glowColor || '#ffffff');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = def.base === 'flash' ? (def.glowColor || '#ffffff') : grad;
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+  }
+}
+
+/**
+ * Renders active modular Quick Effect layers onto a Canvas2D context (for both live PreviewCanvas
+ * and the EffectCreator preview stage).
+ */
+export function applyCustomEffectsOverlay(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  layers: EffectLayer[],
+  progress01: number,
+  globalIntensity = 1,
+  timeSec = 0
+): void {
+  const srcCanvas = ctx.canvas;
+  for (const layer of layers) {
+    if (!layer.enabled) continue;
+    const val = evaluateEffectLayerIntensity(layer, progress01) * globalIntensity;
+    if (val <= 0.01) continue;
+    const spd = layer.speed ?? 1;
+
+    switch (layer.type) {
+      case 'glow': {
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = Math.min(0.85, val * 0.65);
+        ctx.filter = `blur(${(10 + val * 18).toFixed(1)}px)`;
+        ctx.drawImage(srcCanvas, 0, 0, w, h);
+        if (layer.color && layer.color !== '#ffffff') {
+          ctx.filter = 'none';
+          ctx.globalAlpha = Math.min(0.35, val * 0.25);
+          ctx.fillStyle = layer.color;
+          ctx.fillRect(0, 0, w, h);
+        }
+        ctx.restore();
+        break;
+      }
+      case 'chromatic': {
+        const shift = Math.max(1, val * 12);
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = Math.min(0.45, val * 0.42);
+        ctx.drawImage(srcCanvas, -shift, 0, w, h);
+        ctx.drawImage(srcCanvas, shift, 0, w, h);
+        ctx.fillStyle = 'rgba(255,40,80,0.08)';
+        ctx.fillRect(-shift, 0, shift * 2, h);
+        ctx.restore();
+        break;
+      }
+      case 'glitch': {
+        const bands = Math.max(2, Math.round(3 + val * 6));
+        const bandH = h / (bands * 2.5);
+        for (let i = 0; i < bands; i++) {
+          const seed = Math.sin(timeSec * 14 * spd + i * 9.31);
+          if (Math.abs(seed) < 0.35) continue;
+          const y = ((Math.abs(Math.sin(timeSec * 6 * spd + i * 4.7)) * h) % Math.max(1, h - bandH));
+          const xOff = seed * val * w * 0.08;
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, y, w, bandH);
+          ctx.clip();
+          ctx.drawImage(srcCanvas, xOff, 0, w, h);
+          ctx.restore();
+        }
+        break;
+      }
+      case 'vignette': {
+        ctx.save();
+        const r = Math.hypot(w, h) * 0.52;
+        const grad = ctx.createRadialGradient(w / 2, h / 2, r * 0.3, w / 2, h / 2, r);
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(1, `rgba(0,0,0,${Math.min(0.95, val * 0.92).toFixed(3)})`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
+        break;
+      }
+      case 'blur': {
+        ctx.save();
+        ctx.filter = `blur(${(val * 12).toFixed(1)}px)`;
+        ctx.globalAlpha = Math.min(0.92, 0.35 + val * 0.6);
+        ctx.drawImage(srcCanvas, 0, 0, w, h);
+        ctx.restore();
+        break;
+      }
+      case 'contrast-pop': {
+        ctx.save();
+        ctx.filter = `contrast(${(1 + val * 0.55).toFixed(2)}) saturate(${(1 + val * 0.35).toFixed(2)})`;
+        ctx.drawImage(srcCanvas, 0, 0, w, h);
+        ctx.restore();
+        break;
+      }
+      case 'sharpen': {
+        ctx.save();
+        ctx.globalCompositeOperation = 'overlay';
+        ctx.globalAlpha = Math.min(0.32, val * 0.28);
+        ctx.filter = 'contrast(1.35)';
+        ctx.drawImage(srcCanvas, 0, 0, w, h);
+        ctx.restore();
+        break;
+      }
+      case 'hue-shift': {
+        ctx.save();
+        const deg = ((timeSec * 90 * spd + progress01 * 180) * val) % 360;
+        ctx.filter = `hue-rotate(${deg.toFixed(1)}deg)`;
+        ctx.drawImage(srcCanvas, 0, 0, w, h);
+        ctx.restore();
+        break;
+      }
+      case 'shake': {
+        const amp = val * 18;
+        const ox = Math.sin(timeSec * 29 * spd) * amp;
+        const oy = Math.cos(timeSec * 23 * spd) * amp * 0.7;
+        ctx.save();
+        ctx.drawImage(srcCanvas, ox - amp * 0.5, oy - amp * 0.5, w + amp, h + amp);
+        ctx.restore();
+        break;
+      }
+      case 'pulse': {
+        const s = 1 + Math.abs(Math.sin(timeSec * 4.5 * spd)) * val * 0.14;
+        ctx.save();
+        ctx.translate(w / 2, h / 2);
+        ctx.scale(s, s);
+        ctx.translate(-w / 2, -h / 2);
+        ctx.drawImage(srcCanvas, 0, 0, w, h);
+        ctx.restore();
+        break;
+      }
+      case 'zoom': {
+        const s = 1 + progress01 * val * 0.38;
+        ctx.save();
+        ctx.translate(w / 2, h / 2);
+        ctx.scale(s, s);
+        ctx.translate(-w / 2, -h / 2);
+        ctx.drawImage(srcCanvas, 0, 0, w, h);
+        ctx.restore();
+        break;
+      }
+      case 'flash': {
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        ctx.globalAlpha = Math.min(0.95, val * 0.85);
+        ctx.fillStyle = layer.color || '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
+        break;
+      }
+      case 'tint': {
+        ctx.save();
+        ctx.globalCompositeOperation = 'color';
+        ctx.globalAlpha = Math.min(0.85, val * 0.65);
+        ctx.fillStyle = layer.color || '#f43f5e';
+        ctx.fillRect(0, 0, w, h);
+        ctx.restore();
+        break;
+      }
+      case 'grain': {
+        ctx.save();
+        ctx.globalAlpha = Math.min(0.32, val * 0.25);
+        const count = Math.round(90 + val * 180);
+        for (let i = 0; i < count; i++) {
+          const rx = ((Math.sin(i * 12.9898 + timeSec * 19.3) * 43758.5453) % 1 + 1) % 1;
+          const ry = ((Math.sin(i * 78.233 + timeSec * 31.7) * 24634.6345) % 1 + 1) % 1;
+          ctx.fillStyle = i % 2 === 0 ? '#ffffff' : '#000000';
+          ctx.fillRect(rx * w, ry * h, 2, 2);
+        }
+        ctx.restore();
+        break;
+      }
+      case 'scanlines': {
+        ctx.save();
+        ctx.fillStyle = `rgba(0,0,0,${Math.min(0.55, val * 0.45).toFixed(3)})`;
+        for (let y = 0; y < h; y += 4) {
+          ctx.fillRect(0, y, w, 2);
+        }
+        ctx.restore();
+        break;
+      }
+      case 'pixelate': {
+        const block = Math.max(2, Math.round(2 + val * 18));
+        const sw = Math.max(12, Math.round(w / block));
+        const sh = Math.max(8, Math.round(h / block));
+        const small = document.createElement('canvas');
+        small.width = sw;
+        small.height = sh;
+        const sctx = small.getContext('2d');
+        if (sctx) {
+          sctx.drawImage(srcCanvas, 0, 0, sw, sh);
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(small, 0, 0, sw, sh, 0, 0, w, h);
+          ctx.restore();
+        }
+        break;
+      }
+      case 'posterize': {
+        ctx.save();
+        ctx.filter = `contrast(${(1 + val * 0.85).toFixed(2)}) saturate(${(1 + val * 0.4).toFixed(2)})`;
+        ctx.drawImage(srcCanvas, 0, 0, w, h);
+        ctx.restore();
+        break;
+      }
+      case 'mirror-h': {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(w / 2, 0, w / 2, h);
+        ctx.clip();
+        ctx.translate(w, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(srcCanvas, 0, 0, w, h);
+        ctx.restore();
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}
+

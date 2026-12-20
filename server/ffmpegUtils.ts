@@ -29,9 +29,14 @@ export const ALLOWED_MEDIA_EXTENSIONS = new Set([
   '.ogg',
   '.flac',
   '.opus',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
 ]);
 
 export const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.opus']);
+export const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 
 export const SAFE_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
 export const SAFE_FILE_RE = /^[a-zA-Z0-9._-]{1,160}$/;
@@ -174,28 +179,13 @@ export function needsBrowserProxy(ext: string, videoCodec: string, pixFmt: strin
 }
 
 export async function createThumbnail(inputPath: string, thumbPath: string, duration: number): Promise<boolean> {
-  const seekSec = Math.min(Math.max(0.1, duration * 0.15), 1.5);
-  const res = await runProcess(
-    'ffmpeg',
-    [
-      '-y',
-      '-hide_banner',
-      '-loglevel',
-      'error',
-      '-ss',
-      seekSec.toFixed(2),
-      '-i',
-      inputPath,
-      '-frames:v',
-      '1',
-      '-vf',
-      'scale=320:-2',
-      '-q:v',
-      '5',
-      thumbPath,
-    ],
-    15000
-  );
+  const args = ['-y', '-hide_banner', '-loglevel', 'error'];
+  if (duration > 0.15) {
+    const seekSec = Math.min(Math.max(0.1, duration * 0.15), 1.5);
+    args.push('-ss', seekSec.toFixed(2));
+  }
+  args.push('-i', inputPath, '-frames:v', '1', '-vf', 'scale=320:-2', '-q:v', '5', thumbPath);
+  const res = await runProcess('ffmpeg', args, 15000);
   return res.code === 0 && fs.existsSync(thumbPath);
 }
 

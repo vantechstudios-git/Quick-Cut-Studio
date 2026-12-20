@@ -185,10 +185,195 @@ export type ExportPresetId =
   | 'archive-master'
   | 'web-webm';
 
+export type StudioMode = 'cut' | 'effects' | 'transitions';
+
+export type ChromaKeyMode = 'green' | 'blue' | 'black' | 'custom';
+
+export interface ChromaKeySettings {
+  enabled: boolean;
+  mode: ChromaKeyMode;
+  colorHex: string;
+  similarity: number; // 0.01 .. 1.0
+  smoothness: number; // 0.0 .. 1.0
+  spillSuppression: number; // 0.0 .. 1.0
+  edgeFeather: number; // 0.0 .. 1.0
+  invertMask: boolean;
+  showMask: boolean;
+}
+
+export interface ColorWheelValues {
+  r: number; // -1 .. 1
+  g: number; // -1 .. 1
+  b: number; // -1 .. 1
+  master: number; // -1 .. 1
+}
+
+export interface ProColorGrade {
+  enabled: boolean;
+  exposure: number; // -2 .. 2
+  temperature: number; // -1 .. 1 (cool .. warm)
+  tint: number; // -1 .. 1 (green .. magenta)
+  highlights: number; // -1 .. 1
+  shadows: number; // -1 .. 1
+  whites: number; // -1 .. 1
+  blacks: number; // -1 .. 1
+  vibrance: number; // -1 .. 1
+  lift: ColorWheelValues;
+  gamma: ColorWheelValues;
+  gain: ColorWheelValues;
+  curveBlack: number; // 0 .. 0.45
+  curveMid: number; // 0.15 .. 0.85
+  curveWhite: number; // 0.55 .. 1.0
+}
+
+export interface CropZoomRect {
+  x: number; // 0 .. 1
+  y: number; // 0 .. 1
+  w: number; // 0.05 .. 1
+  h: number; // 0.05 .. 1
+}
+
+export interface CropZoomSettings {
+  enabled: boolean;
+  cropLeft: number; // 0 .. 0.45
+  cropRight: number; // 0 .. 0.45
+  cropTop: number; // 0 .. 0.45
+  cropBottom: number; // 0 .. 0.45
+  cropSoftness: number; // 0 .. 1
+  cornerRadius: number; // 0 .. 0.4
+  dynamicZoomEnabled: boolean;
+  dynamicZoomEasing: KeyframeEasing;
+  startBox: CropZoomRect;
+  endBox: CropZoomRect;
+}
+
+export type VolumeKeyframeMode = 'smooth' | 'cut';
+
+export interface VolumeKeyframe {
+  id: string;
+  time: number; // local clip time in seconds
+  volume: number; // 0 .. 2
+  mode: VolumeKeyframeMode;
+}
+
+export type TimelineMarkerColor =
+  | 'rose'
+  | 'amber'
+  | 'emerald'
+  | 'sky'
+  | 'violet'
+  | 'pink'
+  | 'cyan'
+  | 'lime'
+  | 'orange'
+  | 'zinc';
+
+export interface TimelineMarker {
+  id: string;
+  time: number;
+  color: TimelineMarkerColor;
+  label: string;
+}
+
+export type EffectLayerType =
+  | 'glow'
+  | 'chromatic'
+  | 'glitch'
+  | 'vignette'
+  | 'blur'
+  | 'sharpen'
+  | 'hue-shift'
+  | 'shake'
+  | 'pulse'
+  | 'zoom'
+  | 'flash'
+  | 'grain'
+  | 'tint'
+  | 'pixelate'
+  | 'posterize'
+  | 'scanlines'
+  | 'contrast-pop'
+  | 'mirror-h';
+
+export interface EffectLayerKeyframe {
+  id: string;
+  timePct: number; // 0 .. 100
+  value: number; // 0 .. 1
+  easing: KeyframeEasing;
+}
+
+export interface EffectLayer {
+  id: string;
+  type: EffectLayerType;
+  label: string;
+  enabled: boolean;
+  intensity: number; // 0 .. 1
+  color?: string;
+  speed?: number; // 0.1 .. 4
+  keyframes: EffectLayerKeyframe[];
+}
+
+export interface CustomEffectDef {
+  id: string;
+  name: string;
+  category: 'Kino' | 'Glow' | 'Glitch' | 'Retro' | 'Dynamik' | 'Farbe' | 'Eigenes';
+  description: string;
+  accentHex: string;
+  isBuiltIn?: boolean;
+  animation?: ClipAnimationType;
+  durationHint?: number;
+  layers: EffectLayer[];
+  createdAt: number;
+}
+
+export interface AppliedEffectInstance {
+  id: string;
+  effectId: string;
+  name: string;
+  intensity: number; // 0 .. 1
+  enabled: boolean;
+}
+
+export type CustomTransitionBase =
+  | 'fade'
+  | 'slide'
+  | 'wipe'
+  | 'zoom'
+  | 'spin'
+  | 'blur'
+  | 'flash'
+  | 'iris'
+  | 'split'
+  | 'glitch'
+  | 'swirl';
+
+export type CustomTransitionDirection = 'left' | 'right' | 'up' | 'down' | 'center';
+
+export interface CustomTransitionDef {
+  id: string;
+  name: string;
+  category: 'Sanft' | 'Dynamik' | 'Glitch' | 'Kino' | 'Licht' | 'Eigenes';
+  description: string;
+  accentHex: string;
+  isBuiltIn?: boolean;
+  base: CustomTransitionBase;
+  direction: CustomTransitionDirection;
+  easing: KeyframeEasing;
+  duration: number; // 0.2 .. 3.0
+  softness: number; // 0 .. 1
+  blur: number; // 0 .. 1
+  glow: number; // 0 .. 1
+  glowColor: string;
+  zoom: number; // 0 .. 1
+  rotate: number; // -1 .. 1
+  shake: number; // 0 .. 1
+  createdAt: number;
+}
+
 export interface MediaAsset {
   id: string;
   name: string;
-  type: 'video' | 'audio';
+  type: 'video' | 'audio' | 'image';
   mimeType: string;
   size: number;
   duration: number;
@@ -238,6 +423,7 @@ export interface VideoClip {
   opacity: number;
   transitionIn: TransitionType;
   transitionDuration: number;
+  customTransitionId?: string;
   animIn: ClipAnimationType;
   animOut: ClipAnimationType;
   animDuration: number;
@@ -255,7 +441,12 @@ export interface VideoClip {
   invert?: boolean;
   audioDetached?: boolean;
   keyframes?: ClipKeyframe[];
+  volumeKeyframes?: VolumeKeyframe[];
   audioFx?: AudioFxSettings;
+  chromaKey?: ChromaKeySettings;
+  proGrade?: ProColorGrade;
+  cropZoom?: CropZoomSettings;
+  appliedEffects?: AppliedEffectInstance[];
 }
 
 export interface AudioClip {
@@ -273,6 +464,7 @@ export interface AudioClip {
   fadeInSec: number;
   fadeOutSec: number;
   audioFx?: AudioFxSettings;
+  volumeKeyframes?: VolumeKeyframe[];
 }
 
 export type TimelineClip = VideoClip | AudioClip;
@@ -295,6 +487,7 @@ export interface SubtitleSettings {
 
 export interface PopupItem {
   id: string;
+  trackId?: string;
   start: number;
   end: number;
   text: string;
@@ -319,6 +512,7 @@ export interface ProjectState {
   subtitles: SubtitleSettings;
   popups: PopupItem[];
   media: MediaAsset[];
+  markers?: TimelineMarker[];
 }
 
 export interface ExportSettings {

@@ -2,9 +2,13 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  Crop,
   Diamond,
   Download,
+  Eye,
+  EyeOff,
   Film,
+  Layers,
   Music,
   Plus,
   RotateCcw,
@@ -37,13 +41,18 @@ import {
 } from '../catalog';
 import type {
   AudioFxSettings,
+  ChromaKeyMode,
+  ChromaKeySettings,
   ClipAnimationType,
   ClipKeyframe,
+  ColorWheelValues,
+  CustomEffectDef,
   KeyframeEasing,
   KeyframeProperty,
   PopupAnimationId,
   PopupItem,
   PopupThemeId,
+  ProColorGrade,
   ProjectState,
   SubtitleItem,
   SubtitleStyleId,
@@ -52,6 +61,12 @@ import type {
   TransitionType,
   VideoClip,
 } from '../types';
+import {
+  CHROMA_PRESET_COLORS,
+  DEFAULT_CHROMA_KEY,
+  DEFAULT_PRO_GRADE,
+} from '../studioLibrary';
+import { ColorWheel } from './ColorWheel';
 import {
   buildAutoKeyframePatch,
   COLOR_KF_PROPS,
@@ -99,6 +114,44 @@ interface InspectorProps {
   onDeletePopup: (id: string) => void;
   onSelectPopup: (id: string | null) => void;
   onSelectSubtitle: (id: string | null) => void;
+  customEffects?: CustomEffectDef[];
+  onOpenCropZoom?: (clipId: string) => void;
+  onOpenEffectCreator?: () => void;
+}
+
+function hexToRgbNorm(hex: string): { r: number; g: number; b: number } {
+  const clean = hex.replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return { r: 0.5, g: 0.5, b: 0.5 };
+  return {
+    r: parseInt(full.slice(0, 2), 16) / 255,
+    g: parseInt(full.slice(2, 4), 16) / 255,
+    b: parseInt(full.slice(4, 6), 16) / 255,
+  };
+}
+
+function rgbNormToHex(r: number, g: number, b: number): string {
+  const toH = (v: number) =>
+    Math.round(Math.max(0, Math.min(1, v)) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toH(r)}${toH(g)}${toH(b)}`;
+}
+
+function wheelToHex(w: ColorWheelValues): string {
+  const base = 0.5 + (w.master || 0) * 0.22;
+  return rgbNormToHex(base + w.r * 0.35, base + w.g * 0.35, base + w.b * 0.35);
+}
+
+function hexToWheel(hex: string, prevMaster: number): ColorWheelValues {
+  const { r, g, b } = hexToRgbNorm(hex);
+  const avg = (r + g + b) / 3;
+  return {
+    r: Math.max(-1, Math.min(1, (r - avg) * 2.8)),
+    g: Math.max(-1, Math.min(1, (g - avg) * 2.8)),
+    b: Math.max(-1, Math.min(1, (b - avg) * 2.8)),
+    master: prevMaster,
+  };
 }
 
 const KF_PROPS: Array<{ id: KeyframeProperty; label: string; unit: string; min: number; max: number; step: number }> = [
@@ -203,11 +256,15 @@ export const Inspector: React.FC<InspectorProps> = ({
   onDeletePopup,
   onSelectPopup,
   onSelectSubtitle,
+  customEffects = [],
+  onOpenCropZoom,
+  onOpenEffectCreator,
 }) => {
   const [transCat, setTransCat] = useState<TransitionCategory>('basis');
   const [kfProp, setKfProp] = useState<KeyframeProperty>('scale');
   const [kfEasing, setKfEasing] = useState<KeyframeEasing>('ease-in-out');
   const [showTemplates, setShowTemplates] = useState(true);
+  const [colorSubTab, setColorSubTab] = useState<'basic' | 'chroma' | 'pro'>('basic');
   const srtInputRef = useRef<HTMLInputElement | null>(null);
 
   const isVideo = selectedClip?.kind === 'video';
@@ -648,6 +705,17 @@ export const Inspector: React.FC<InspectorProps> = ({
                 onCommit={(speed) => onUpdateClip(vClip.id, { speed }, true)}
               />
             </div>
+
+            {onOpenCropZoom && (
+              <button
+                type="button"
+                onClick={() => onOpenCropZoom(vClip.id)}
+                className="studio-btn flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold text-zinc-100 hover:ring-1 hover:ring-[var(--qc-accent)] cursor-pointer"
+              >
+                <Crop className="h-3.5 w-3.5 text-[var(--qc-accent)]" />
+                Zuschneiden &amp; Dynamischer Zoom
+              </button>
+            )}
           </div>
         )}
 
@@ -942,7 +1010,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                         color: '#6366f1',
                       })
                     }
-                    onDragEnd={clearActiveDragPayload}
+                    onDragEnd={() => clearActiveDragPayload(60)}
                     onClick={() =>
                       onUpdateClip(vClip.id, { transitionIn: tr.id as TransitionType }, true)
                     }
@@ -1007,212 +1075,669 @@ export const Inspector: React.FC<InspectorProps> = ({
                 onChange={(animDuration) => onUpdateClip(vClip.id, { animDuration }, false)}
               />
             </div>
+
+            {/* Applied Quick Effects */}
+            <div className="studio-surface space-y-2.5 rounded-xl p-3">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
+                  <Layers className="h-3.5 w-3.5 text-[var(--qc-accent)]" />
+                  Angewendete Effekte ({vClip.appliedEffects?.length ?? 0})
+                </span>
+                {onOpenEffectCreator && (
+                  <button
+                    type="button"
+                    onClick={onOpenEffectCreator}
+                    className="studio-btn rounded-md px-2 py-0.5 text-[10px] font-semibold text-[var(--qc-accent)] cursor-pointer"
+                  >
+                    + Baukasten
+                  </button>
+                )}
+              </div>
+
+              {(vClip.appliedEffects?.length ?? 0) === 0 ? (
+                <p className="text-[11px] text-zinc-500">
+                  Ziehe einen Effekt aus dem Tab <b>Effekte</b> im Medienlager auf diesen Clip.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {(vClip.appliedEffects ?? []).map((inst) => {
+                    const fxDef = customEffects.find((f) => f.id === inst.effectId);
+                    return (
+                      <div key={inst.id} className="studio-well rounded-lg p-2 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: fxDef?.accentHex ?? 'var(--qc-accent)' }}
+                            />
+                            <span className="truncate text-[11px] font-semibold text-zinc-100">{inst.name}</span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = (vClip.appliedEffects ?? []).map((x) =>
+                                  x.id === inst.id ? { ...x, enabled: !x.enabled } : x
+                                );
+                                onUpdateClip(vClip.id, { appliedEffects: next }, true);
+                              }}
+                              className="text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                              title={inst.enabled ? 'Deaktivieren' : 'Aktivieren'}
+                            >
+                              {inst.enabled ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3 opacity-50" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = (vClip.appliedEffects ?? []).filter((x) => x.id !== inst.id);
+                                onUpdateClip(vClip.id, { appliedEffects: next }, true);
+                              }}
+                              className="text-zinc-500 hover:text-rose-400 cursor-pointer"
+                              title="Effekt entfernen"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                        <SliderRow
+                          label="Stärke"
+                          valueLabel={`${Math.round(inst.intensity * 100)}%`}
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={inst.intensity}
+                          onStart={onSnapshotHistory}
+                          onChange={(intensity) => {
+                            const next = (vClip.appliedEffects ?? []).map((x) =>
+                              x.id === inst.id ? { ...x, intensity } : x
+                            );
+                            onUpdateClip(vClip.id, { appliedEffects: next }, false);
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
-        {/* ---- FARBFILTER TAB (Video only — with inline color keyframes) ---- */}
+        {/* ---- FARBFILTER, CHROMA KEY & PRO GRADING TAB ---- */}
         {effectiveTab === 'color' && vClip && evaluated && (
           <div className="space-y-3">
-            {renderKeyframeNavBar(COLOR_KF_PROPS, 'Farb')}
-
-            <div className="studio-surface space-y-2.5 rounded-xl p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-zinc-100">Filter-Presets (12)</span>
+            {/* Sub-tab switcher */}
+            <div className="studio-well grid grid-cols-3 gap-0.5 rounded-xl p-1">
+              {(
+                [
+                  { id: 'basic', label: 'Basis' },
+                  { id: 'chroma', label: 'Chroma Key' },
+                  { id: 'pro', label: 'Pro Grading' },
+                ] as const
+              ).map((st) => (
                 <button
+                  key={st.id}
                   type="button"
-                  onClick={() =>
-                    onUpdateClip(
-                      vClip.id,
-                      {
-                        colorPreset: 'none',
-                        brightness: 0,
-                        contrast: 1,
-                        saturation: 1,
-                        sharpness: 0,
-                        vignette: 0,
-                        blur: 0,
-                        hue: 0,
-                        sepia: 0,
-                        flipH: false,
-                        flipV: false,
-                        invert: false,
-                      },
-                      true
-                    )
-                  }
-                  className="studio-btn rounded-lg px-2 py-1 text-[10px] font-semibold cursor-pointer"
+                  onClick={() => setColorSubTab(st.id)}
+                  className={`rounded-lg py-1.5 text-[10px] font-semibold transition-all cursor-pointer ${
+                    colorSubTab === st.id
+                      ? 'bg-[#242436] text-zinc-50 shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
+                      : 'text-zinc-500 hover:text-zinc-200'
+                  }`}
                 >
-                  Reset
+                  {st.label}
                 </button>
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {COLOR_PRESETS.map((preset) => (
+              ))}
+            </div>
+
+            {colorSubTab === 'basic' && (
+              <>
+                {renderKeyframeNavBar(COLOR_KF_PROPS, 'Farb')}
+
+                <div className="studio-surface space-y-2.5 rounded-xl p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-100">Filter-Presets (12)</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateClip(
+                          vClip.id,
+                          {
+                            colorPreset: 'none',
+                            brightness: 0,
+                            contrast: 1,
+                            saturation: 1,
+                            sharpness: 0,
+                            vignette: 0,
+                            blur: 0,
+                            hue: 0,
+                            sepia: 0,
+                            flipH: false,
+                            flipV: false,
+                            invert: false,
+                          },
+                          true
+                        )
+                      }
+                      className="studio-btn rounded-lg px-2 py-1 text-[10px] font-semibold cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {COLOR_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        draggable
+                        onDragStart={(e) =>
+                          setTemplateDragData(e, {
+                            kind: 'color',
+                            id: preset.id,
+                            label: preset.label,
+                            color: '#a78bfa',
+                          })
+                        }
+                        onDragEnd={() => clearActiveDragPayload(60)}
+                        onClick={() =>
+                          onUpdateClip(
+                            vClip.id,
+                            {
+                              colorPreset: preset.id,
+                              brightness: preset.brightness,
+                              contrast: preset.contrast,
+                              saturation: preset.saturation,
+                              sharpness: preset.sharpness,
+                              vignette: preset.vignette,
+                              sepia: preset.sepia ?? 0,
+                              hue: preset.hue ?? 0,
+                              blur: preset.blur ?? 0,
+                            },
+                            true
+                          )
+                        }
+                        className={`truncate rounded-lg px-2.5 py-2 text-left text-[11px] font-semibold cursor-grab active:cursor-grabbing ${
+                          vClip.colorPreset === preset.id ? 'studio-btn-active' : 'studio-btn'
+                        }`}
+                        title="Klicken oder auf einen Video-Clip ziehen"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="studio-surface space-y-3 rounded-xl p-3">
+                  <SliderRow
+                    label="Helligkeit"
+                    valueLabel={evaluated.brightness.toFixed(2)}
+                    min={-0.5}
+                    max={0.5}
+                    step={0.01}
+                    value={evaluated.brightness}
+                    onStart={onSnapshotHistory}
+                    onChange={(v) => updateAnimatedSlider('brightness', v)}
+                    kfState={getKeyframeState(vClip, clipLocalTime, 'brightness')}
+                    onToggleKf={() => toggleSingleKeyframe('brightness')}
+                  />
+                  <SliderRow
+                    label="Kontrast"
+                    valueLabel={evaluated.contrast.toFixed(2)}
+                    min={0.5}
+                    max={2.0}
+                    step={0.02}
+                    value={evaluated.contrast}
+                    onStart={onSnapshotHistory}
+                    onChange={(v) => updateAnimatedSlider('contrast', v)}
+                    kfState={getKeyframeState(vClip, clipLocalTime, 'contrast')}
+                    onToggleKf={() => toggleSingleKeyframe('contrast')}
+                  />
+                  <SliderRow
+                    label="Sättigung"
+                    valueLabel={evaluated.saturation.toFixed(2)}
+                    min={0}
+                    max={2.5}
+                    step={0.02}
+                    value={evaluated.saturation}
+                    onStart={onSnapshotHistory}
+                    onChange={(v) => updateAnimatedSlider('saturation', v)}
+                    kfState={getKeyframeState(vClip, clipLocalTime, 'saturation')}
+                    onToggleKf={() => toggleSingleKeyframe('saturation')}
+                  />
+                  <SliderRow
+                    label="Farbton"
+                    valueLabel={`${Math.round(vClip.hue ?? 0)}°`}
+                    min={-180}
+                    max={180}
+                    step={1}
+                    value={vClip.hue ?? 0}
+                    onStart={onSnapshotHistory}
+                    onChange={(hue) => onUpdateClip(vClip.id, { hue }, false)}
+                  />
+                  <SliderRow
+                    label="Sepia"
+                    valueLabel={`${Math.round((vClip.sepia ?? 0) * 100)}%`}
+                    min={0}
+                    max={1.0}
+                    step={0.02}
+                    value={vClip.sepia ?? 0}
+                    onStart={onSnapshotHistory}
+                    onChange={(sepia) => onUpdateClip(vClip.id, { sepia }, false)}
+                  />
+                  <SliderRow
+                    label="Schärfe"
+                    valueLabel={vClip.sharpness.toFixed(2)}
+                    min={0}
+                    max={2.0}
+                    step={0.05}
+                    value={vClip.sharpness}
+                    onStart={onSnapshotHistory}
+                    onChange={(sharpness) => onUpdateClip(vClip.id, { sharpness }, false)}
+                  />
+                  <SliderRow
+                    label="Vignette"
+                    valueLabel={`${Math.round(evaluated.vignette * 100)}%`}
+                    min={0}
+                    max={1.0}
+                    step={0.02}
+                    value={evaluated.vignette}
+                    onStart={onSnapshotHistory}
+                    onChange={(v) => updateAnimatedSlider('vignette', v)}
+                    kfState={getKeyframeState(vClip, clipLocalTime, 'vignette')}
+                    onToggleKf={() => toggleSingleKeyframe('vignette')}
+                  />
+                </div>
+
+                <div className="studio-surface space-y-3 rounded-xl p-3">
+                  <span className="text-xs font-semibold text-zinc-100">Video-Effekte</span>
+                  <SliderRow
+                    label="Weichzeichner (Blur)"
+                    valueLabel={`${evaluated.blur.toFixed(1)} px`}
+                    min={0}
+                    max={20}
+                    step={0.5}
+                    value={evaluated.blur}
+                    onStart={onSnapshotHistory}
+                    onChange={(v) => updateAnimatedSlider('blur', v)}
+                    kfState={getKeyframeState(vClip, clipLocalTime, 'blur')}
+                    onToggleKf={() => toggleSingleKeyframe('blur')}
+                  />
+                  <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onUpdateClip(vClip.id, { flipH: !vClip.flipH }, true)}
+                      className={`rounded-lg py-1.5 text-[10px] font-semibold cursor-pointer ${
+                        vClip.flipH ? 'studio-btn-active' : 'studio-btn'
+                      }`}
+                    >
+                      Spiegeln H
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateClip(vClip.id, { flipV: !vClip.flipV }, true)}
+                      className={`rounded-lg py-1.5 text-[10px] font-semibold cursor-pointer ${
+                        vClip.flipV ? 'studio-btn-active' : 'studio-btn'
+                      }`}
+                    >
+                      Spiegeln V
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateClip(vClip.id, { invert: !vClip.invert }, true)}
+                      className={`rounded-lg py-1.5 text-[10px] font-semibold cursor-pointer ${
+                        vClip.invert ? 'studio-btn-active' : 'studio-btn'
+                      }`}
+                    >
+                      Invertieren
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {colorSubTab === 'chroma' && (() => {
+              const ck: ChromaKeySettings = { ...DEFAULT_CHROMA_KEY, ...(vClip.chromaKey ?? {}) };
+              const updateCk = (patch: Partial<ChromaKeySettings>, record = false) =>
+                onUpdateClip(vClip.id, { chromaKey: { ...ck, ...patch } }, record);
+              return (
+                <div className="studio-surface space-y-3 rounded-xl p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-100">Chroma Key</span>
+                    <button
+                      type="button"
+                      onClick={() => updateCk({ enabled: !ck.enabled }, true)}
+                      className={`rounded-md px-2.5 py-0.5 text-[10px] font-bold uppercase cursor-pointer ${
+                        ck.enabled ? 'bg-[var(--qc-accent)] text-white' : 'bg-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      {ck.enabled ? 'Aktiv' : 'Aus'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        { id: 'green', label: 'Green', color: '#00c853' },
+                        { id: 'blue', label: 'Blue', color: '#1e5bff' },
+                        { id: 'black', label: 'Black', color: '#09090b' },
+                        { id: 'custom', label: 'Eigen', color: ck.colorHex },
+                      ] as Array<{ id: ChromaKeyMode; label: string; color: string }>
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          updateCk(
+                            {
+                              enabled: true,
+                              mode: m.id,
+                              colorHex: m.id === 'custom' ? ck.colorHex : CHROMA_PRESET_COLORS[m.id],
+                            },
+                            true
+                          )
+                        }
+                        className={`flex flex-col items-center gap-1 rounded-lg py-1.5 text-[10px] font-semibold cursor-pointer ${
+                          ck.mode === m.id ? 'studio-btn-active' : 'studio-btn text-zinc-400'
+                        }`}
+                      >
+                        <span
+                          className="h-3.5 w-3.5 rounded-full border border-white/25"
+                          style={{ backgroundColor: m.color }}
+                        />
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--qc-well-bg)] px-2.5 py-1.5">
+                    <span className="text-[11px] text-zinc-400">Key-Farbe</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-zinc-200">{ck.colorHex}</span>
+                      <input
+                        type="color"
+                        value={ck.colorHex}
+                        onChange={(e) => updateCk({ enabled: true, mode: 'custom', colorHex: e.target.value }, false)}
+                        className="h-6 w-8 cursor-pointer rounded border-0 bg-transparent p-0"
+                      />
+                    </div>
+                  </div>
+
+                  <SliderRow
+                    label="Ähnlichkeit (Toleranz)"
+                    valueLabel={`${Math.round(ck.similarity * 100)}%`}
+                    min={0.01}
+                    max={1}
+                    step={0.01}
+                    value={ck.similarity}
+                    onStart={onSnapshotHistory}
+                    onChange={(similarity) => updateCk({ enabled: true, similarity })}
+                  />
+                  <SliderRow
+                    label="Weichheit (Kanten)"
+                    valueLabel={`${Math.round(ck.smoothness * 100)}%`}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={ck.smoothness}
+                    onStart={onSnapshotHistory}
+                    onChange={(smoothness) => updateCk({ enabled: true, smoothness })}
+                  />
+                  <SliderRow
+                    label="Spill-Unterdrückung"
+                    valueLabel={`${Math.round(ck.spillSuppression * 100)}%`}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={ck.spillSuppression}
+                    onStart={onSnapshotHistory}
+                    onChange={(spillSuppression) => updateCk({ enabled: true, spillSuppression })}
+                  />
+                  <SliderRow
+                    label="Kanten-Feder"
+                    valueLabel={`${Math.round(ck.edgeFeather * 100)}%`}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={ck.edgeFeather}
+                    onStart={onSnapshotHistory}
+                    onChange={(edgeFeather) => updateCk({ enabled: true, edgeFeather })}
+                  />
+
+                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => updateCk({ invertMask: !ck.invertMask }, true)}
+                      className={`rounded-lg py-1.5 text-[10px] font-semibold cursor-pointer ${
+                        ck.invertMask ? 'studio-btn-active' : 'studio-btn'
+                      }`}
+                    >
+                      Maske invertieren
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateCk({ showMask: !ck.showMask }, true)}
+                      className={`rounded-lg py-1.5 text-[10px] font-semibold cursor-pointer ${
+                        ck.showMask ? 'studio-btn-active' : 'studio-btn'
+                      }`}
+                    >
+                      Alpha-Maske zeigen
+                    </button>
+                  </div>
+
                   <button
-                    key={preset.id}
                     type="button"
-                    draggable
-                    onDragStart={(e) =>
-                      setTemplateDragData(e, {
-                        kind: 'color',
-                        id: preset.id,
-                        label: preset.label,
-                        color: '#a78bfa',
-                      })
-                    }
-                    onDragEnd={clearActiveDragPayload}
-                    onClick={() =>
-                      onUpdateClip(
-                        vClip.id,
-                        {
-                          colorPreset: preset.id,
-                          brightness: preset.brightness,
-                          contrast: preset.contrast,
-                          saturation: preset.saturation,
-                          sharpness: preset.sharpness,
-                          vignette: preset.vignette,
-                          sepia: preset.sepia ?? 0,
-                          hue: preset.hue ?? 0,
-                          blur: preset.blur ?? 0,
-                        },
-                        true
-                      )
-                    }
-                    className={`truncate rounded-lg px-2.5 py-2 text-left text-[11px] font-semibold cursor-grab active:cursor-grabbing ${
-                      vClip.colorPreset === preset.id ? 'studio-btn-active' : 'studio-btn'
-                    }`}
-                    title="Klicken oder auf einen Video-Clip ziehen"
+                    onClick={() => onUpdateClip(vClip.id, { chromaKey: { ...DEFAULT_CHROMA_KEY } }, true)}
+                    className="studio-btn flex w-full items-center justify-center gap-1.5 rounded-lg py-1.5 text-[10px] font-semibold text-zinc-400 cursor-pointer"
                   >
-                    {preset.label}
+                    <RotateCcw className="h-3 w-3" />
+                    Chroma Key zurücksetzen
                   </button>
-                ))}
-              </div>
-            </div>
+                </div>
+              );
+            })()}
 
-            <div className="studio-surface space-y-3 rounded-xl p-3">
-              <SliderRow
-                label="Helligkeit"
-                valueLabel={evaluated.brightness.toFixed(2)}
-                min={-0.5}
-                max={0.5}
-                step={0.01}
-                value={evaluated.brightness}
-                onStart={onSnapshotHistory}
-                onChange={(v) => updateAnimatedSlider('brightness', v)}
-                kfState={getKeyframeState(vClip, clipLocalTime, 'brightness')}
-                onToggleKf={() => toggleSingleKeyframe('brightness')}
-              />
-              <SliderRow
-                label="Kontrast"
-                valueLabel={evaluated.contrast.toFixed(2)}
-                min={0.5}
-                max={2.0}
-                step={0.02}
-                value={evaluated.contrast}
-                onStart={onSnapshotHistory}
-                onChange={(v) => updateAnimatedSlider('contrast', v)}
-                kfState={getKeyframeState(vClip, clipLocalTime, 'contrast')}
-                onToggleKf={() => toggleSingleKeyframe('contrast')}
-              />
-              <SliderRow
-                label="Sättigung"
-                valueLabel={evaluated.saturation.toFixed(2)}
-                min={0}
-                max={2.5}
-                step={0.02}
-                value={evaluated.saturation}
-                onStart={onSnapshotHistory}
-                onChange={(v) => updateAnimatedSlider('saturation', v)}
-                kfState={getKeyframeState(vClip, clipLocalTime, 'saturation')}
-                onToggleKf={() => toggleSingleKeyframe('saturation')}
-              />
-              <SliderRow
-                label="Farbton"
-                valueLabel={`${Math.round(vClip.hue ?? 0)}°`}
-                min={-180}
-                max={180}
-                step={1}
-                value={vClip.hue ?? 0}
-                onStart={onSnapshotHistory}
-                onChange={(hue) => onUpdateClip(vClip.id, { hue }, false)}
-              />
-              <SliderRow
-                label="Sepia"
-                valueLabel={`${Math.round((vClip.sepia ?? 0) * 100)}%`}
-                min={0}
-                max={1.0}
-                step={0.02}
-                value={vClip.sepia ?? 0}
-                onStart={onSnapshotHistory}
-                onChange={(sepia) => onUpdateClip(vClip.id, { sepia }, false)}
-              />
-              <SliderRow
-                label="Schärfe"
-                valueLabel={vClip.sharpness.toFixed(2)}
-                min={0}
-                max={2.0}
-                step={0.05}
-                value={vClip.sharpness}
-                onStart={onSnapshotHistory}
-                onChange={(sharpness) => onUpdateClip(vClip.id, { sharpness }, false)}
-              />
-              <SliderRow
-                label="Vignette"
-                valueLabel={`${Math.round(evaluated.vignette * 100)}%`}
-                min={0}
-                max={1.0}
-                step={0.02}
-                value={evaluated.vignette}
-                onStart={onSnapshotHistory}
-                onChange={(v) => updateAnimatedSlider('vignette', v)}
-                kfState={getKeyframeState(vClip, clipLocalTime, 'vignette')}
-                onToggleKf={() => toggleSingleKeyframe('vignette')}
-              />
-            </div>
+            {colorSubTab === 'pro' && (() => {
+              const pg: ProColorGrade = {
+                ...DEFAULT_PRO_GRADE,
+                ...(vClip.proGrade ?? {}),
+                lift: { ...DEFAULT_PRO_GRADE.lift, ...(vClip.proGrade?.lift ?? {}) },
+                gamma: { ...DEFAULT_PRO_GRADE.gamma, ...(vClip.proGrade?.gamma ?? {}) },
+                gain: { ...DEFAULT_PRO_GRADE.gain, ...(vClip.proGrade?.gain ?? {}) },
+              };
+              const updatePg = (patch: Partial<ProColorGrade>, record = false) =>
+                onUpdateClip(vClip.id, { proGrade: { ...pg, enabled: true, ...patch } }, record);
 
-            <div className="studio-surface space-y-3 rounded-xl p-3">
-              <span className="text-xs font-semibold text-zinc-100">Video-Effekte</span>
-              <SliderRow
-                label="Weichzeichner (Blur)"
-                valueLabel={`${evaluated.blur.toFixed(1)} px`}
-                min={0}
-                max={20}
-                step={0.5}
-                value={evaluated.blur}
-                onStart={onSnapshotHistory}
-                onChange={(v) => updateAnimatedSlider('blur', v)}
-                kfState={getKeyframeState(vClip, clipLocalTime, 'blur')}
-                onToggleKf={() => toggleSingleKeyframe('blur')}
-              />
-              <div className="grid grid-cols-3 gap-1.5 pt-0.5">
-                <button
-                  type="button"
-                  onClick={() => onUpdateClip(vClip.id, { flipH: !vClip.flipH }, true)}
-                  className={`rounded-lg py-1.5 text-[10px] font-semibold cursor-pointer ${
-                    vClip.flipH ? 'studio-btn-active' : 'studio-btn'
-                  }`}
-                >
-                  Spiegeln H
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onUpdateClip(vClip.id, { flipV: !vClip.flipV }, true)}
-                  className={`rounded-lg py-1.5 text-[10px] font-semibold cursor-pointer ${
-                    vClip.flipV ? 'studio-btn-active' : 'studio-btn'
-                  }`}
-                >
-                  Spiegeln V
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onUpdateClip(vClip.id, { invert: !vClip.invert }, true)}
-                  className={`rounded-lg py-1.5 text-[10px] font-semibold cursor-pointer ${
-                    vClip.invert ? 'studio-btn-active' : 'studio-btn'
-                  }`}
-                >
-                  Invertieren
-                </button>
-              </div>
-            </div>
+              return (
+                <div className="space-y-3">
+                  <div className="studio-surface space-y-3 rounded-xl p-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-zinc-100">Pro Color Grading</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateClip(vClip.id, { proGrade: { ...pg, enabled: !pg.enabled } }, true)
+                          }
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase cursor-pointer ${
+                            pg.enabled ? 'bg-[var(--qc-accent)] text-white' : 'bg-zinc-800 text-zinc-400'
+                          }`}
+                        >
+                          {pg.enabled ? 'An' : 'Aus'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateClip(vClip.id, { proGrade: { ...DEFAULT_PRO_GRADE } }, true)}
+                          className="studio-btn rounded-md px-2 py-0.5 text-[10px] font-semibold cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      </div>
+                    </div>
+
+                    <SliderRow
+                      label="Belichtung (EV)"
+                      valueLabel={`${pg.exposure >= 0 ? '+' : ''}${pg.exposure.toFixed(2)}`}
+                      min={-2}
+                      max={2}
+                      step={0.05}
+                      value={pg.exposure}
+                      onStart={onSnapshotHistory}
+                      onChange={(exposure) => updatePg({ exposure })}
+                    />
+                    <SliderRow
+                      label="Temperatur"
+                      valueLabel={pg.temperature.toFixed(2)}
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      value={pg.temperature}
+                      onStart={onSnapshotHistory}
+                      onChange={(temperature) => updatePg({ temperature })}
+                    />
+                    <SliderRow
+                      label="Farbstich (Tint)"
+                      valueLabel={pg.tint.toFixed(2)}
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      value={pg.tint}
+                      onStart={onSnapshotHistory}
+                      onChange={(tint) => updatePg({ tint })}
+                    />
+                    <SliderRow
+                      label="Lichter (Highlights)"
+                      valueLabel={pg.highlights.toFixed(2)}
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      value={pg.highlights}
+                      onStart={onSnapshotHistory}
+                      onChange={(highlights) => updatePg({ highlights })}
+                    />
+                    <SliderRow
+                      label="Schatten (Shadows)"
+                      valueLabel={pg.shadows.toFixed(2)}
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      value={pg.shadows}
+                      onStart={onSnapshotHistory}
+                      onChange={(shadows) => updatePg({ shadows })}
+                    />
+                    <SliderRow
+                      label="Weißwerte"
+                      valueLabel={pg.whites.toFixed(2)}
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      value={pg.whites}
+                      onStart={onSnapshotHistory}
+                      onChange={(whites) => updatePg({ whites })}
+                    />
+                    <SliderRow
+                      label="Schwarzwerte"
+                      valueLabel={pg.blacks.toFixed(2)}
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      value={pg.blacks}
+                      onStart={onSnapshotHistory}
+                      onChange={(blacks) => updatePg({ blacks })}
+                    />
+                    <SliderRow
+                      label="Dynamik (Vibrance)"
+                      valueLabel={pg.vibrance.toFixed(2)}
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      value={pg.vibrance}
+                      onStart={onSnapshotHistory}
+                      onChange={(vibrance) => updatePg({ vibrance })}
+                    />
+                  </div>
+
+                  {/* 3-Way Color Wheels */}
+                  <div className="studio-surface space-y-3 rounded-xl p-3">
+                    <span className="text-xs font-semibold text-zinc-100">3-Wege-Farbräder</span>
+                    {(
+                      [
+                        { key: 'lift', label: 'Lift (Tiefen)' },
+                        { key: 'gamma', label: 'Gamma (Mitten)' },
+                        { key: 'gain', label: 'Gain (Lichter)' },
+                      ] as const
+                    ).map(({ key, label }) => {
+                      const wheel = pg[key];
+                      return (
+                        <div key={key} className="studio-well rounded-xl p-2.5 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-semibold text-zinc-200">{label}</span>
+                            <button
+                              type="button"
+                              onClick={() => updatePg({ [key]: { r: 0, g: 0, b: 0, master: 0 } }, true)}
+                              className="text-[10px] text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                            >
+                              Reset
+                            </button>
+                          </div>
+                          <ColorWheel
+                            size={86}
+                            value={wheelToHex(wheel)}
+                            minLightness={0.25}
+                            maxLightness={0.78}
+                            onChange={(hex) => updatePg({ [key]: hexToWheel(hex, wheel.master) })}
+                          />
+                          <SliderRow
+                            label="Master"
+                            valueLabel={wheel.master.toFixed(2)}
+                            min={-1}
+                            max={1}
+                            step={0.02}
+                            value={wheel.master}
+                            onStart={onSnapshotHistory}
+                            onChange={(master) => updatePg({ [key]: { ...wheel, master } })}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Tone Curve Sliders */}
+                  <div className="studio-surface space-y-2.5 rounded-xl p-3">
+                    <span className="text-xs font-semibold text-zinc-100">Tonwertkurve (3-Punkt)</span>
+                    <SliderRow
+                      label="Schwarzpunkt"
+                      valueLabel={pg.curveBlack.toFixed(2)}
+                      min={0}
+                      max={0.45}
+                      step={0.01}
+                      value={pg.curveBlack}
+                      onStart={onSnapshotHistory}
+                      onChange={(curveBlack) => updatePg({ curveBlack })}
+                    />
+                    <SliderRow
+                      label="Mittelton"
+                      valueLabel={pg.curveMid.toFixed(2)}
+                      min={0.15}
+                      max={0.85}
+                      step={0.01}
+                      value={pg.curveMid}
+                      onStart={onSnapshotHistory}
+                      onChange={(curveMid) => updatePg({ curveMid })}
+                    />
+                    <SliderRow
+                      label="Weißpunkt"
+                      valueLabel={pg.curveWhite.toFixed(2)}
+                      min={0.55}
+                      max={1}
+                      step={0.01}
+                      value={pg.curveWhite}
+                      onStart={onSnapshotHistory}
+                      onChange={(curveWhite) => updatePg({ curveWhite })}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -1301,7 +1826,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                         color: '#2dd4bf',
                       })
                     }
-                    onDragEnd={clearActiveDragPayload}
+                    onDragEnd={() => clearActiveDragPayload(60)}
                     onClick={() =>
                       updateAudioFx({ ...DEFAULT_AUDIO_FX, ...preset.fx, preset: preset.id }, true)
                     }
@@ -1472,7 +1997,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                             color: accent,
                           })
                         }
-                        onDragEnd={clearActiveDragPayload}
+                        onDragEnd={() => clearActiveDragPayload(60)}
                         onClick={() => onAddPopup(tpl)}
                         className="studio-well group flex flex-col items-start gap-1 rounded-xl p-2 text-left transition-all hover:bg-[#1e1e2c] cursor-grab active:cursor-grabbing"
                         title={`${tpl.desc} · Klicken oder in die Timeline ziehen`}
@@ -1564,7 +2089,33 @@ export const Inspector: React.FC<InspectorProps> = ({
                     placeholder="Untertitel-Zeile (optional)…"
                   />
 
-                  {/* Timing inputs (replaces removed Timeline lane) */}
+                  {/* Timing inputs & video track assignment */}
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-zinc-500">Videospur</label>
+                    <select
+                      value={
+                        selectedPopup.trackId &&
+                        project.tracks.some((t) => t.id === selectedPopup.trackId && t.kind === 'video')
+                          ? selectedPopup.trackId
+                          : project.tracks
+                              .filter((t) => t.kind === 'video')
+                              .sort((a, b) => b.order - a.order)[0]?.id ?? ''
+                      }
+                      onChange={(e) =>
+                        onUpdatePopup(selectedPopup.id, { trackId: e.target.value }, true)
+                      }
+                      className="studio-well w-full rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-100 outline-none cursor-pointer"
+                    >
+                      {project.tracks
+                        .filter((t) => t.kind === 'video')
+                        .sort((a, b) => b.order - a.order)
+                        .map((t) => (
+                          <option key={t.id} value={t.id} className="bg-[var(--qc-popover-bg)] text-zinc-100">
+                            {t.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div className="space-y-1">
                       <label className="text-[10px] text-zinc-500">Start (Sek.)</label>

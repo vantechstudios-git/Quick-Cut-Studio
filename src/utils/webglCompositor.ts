@@ -10,7 +10,7 @@ void main() {
 }
 `;
 
-// GPU color grading + vignette shader
+// GPU color grading + pro wheels + curves + chroma key + vignette shader
 const GRADE_FRAG_SRC = `#version 300 es
 precision mediump float;
 in vec2 v_uv;
@@ -23,6 +23,34 @@ uniform float u_hueRad;
 uniform float u_invert;
 uniform float u_vignette;
 uniform float u_opacity;
+
+// Chroma Key uniforms
+uniform int u_ckEnabled;
+uniform int u_ckMode; // 0=green, 1=blue, 2=black, 3=custom
+uniform vec3 u_ckColor;
+uniform float u_ckSimilarity;
+uniform float u_ckSmoothness;
+uniform float u_ckSpill;
+uniform int u_ckInvertMask;
+uniform int u_ckShowMask;
+
+// Pro Color Grading uniforms
+uniform int u_pgEnabled;
+uniform float u_pgExposure;
+uniform float u_pgTemp;
+uniform float u_pgTint;
+uniform float u_pgHighlights;
+uniform float u_pgShadows;
+uniform float u_pgWhites;
+uniform float u_pgBlacks;
+uniform float u_pgVibrance;
+uniform vec3 u_pgLift;
+uniform vec3 u_pgGamma;
+uniform vec3 u_pgGain;
+uniform float u_pgCurveBlack;
+uniform float u_pgCurveMid;
+uniform float u_pgCurveWhite;
+
 out vec4 outColor;
 
 vec3 applyHue(vec3 col, float angle) {
@@ -32,15 +60,111 @@ vec3 applyHue(vec3 col, float angle) {
   return col * cosA + cross(k, col) * sinA + k * dot(k, col) * (1.0 - cosA);
 }
 
+vec2 rgbToCbCr(vec3 c) {
+  float cb = -0.168736 * c.r - 0.331264 * c.g + 0.5 * c.b;
+  float cr = 0.5 * c.r - 0.418688 * c.g - 0.081312 * c.b;
+  return vec2(cb, cr);
+}
+
 void main() {
   vec4 src = texture(u_tex, v_uv);
   vec3 col = src.rgb;
+  float alpha = src.a;
 
+  // Chroma Key stage (on original linear-ish camera colors before creative look)
+  if (u_ckEnabled == 1) {
+    float maskVal = 1.0;
+    if (u_ckMode == 2) {
+      // Luma / Black screen key
+      float lumaK = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      float lo = max(0.0, u_ckSimilarity * 0.85);
+      float hi = lo + max(0.015, u_ckSmoothness * 0.65);
+      maskVal = smoothstep(lo, hi, lumaK);
+    } else {
+      vec2 pixC = rgbToCbCr(col);
+      vec2 keyC = rgbToCbCr(u_ckColor);
+      float distC = length(pixC - keyC);
+      float distRgb = length(col - u_ckColor) * 0.55;
+      float dist = mix(distC, distRgb, 0.25);
+      float lo = max(0.01, u_ckSimilarity * 0.55);
+      float hi = lo + max(0.015, u_ckSmoothness * 0.45);
+      maskVal = smoothstep(lo, hi, dist);
+    }
+
+    if (u_ckInvertMask == 1) {
+      maskVal = 1.0 - maskVal;
+    }
+
+    // Spill suppression (removes green/blue color cast on foreground edges)
+    if (u_ckSpill > 0.01 && u_ckMode != 2) {
+      if (u_ckMode == 0 || (u_ckMode == 3 && u_ckColor.g > u_ckColor.r && u_ckColor.g > u_ckColor.b)) {
+        float avgRB = 0.5 * (col.r + col.b);
+        float excess = max(0.0, col.g - avgRB);
+        col.g -= excess * u_ckSpill * 0.88;
+      } else if (u_ckMode == 1 || (u_ckMode == 3 && u_ckColor.b > u_ckColor.r && u_ckColor.b > u_ckColor.g)) {
+        float avgRG = 0.5 * (col.r + col.g);
+        float excess = max(0.0, col.b - avgRG);
+        col.b -= excess * u_ckSpill * 0.88;
+      }
+    }
+
+    if (u_ckShowMask == 1) {
+      outColor = vec4(vec3(maskVal), 1.0);
+      return;
+    }
+    alpha *= maskVal;
+  }
+
+  // Basic color adjustments
   col = col * (1.0 + u_brightness);
   col = (col - 0.5) * u_contrast + 0.5;
 
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, u_saturation);
+
+  // Pro Color Grading stage
+  if (u_pgEnabled == 1) {
+    // Exposure (stops)
+    col *= exp2(u_pgExposure);
+
+    // White balance: Temperature & Tint
+    col.r += u_pgTemp * 0.14;
+    col.b -= u_pgTemp * 0.14;
+    col.g -= u_pgTint * 0.10;
+    col.r += u_pgTint * 0.05;
+    col.b += u_pgTint * 0.05;
+
+    // Tone zones: Blacks, Shadows, Highlights, Whites
+    float lum = clamp(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    float wBlack = pow(1.0 - lum, 3.0);
+    float wShadow = pow(1.0 - lum, 1.6) * (1.0 - lum * 0.5);
+    float wHigh = pow(lum, 1.6) * (0.5 + lum * 0.5);
+    float wWhite = pow(lum, 3.0);
+    col += u_pgBlacks * wBlack * 0.25;
+    col += u_pgShadows * wShadow * 0.28;
+    col += u_pgHighlights * wHigh * 0.28;
+    col += u_pgWhites * wWhite * 0.25;
+
+    // 3-Way Color Wheels: Lift (shadows), Gamma (mids), Gain (highlights)
+    col = col + u_pgLift * (1.0 - lum) * 0.35;
+    vec3 gammaExp = clamp(vec3(1.0) - u_pgGamma * 0.45, vec3(0.35), vec3(2.4));
+    col = pow(max(col, vec3(0.0)), gammaExp);
+    col = col * (vec3(1.0) + u_pgGain * 0.45);
+
+    // Tone Curve (Black / Mid / White anchor points)
+    col = clamp((col - u_pgCurveBlack) / max(0.1, u_pgCurveWhite - u_pgCurveBlack), 0.0, 1.0);
+    float midExp = log(clamp(u_pgCurveMid, 0.15, 0.85)) / log(0.5);
+    col = pow(max(col, vec3(0.0)), vec3(clamp(midExp, 0.4, 2.5)));
+
+    // Vibrance (boost muted colors stronger than saturated ones)
+    if (abs(u_pgVibrance) > 0.005) {
+      float mx = max(col.r, max(col.g, col.b));
+      float mn = min(col.r, min(col.g, col.b));
+      float sat = mx - mn;
+      float lumV = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(vec3(lumV), col, 1.0 + u_pgVibrance * (1.0 - sat * 0.8));
+    }
+  }
 
   if (u_sepia > 0.005) {
     vec3 sep = vec3(
@@ -67,7 +191,7 @@ void main() {
   }
 
   col = clamp(col, 0.0, 1.0);
-  outColor = vec4(col, src.a * u_opacity);
+  outColor = vec4(col, alpha * u_opacity);
 }
 `;
 
@@ -396,7 +520,7 @@ export class WebGLCompositor {
   ): HTMLCanvasElement | null {
     const gl = this.gl;
     if (!this.isAvailable() || !gl || !this.gradeProg || !this.texA || !this.vao) return null;
-    if ((clip.blur ?? 0) > 0.1) return null; // keep blur on Canvas2D filter path
+    if ((clip.blur ?? 0) > 0.1 && !clip.chromaKey?.enabled && !clip.proGrade?.enabled) return null;
 
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
@@ -425,6 +549,58 @@ export class WebGLCompositor {
     gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_invert'), clip.invert ? 1 : 0);
     gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_vignette'), clip.vignette || 0);
     gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_opacity'), 1);
+
+    // Chroma Key uniforms
+    const ck = clip.chromaKey;
+    const ckHex = (ck?.colorHex || '#00c853').replace('#', '');
+    const ckFull = ckHex.length === 3 ? ckHex.split('').map((c) => c + c).join('') : ckHex;
+    const ckNum = parseInt(ckFull, 16);
+    const ckR = Number.isFinite(ckNum) ? ((ckNum >> 16) & 255) / 255 : 0;
+    const ckG = Number.isFinite(ckNum) ? ((ckNum >> 8) & 255) / 255 : 0.78;
+    const ckB = Number.isFinite(ckNum) ? (ckNum & 255) / 255 : 0.32;
+    const ckMode = ck?.mode === 'blue' ? 1 : ck?.mode === 'black' ? 2 : ck?.mode === 'custom' ? 3 : 0;
+
+    gl.uniform1i(gl.getUniformLocation(this.gradeProg, 'u_ckEnabled'), ck?.enabled ? 1 : 0);
+    gl.uniform1i(gl.getUniformLocation(this.gradeProg, 'u_ckMode'), ckMode);
+    gl.uniform3f(gl.getUniformLocation(this.gradeProg, 'u_ckColor'), ckR, ckG, ckB);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_ckSimilarity'), ck?.similarity ?? 0.34);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_ckSmoothness'), ck?.smoothness ?? 0.14);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_ckSpill'), ck?.spillSuppression ?? 0.55);
+    gl.uniform1i(gl.getUniformLocation(this.gradeProg, 'u_ckInvertMask'), ck?.invertMask ? 1 : 0);
+    gl.uniform1i(gl.getUniformLocation(this.gradeProg, 'u_ckShowMask'), ck?.showMask ? 1 : 0);
+
+    // Pro Color Grading uniforms
+    const pg = clip.proGrade;
+    gl.uniform1i(gl.getUniformLocation(this.gradeProg, 'u_pgEnabled'), pg?.enabled ? 1 : 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_pgExposure'), pg?.exposure ?? 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_pgTemp'), pg?.temperature ?? 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_pgTint'), pg?.tint ?? 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_pgHighlights'), pg?.highlights ?? 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_pgShadows'), pg?.shadows ?? 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_pgWhites'), pg?.whites ?? 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_pgBlacks'), pg?.blacks ?? 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_pgVibrance'), pg?.vibrance ?? 0);
+    gl.uniform3f(
+      gl.getUniformLocation(this.gradeProg, 'u_pgLift'),
+      (pg?.lift.r ?? 0) + (pg?.lift.master ?? 0),
+      (pg?.lift.g ?? 0) + (pg?.lift.master ?? 0),
+      (pg?.lift.b ?? 0) + (pg?.lift.master ?? 0)
+    );
+    gl.uniform3f(
+      gl.getUniformLocation(this.gradeProg, 'u_pgGamma'),
+      (pg?.gamma.r ?? 0) + (pg?.gamma.master ?? 0),
+      (pg?.gamma.g ?? 0) + (pg?.gamma.master ?? 0),
+      (pg?.gamma.b ?? 0) + (pg?.gamma.master ?? 0)
+    );
+    gl.uniform3f(
+      gl.getUniformLocation(this.gradeProg, 'u_pgGain'),
+      (pg?.gain.r ?? 0) + (pg?.gain.master ?? 0),
+      (pg?.gain.g ?? 0) + (pg?.gain.master ?? 0),
+      (pg?.gain.b ?? 0) + (pg?.gain.master ?? 0)
+    );
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_pgCurveBlack'), pg?.curveBlack ?? 0);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_pgCurveMid'), pg?.curveMid ?? 0.5);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_pgCurveWhite'), pg?.curveWhite ?? 1);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     return this.canvas;

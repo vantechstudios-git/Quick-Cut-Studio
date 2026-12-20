@@ -260,7 +260,7 @@ function makeDefaultVideoClip(
     animOut: 'none',
     animDuration: 0.4,
     colorPreset: 'none',
-    brightness: 1,
+    brightness: 0,
     contrast: 1,
     saturation: 1,
     sharpness: 0,
@@ -353,18 +353,35 @@ export function parseFilmoraArchive(
 
     if (entry.textContent) {
       const trimmed = entry.textContent.trim();
-      if (lower.endsWith('.json') || lower.endsWith('.ws') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      const jsonStart = Math.min(
+        trimmed.indexOf('{') === -1 ? Infinity : trimmed.indexOf('{'),
+        trimmed.indexOf('[') === -1 ? Infinity : trimmed.indexOf('[')
+      );
+      if (lower.endsWith('.json') || lower.endsWith('.ws') || lower.endsWith('.wsp') || lower.endsWith('.ves') || lower.endsWith('.dat') || jsonStart === 0) {
         try {
           const parsed = JSON.parse(trimmed);
           jsonDocs.push({ relPath: entry.relPath, data: parsed });
           continue;
         } catch {
-          // Not pure JSON — fall through to XML or binary check
+          // Try extracting first valid embedded JSON object in case of prefix/header bytes
+          if (jsonStart !== Infinity && jsonStart < 1024) {
+            try {
+              const lastBrace = Math.max(trimmed.lastIndexOf('}'), trimmed.lastIndexOf(']'));
+              if (lastBrace > jsonStart) {
+                const parsed = JSON.parse(trimmed.slice(jsonStart, lastBrace + 1));
+                jsonDocs.push({ relPath: entry.relPath, data: parsed });
+                continue;
+              }
+            } catch {
+              // fall through
+            }
+          }
         }
       }
-      if (lower.endsWith('.xml') || lower.endsWith('.wve') || lower.endsWith('.tlp') || trimmed.startsWith('<?xml') || trimmed.startsWith('<')) {
-        if (trimmed.startsWith('<')) {
-          xmlDocs.push({ relPath: entry.relPath, root: parseXml(trimmed) });
+      if (lower.endsWith('.xml') || lower.endsWith('.wve') || lower.endsWith('.tlp') || lower.endsWith('.fcpxml') || trimmed.startsWith('<?xml') || trimmed.startsWith('<')) {
+        const xmlIdx = trimmed.indexOf('<');
+        if (xmlIdx >= 0 && xmlIdx < 512) {
+          xmlDocs.push({ relPath: entry.relPath, root: parseXml(trimmed.slice(xmlIdx)) });
           continue;
         }
       }
@@ -438,14 +455,49 @@ export function parseFilmoraArchive(
     'media_list',
     'medialist',
     'mediainfos',
+    'media_infos',
+    'res_infos',
+    'resource_infos',
     'resources',
     'resource_list',
+    'resourcelist',
     'sources',
     'source_list',
     'assets',
     'media_items',
     'items_media',
+    'file_list',
+    'files',
+    'timeline_media',
   ]);
+
+  // Also unwrap nested stringified JSON payloads (common in Filmora 12–15)
+  const unwrapStringified = (val: unknown, depth = 0): unknown => {
+    if (depth > 4 || val === null || val === undefined) return val;
+    if (typeof val === 'string') {
+      const t = val.trim();
+      if ((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))) {
+        try {
+          return unwrapStringified(JSON.parse(t), depth + 1);
+        } catch {
+          return val;
+        }
+      }
+      return val;
+    }
+    if (Array.isArray(val)) return val.map((item) => unwrapStringified(item, depth + 1));
+    if (typeof val === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+        out[k] = unwrapStringified(v, depth + 1);
+      }
+      return out;
+    }
+    return val;
+  };
+  for (const d of jsonDocs) {
+    d.data = unwrapStringified(d.data);
+  }
 
   const sampleTimes: number[] = [];
   for (const d of jsonDocs) collectSampleTimes(d.data, sampleTimes);
@@ -475,6 +527,9 @@ export function parseFilmoraArchive(
             'path',
             'file_path',
             'filePath',
+            'absolute_path',
+            'real_path',
+            'resource_path',
             'src',
             'source_path',
             'sourcePath',
@@ -482,13 +537,15 @@ export function parseFilmoraArchive(
             'location',
             'filename',
             'file_name',
-            'origin_path'
+            'origin_path',
+            'local_path'
           ) || '';
         const id =
-          pickStr(obj, 'id', 'media_id', 'mediaId', 'guid', 'uid', 'resource_id', 'source_id') ??
+          pickStr(obj, 'id', 'media_id', 'mediaId', 'file_id', 'res_id', 'guid', 'uid', 'resource_id', 'source_id', 'md5') ??
           (typeof obj.id === 'number' ? String(obj.id) : undefined) ??
+          (typeof obj.res_id === 'number' ? String(obj.res_id) : undefined) ??
           (srcPath ? basenameAnyOs(srcPath) : undefined);
-        if (!id || (!srcPath && !pickStr(obj, 'name', 'title'))) continue;
+        if (!id || (!srcPath && !pickStr(obj, 'name', 'title', 'display_name'))) continue;
         const name = pickStr(obj, 'name', 'title', 'display_name') || basenameAnyOs(srcPath) || `Medium_${id}`;
         const ext = extnameLower(srcPath || name);
         const rawType = String(obj.type ?? obj.media_type ?? obj.mediaType ?? '').toLowerCase();
@@ -606,7 +663,7 @@ export function parseFilmoraArchive(
           const h = pickNum(params, 'hue');
           const vig = pickNum(params, 'vignette');
           const sh = pickNum(params, 'sharpness', 'sharpen');
-          if (b !== undefined) clip.brightness = round2(Math.max(0.2, Math.min(2, b > 2 || b < 0 ? 1 + b / 100 : b)));
+          if (b !== undefined) clip.brightness = round2(Math.max(-0.5, Math.min(0.5, Math.abs(b) > 1 ? b / 100 : b)));
           if (c !== undefined) clip.contrast = round2(Math.max(0.2, Math.min(2.2, c > 2.2 || c < 0 ? 1 + c / 100 : c)));
           if (s !== undefined) clip.saturation = round2(Math.max(0, Math.min(2.5, s > 2.5 || s < 0 ? 1 + s / 100 : s)));
           if (h !== undefined) clip.hue = round2(Math.max(-180, Math.min(180, h)));
@@ -816,6 +873,10 @@ export function parseFilmoraArchive(
     'tracks',
     'track_list',
     'tracklist',
+    'track_infos',
+    'tl_tracks',
+    'sub_tracks',
+    'timeline_tracks',
     'video_tracks',
     'audio_tracks',
     'text_tracks',
@@ -823,6 +884,8 @@ export function parseFilmoraArchive(
     'overlay_tracks',
     'effect_tracks',
     'filter_tracks',
+    'render_list',
+    'timeline_list',
   ]);
 
   const seenTrackFingerprints = new Set<string>();
@@ -840,10 +903,13 @@ export function parseFilmoraArchive(
         const clipList = [
           ...asArr(trObj.clips),
           ...asArr(trObj.clip_list),
+          ...asArr(trObj.clip_infos),
           ...asArr(trObj.items),
           ...asArr(trObj.timeline_items),
           ...asArr(trObj.segments),
           ...asArr(trObj.elements),
+          ...asArr(trObj.children),
+          ...asArr(trObj.nodes),
         ];
         if (clipList.length === 0) return;
 
@@ -892,13 +958,19 @@ export function parseFilmoraArchive(
           const cObj = asObj(rawClip);
           if (!cObj) continue;
 
-          const startSec = toSec(pickNum(cObj, 'start', 'start_time', 'startTime', 'tl_start', 'timeline_start', 'position'), 0);
-          const inSec = toSec(pickNum(cObj, 'trimStart', 'trim_start', 'in_point', 'inPoint', 'media_start', 'src_start', 'source_start'), 0);
-          const outRaw = pickNum(cObj, 'trimEnd', 'trim_end', 'out_point', 'outPoint', 'media_end', 'src_end', 'source_end');
-          const durRaw = pickNum(cObj, 'duration', 'tl_duration', 'timeline_duration', 'length');
+          const startSec = toSec(
+            pickNum(cObj, 'start', 'start_time', 'startTime', 'tl_start', 'tl_start_time', 'timeline_start', 'timeline_start_time', 'position', 'begin_pos'),
+            0
+          );
+          const inSec = toSec(
+            pickNum(cObj, 'trimStart', 'trim_start', 'in_point', 'inPoint', 'in_pos', 'media_start', 'src_start', 'source_start', 'clip_in'),
+            0
+          );
+          const outRaw = pickNum(cObj, 'trimEnd', 'trim_end', 'out_point', 'outPoint', 'out_pos', 'media_end', 'src_end', 'source_end', 'clip_out');
+          const durRaw = pickNum(cObj, 'duration', 'tl_duration', 'timeline_duration', 'length', 'clip_len');
           const durSec = durRaw !== undefined && durRaw > 0 ? toSec(durRaw, 5) : 5;
           const endSec = startSec + durSec;
-          const clipName = pickStr(cObj, 'name', 'title', 'label', 'clip_name') || `Clip`;
+          const clipName = pickStr(cObj, 'name', 'title', 'label', 'clip_name', 'display_name') || `Clip`;
 
           // Subtitle track item
           if (kind === 'subtitle' || cObj.is_subtitle) {
@@ -986,12 +1058,16 @@ export function parseFilmoraArchive(
           const safeSpeed = clampSpeed(speed);
           if (Math.abs(safeSpeed - 1) > 0.02) stats.speedChangesImported++;
 
-          // Resolve source media
+          // Resolve source media across all common Filmora ref keys
           const refId =
-            pickStr(cObj, 'media_id', 'mediaId', 'source_id', 'sourceId', 'resource_id', 'guid', 'src') ??
+            pickStr(cObj, 'media_id', 'mediaId', 'source_id', 'sourceId', 'resource_id', 'file_id', 'res_id', 'guid', 'src', 'ref_id', 'md5') ??
             (typeof cObj.media_id === 'number' ? String(cObj.media_id) : undefined) ??
-            (pickStr(cObj, 'file_path', 'path') ? basenameAnyOs(pickStr(cObj, 'file_path', 'path')!).toLowerCase() : undefined);
-          const directPath = pickStr(cObj, 'file_path', 'path', 'source_path', 'url') || '';
+            (typeof cObj.res_id === 'number' ? String(cObj.res_id) : undefined) ??
+            (typeof cObj.file_id === 'number' ? String(cObj.file_id) : undefined) ??
+            (pickStr(cObj, 'file_path', 'path', 'absolute_path', 'real_path', 'resource_path')
+              ? basenameAnyOs(pickStr(cObj, 'file_path', 'path', 'absolute_path', 'real_path', 'resource_path')!).toLowerCase()
+              : undefined);
+          const directPath = pickStr(cObj, 'file_path', 'path', 'absolute_path', 'real_path', 'resource_path', 'source_path', 'url') || '';
           const matchedSource =
             (refId ? sourceMap.get(refId) : undefined) ||
             (directPath ? sourceMap.get(basenameAnyOs(directPath).toLowerCase()) : undefined);
@@ -1007,21 +1083,6 @@ export function parseFilmoraArchive(
             isAudio: kind === 'audio',
             isImage: ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif'].includes(extnameLower(directPath || clipName)),
           };
-
-          if (srcEntry.isImage) {
-            issues.add({
-              severity: 'warning',
-              category: 'media',
-              feature: `Standbild (${srcEntry.ext || 'Bild'})`,
-              message: `Standbild „${srcEntry.name}“ kann nicht direkt als Videoclip geladen werden.`,
-              trackName,
-              clipName,
-              startTime: startSec,
-              endTime: endSec,
-              rawPath: srcEntry.srcPath,
-            });
-            continue;
-          }
 
           const trimEndSec =
             outRaw !== undefined && outRaw > 0
@@ -1221,6 +1282,86 @@ export function parseFilmoraArchive(
           if (trimStart > 0.05) stats.cutsDetected++;
         }
       });
+    }
+  }
+
+  // 5b. Heuristic deep-scan fallback for non-standard Filmora 9–15 JSON layouts
+  if (clips.length === 0 && jsonDocs.length > 0) {
+    const discovered: Record<string, unknown>[] = [];
+    const seenObjs = new Set<object>();
+    const walk = (node: unknown, depth: number) => {
+      if (depth > 10 || !node || typeof node !== 'object') return;
+      if (seenObjs.has(node as object)) return;
+      seenObjs.add(node as object);
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item, depth + 1);
+        return;
+      }
+      const o = node as Record<string, unknown>;
+      const pathVal = pickStr(o, 'file_path', 'path', 'absolute_path', 'real_path', 'resource_path', 'source_path', 'origin_path');
+      const refVal = pickStr(o, 'media_id', 'mediaId', 'resource_id', 'source_id', 'file_id', 'res_id');
+      const extFromPath = pathVal ? extnameLower(pathVal) : '';
+      const isMediaFile = /\.(mp4|mov|mkv|avi|webm|m4v|mp3|wav|m4a|aac|ogg|flac|png|jpg|jpeg|webp)$/i.test(extFromPath);
+      const hasTiming =
+        pickNum(o, 'start', 'start_time', 'tl_start', 'tl_start_time', 'timeline_start', 'duration', 'tl_duration', 'in_pos', 'out_pos') !==
+        undefined;
+      if ((pathVal && isMediaFile && hasTiming) || (refVal && sourceMap.has(refVal) && hasTiming)) {
+        discovered.push(o);
+        return;
+      }
+      for (const v of Object.values(o)) walk(v, depth + 1);
+    };
+    for (const d of jsonDocs) {
+      if (/project_info\.json$/i.test(d.relPath)) continue;
+      walk(d.data, 0);
+    }
+
+    if (discovered.length > 0) {
+      const vTr: Track = { id: makeId('tr_v'), name: 'Video 1', kind: 'video', order: 0, muted: false, solo: false, locked: false, visible: true };
+      const aTr: Track = { id: makeId('tr_a'), name: 'Audio 1', kind: 'audio', order: 0, muted: false, solo: false, locked: false, visible: true };
+      let vCursor = 0;
+      let aCursor = 0;
+      let addedV = false;
+      let addedA = false;
+      for (const cObj of discovered) {
+        const directPath = pickStr(cObj, 'file_path', 'path', 'absolute_path', 'real_path', 'resource_path', 'source_path', 'origin_path') || '';
+        const refId = pickStr(cObj, 'media_id', 'mediaId', 'resource_id', 'source_id', 'file_id', 'res_id') ?? (directPath ? basenameAnyOs(directPath).toLowerCase() : undefined);
+        const matched = (refId ? sourceMap.get(refId) : undefined) || (directPath ? sourceMap.get(basenameAnyOs(directPath).toLowerCase()) : undefined);
+        const ext = extnameLower(directPath || matched?.srcPath || '');
+        const isAud = matched?.isAudio || ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.opus'].includes(ext);
+        const isImg = matched?.isImage || ['.png', '.jpg', '.jpeg', '.webp'].includes(ext);
+        const rawStart = pickNum(cObj, 'start', 'start_time', 'tl_start', 'tl_start_time', 'timeline_start');
+        const durSec = Math.max(0.5, toSec(pickNum(cObj, 'duration', 'tl_duration', 'timeline_duration', 'length'), 5));
+        const inSec = toSec(pickNum(cObj, 'in_pos', 'in_point', 'trimStart', 'trim_start'), 0);
+        const startSec = rawStart !== undefined ? toSec(rawStart, 0) : (isAud ? aCursor : vCursor);
+        const name = matched?.name || basenameAnyOs(directPath) || pickStr(cObj, 'name', 'title') || 'Clip';
+
+        const srcEntry: FilmoraSourceEntry = matched ?? {
+          oldId: refId || makeId('src'),
+          srcPath: directPath || name,
+          name,
+          ext,
+          durationSec: Math.max(durSec + inSec, 5),
+          width: isAud ? 0 : origWidth,
+          height: isAud ? 0 : origHeight,
+          isAudio: Boolean(isAud),
+          isImage: Boolean(isImg),
+        };
+        const asset = registerMedia(srcEntry, isAud ? 'audio' : 'video', startSec, isAud ? aTr.name : vTr.name);
+        if (isAud) {
+          clips.push(makeDefaultAudioClip(asset.id, aTr.id, name, startSec, inSec, inSec + durSec, 1));
+          aCursor = Math.max(aCursor, startSec + durSec);
+          addedA = true;
+          stats.audioClipsImported++;
+        } else {
+          clips.push(makeDefaultVideoClip(asset.id, vTr.id, name, startSec, inSec, inSec + durSec, 1));
+          vCursor = Math.max(vCursor, startSec + durSec);
+          addedV = true;
+          stats.videoClipsImported++;
+        }
+      }
+      if (addedV) tracks.push(vTr);
+      if (addedA) tracks.push(aTr);
     }
   }
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Minimize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   clampClipSpeed,
@@ -7,20 +7,54 @@ import {
   MAX_PREVIEW_PLAYBACK_RATE,
   POPUP_THEMES,
 } from '../catalog';
-import type { AudioClip, MediaAsset, PopupItem, ProjectState, VideoClip } from '../types';
+import type {
+  AspectRatioId,
+  AudioClip,
+  CustomEffectDef,
+  CustomTransitionDef,
+  MediaAsset,
+  PopupItem,
+  ProjectState,
+  VideoClip,
+} from '../types';
 import {
+  applyCustomEffectsOverlay,
   buildAutoKeyframePatch,
   buildCssFilter,
   computeClipAnimTransform,
   computePopupVisualState,
   evaluateClipKeyframes,
+  evaluateCropZoom,
+  evaluateVolumeKeyframes,
+  renderCustomTransitionFrame,
   renderTransitionFrame,
 } from '../utils/animations';
 import { WebGLCompositor } from '../utils/webglCompositor';
+import type { AudioMeterSnapshot } from './AudioMixer';
 
 const FS_MIN_ZOOM = 1;
 const FS_MAX_ZOOM = 5;
 const FS_ZOOM_STEP = 0.25;
+
+export interface PreviewCanvasHandle {
+  captureScreenshot: () => { dataUrl: string; width: number; height: number } | null;
+}
+
+function getFullProjectResolution(ar: AspectRatioId): { width: number; height: number } {
+  switch (ar) {
+    case '9:16':
+      return { width: 1080, height: 1920 };
+    case '1:1':
+      return { width: 1080, height: 1080 };
+    case '4:5':
+      return { width: 1080, height: 1350 };
+    case '21:9':
+      return { width: 2520, height: 1080 };
+    case '16:9':
+    default:
+      return { width: 1920, height: 1080 };
+  }
+}
 
 interface PreviewCanvasProps {
   project: ProjectState;
@@ -40,6 +74,11 @@ interface PreviewCanvasProps {
   renderEngine?: 'webgl2' | 'canvas2d';
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  customEffects?: CustomEffectDef[];
+  customTransitions?: CustomTransitionDef[];
+  masterVolume?: number;
+  masterMuted?: boolean;
+  meterRef?: React.MutableRefObject<AudioMeterSnapshot>;
 }
 
 interface ClipBox {
@@ -84,7 +123,7 @@ function isLiveProxyStream(el: HTMLMediaElement, useProxy: boolean): boolean {
   }
 }
 
-export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
+export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvasProps>(({
   project,
   playheadRef,
   isPlaying,
@@ -102,7 +141,12 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   renderEngine = 'webgl2',
   isFullscreen = false,
   onToggleFullscreen,
-}) => {
+  customEffects = [],
+  customTransitions = [],
+  masterVolume = 1,
+  masterMuted = false,
+  meterRef,
+}, ref) => {
   const outerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -154,6 +198,22 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   const proxyReloadTimerRef = useRef<Map<string, number>>(new Map());
   const lastProxyReloadTargetRef = useRef<Map<string, number>>(new Map());
   const thumbImgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const imageAssetCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const customEffectsRef = useRef<CustomEffectDef[]>(customEffects);
+  customEffectsRef.current = customEffects;
+  const customTransitionsRef = useRef<CustomTransitionDef[]>(customTransitions);
+  customTransitionsRef.current = customTransitions;
+  const masterVolumeRef = useRef<number>(masterVolume);
+  masterVolumeRef.current = masterVolume;
+  const masterMutedRef = useRef<boolean>(masterMuted);
+  masterMutedRef.current = masterMuted;
+  const meterRefHolder = useRef(meterRef);
+  meterRefHolder.current = meterRef;
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const mediaSrcNodeMapRef = useRef<WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>>(new WeakMap());
+  const analyserDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const meterPhaseRef = useRef<number>(0);
   const lastBoxesKeyRef = useRef('');
   const onPlayheadSyncRef = useRef(onPlayheadSync);
   onPlayheadSyncRef.current = onPlayheadSync;
@@ -243,40 +303,55 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       ch: number,
       isPrimaryTrack: boolean
     ) => {
-      const el = videoElsRef.current.get(clip.id);
-      if (!el) return;
-
-      const cache = lastGoodFrameRef.current.get(clip.id);
+      const asset = mediaMap.get(clip.mediaId);
       let source: CanvasImageSource | null = null;
       let sw = 0;
       let sh = 0;
 
-      if (el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0 && (!el.seeking || !cache)) {
-        let frameCanvas = cache;
-        if (!frameCanvas) {
-          frameCanvas = document.createElement('canvas');
-          lastGoodFrameRef.current.set(clip.id, frameCanvas);
+      if (asset?.type === 'image') {
+        let img = imageAssetCacheRef.current.get(asset.url);
+        if (!img) {
+          img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.src = asset.url;
+          img.onload = () => renderFrameRef.current?.();
+          imageAssetCacheRef.current.set(asset.url, img);
         }
-        if (frameCanvas.width !== el.videoWidth || frameCanvas.height !== el.videoHeight) {
-          frameCanvas.width = el.videoWidth;
-          frameCanvas.height = el.videoHeight;
+        if (img.complete && img.naturalWidth > 0) {
+          source = img;
+          sw = img.naturalWidth;
+          sh = img.naturalHeight;
         }
-        const fctx = frameCanvas.getContext('2d');
-        if (fctx) {
-          fctx.drawImage(el, 0, 0, frameCanvas.width, frameCanvas.height);
-          lastGoodFrameTimeRef.current.set(clip.id, el.currentTime);
-        }
-        source = frameCanvas;
-        sw = frameCanvas.width;
-        sh = frameCanvas.height;
-      } else if (cache && cache.width > 0 && cache.height > 0) {
-        source = cache;
-        sw = cache.width;
-        sh = cache.height;
       } else {
-        // Draw clip thumbnail immediately while the browser decodes the first video frame
-        const asset = mediaMap.get(clip.mediaId);
-        if (asset?.thumbnailUrl) {
+        const el = videoElsRef.current.get(clip.id);
+        if (!el) return;
+
+        const cache = lastGoodFrameRef.current.get(clip.id);
+
+        if (el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0 && (!el.seeking || !cache)) {
+          let frameCanvas = cache;
+          if (!frameCanvas) {
+            frameCanvas = document.createElement('canvas');
+            lastGoodFrameRef.current.set(clip.id, frameCanvas);
+          }
+          if (frameCanvas.width !== el.videoWidth || frameCanvas.height !== el.videoHeight) {
+            frameCanvas.width = el.videoWidth;
+            frameCanvas.height = el.videoHeight;
+          }
+          const fctx = frameCanvas.getContext('2d');
+          if (fctx) {
+            fctx.drawImage(el, 0, 0, frameCanvas.width, frameCanvas.height);
+            lastGoodFrameTimeRef.current.set(clip.id, el.currentTime);
+          }
+          source = frameCanvas;
+          sw = frameCanvas.width;
+          sh = frameCanvas.height;
+        } else if (cache && cache.width > 0 && cache.height > 0) {
+          source = cache;
+          sw = cache.width;
+          sh = cache.height;
+        } else if (asset?.thumbnailUrl) {
+          // Draw clip thumbnail immediately while the browser decodes the first video frame
           let thumb = thumbImgCacheRef.current.get(asset.id);
           if (!thumb) {
             thumb = new Image();
@@ -298,6 +373,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       const localT = Math.max(0, Math.min(clipDur, t - clip.start));
       const kf = evaluateClipKeyframes(clip, localT);
       const anim = computeClipAnimTransform(clip, localT, clipDur);
+      const cropEval = evaluateCropZoom(clip.cropZoom, localT, clipDur);
       const cssFilter = buildCssFilter(clip, {
         brightness: kf.brightness,
         contrast: kf.contrast,
@@ -357,8 +433,10 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       if (sx !== 1 || sy !== 1) {
         ctx.scale(sx, sy);
       }
-      const hasGpuGrade =
-        renderEngineRef.current === 'webgl2' &&
+
+      const hasChromaKey = Boolean(clip.chromaKey?.enabled);
+      const hasProGrade = Boolean(clip.proGrade?.enabled);
+      const hasBasicGpuGrade =
         (kf.blur ?? 0) <= 0.1 &&
         (Math.abs(kf.brightness || 0) > 0.005 ||
           Math.abs((kf.contrast ?? 1) - 1) > 0.005 ||
@@ -368,6 +446,11 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
           Math.abs(clip.hue ?? 0) > 0.5 ||
           Boolean(clip.invert) ||
           (kf.vignette || 0) > 0.02);
+
+      const hasGpuGrade =
+        hasChromaKey ||
+        hasProGrade ||
+        (renderEngineRef.current === 'webgl2' && hasBasicGpuGrade);
 
       let gpuGraded: HTMLCanvasElement | null = null;
       if (hasGpuGrade) {
@@ -386,12 +469,52 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         }
       }
 
+      const activeSource: CanvasImageSource = gpuGraded ?? source;
+      const srcW = gpuGraded ? gpuGraded.width : sw;
+      const srcH = gpuGraded ? gpuGraded.height : sh;
+
+      // Apply dynamic zoom rect as sub-rectangle crop on the source media
+      let sxCrop = 0;
+      let syCrop = 0;
+      let swCrop = srcW;
+      let shCrop = srcH;
+      if (cropEval.zoomRect) {
+        sxCrop = Math.max(0, Math.min(srcW - 1, cropEval.zoomRect.x * srcW));
+        syCrop = Math.max(0, Math.min(srcH - 1, cropEval.zoomRect.y * srcH));
+        swCrop = Math.max(1, Math.min(srcW - sxCrop, cropEval.zoomRect.w * srcW));
+        shCrop = Math.max(1, Math.min(srcH - syCrop, cropEval.zoomRect.h * srcH));
+      }
+
+      // Apply edge crop & corner radius clip path
+      const hasEdgeCrop =
+        cropEval.cropLeft > 0.001 ||
+        cropEval.cropRight > 0.001 ||
+        cropEval.cropTop > 0.001 ||
+        cropEval.cropBottom > 0.001 ||
+        cropEval.cornerRadius > 0.001;
+
+      if (hasEdgeCrop) {
+        const cl = -finalW / 2 + finalW * cropEval.cropLeft;
+        const ct = -finalH / 2 + finalH * cropEval.cropTop;
+        const cwid = Math.max(1, finalW * (1 - cropEval.cropLeft - cropEval.cropRight));
+        const chei = Math.max(1, finalH * (1 - cropEval.cropTop - cropEval.cropBottom));
+        const cr = Math.min(cwid, chei) * 0.5 * cropEval.cornerRadius;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(cl, ct, cwid, chei, cr);
+        } else {
+          ctx.rect(cl, ct, cwid, chei);
+        }
+        ctx.clip();
+      }
+
       if (gpuGraded) {
+        ctx.filter = (kf.blur ?? 0) > 0.1 ? `blur(${(kf.blur ?? 0).toFixed(1)}px)` : 'none';
+        ctx.drawImage(activeSource, sxCrop, syCrop, swCrop, shCrop, -finalW / 2, -finalH / 2, finalW, finalH);
         ctx.filter = 'none';
-        ctx.drawImage(gpuGraded, -finalW / 2, -finalH / 2, finalW, finalH);
       } else {
         ctx.filter = cssFilter;
-        ctx.drawImage(source, -finalW / 2, -finalH / 2, finalW, finalH);
+        ctx.drawImage(activeSource, sxCrop, syCrop, swCrop, shCrop, -finalW / 2, -finalH / 2, finalW, finalH);
         ctx.filter = 'none';
 
         if (kf.vignette > 0.04) {
@@ -411,6 +534,20 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       }
 
       ctx.restore();
+
+      // Apply enabled modular Quick Effects stacked on this clip
+      if (clip.appliedEffects && clip.appliedEffects.length > 0) {
+        const fxDefs = customEffectsRef.current;
+        const progress01 = clipDur > 0.01 ? Math.max(0, Math.min(1, localT / clipDur)) : 0;
+        for (const inst of clip.appliedEffects) {
+          if (!inst.enabled) continue;
+          const def = fxDefs.find((d) => d.id === inst.effectId);
+          if (!def || def.layers.length === 0) continue;
+          ctx.save();
+          applyCustomEffectsOverlay(ctx, cw, ch, def.layers, progress01, inst.intensity ?? 1, localT);
+          ctx.restore();
+        }
+      }
 
       clipBoxesRef.current.set(clip.id, {
         clipId: clip.id,
@@ -603,15 +740,11 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
       if (inActiveWindow) {
         const localT = t - start;
-        let vol = Math.max(0, Math.min(1, (clip.volume ?? 1) * 0.5));
-        if (clip.fadeInSec > 0.02 && localT < clip.fadeInSec) {
-          vol *= Math.max(0, localT / clip.fadeInSec);
-        }
-        if (clip.fadeOutSec > 0.02 && localT > dur - clip.fadeOutSec) {
-          vol *= Math.max(0, (dur - localT) / clip.fadeOutSec);
-        }
+        const evalGain = evaluateVolumeKeyframes(clip, localT, dur);
+        const masterGain = masterMutedRef.current ? 0 : Math.max(0, Math.min(2, masterVolumeRef.current));
+        const vol = Math.max(0, Math.min(1, evalGain * masterGain * 0.5));
         const detached = clip.kind === 'video' && clip.audioDetached;
-        const shouldMute = !isTrackActive(clip.trackId) || clip.muted || detached || !playing;
+        const shouldMute = !isTrackActive(clip.trackId) || clip.muted || detached || !playing || masterMutedRef.current;
         el.muted = shouldMute;
         if (!shouldMute) {
           el.volume = Math.max(0, Math.min(1, vol));
@@ -774,6 +907,114 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       }
     }
 
+    // Feed live AudioMeterSnapshot for collapsible AudioMixer
+    const mRef = meterRefHolder.current;
+    if (mRef?.current) {
+      const snap = mRef.current;
+      const trackLevels: Record<string, number> = {};
+      let activeSum = 0;
+
+      if (playing && !masterMutedRef.current) {
+        // Attempt lazy Web Audio analyser hookup for real frequency spectrum
+        if (!audioCtxRef.current && typeof AudioContext !== 'undefined') {
+          try {
+            const ac = new AudioContext();
+            const an = ac.createAnalyser();
+            an.fftSize = 64;
+            an.smoothingTimeConstant = 0.78;
+            an.connect(ac.destination);
+            audioCtxRef.current = ac;
+            analyserRef.current = an;
+            analyserDataRef.current = new Uint8Array(an.frequencyBinCount);
+          } catch {
+            // AudioContext may be blocked before gesture
+          }
+        }
+        const ac = audioCtxRef.current;
+        const an = analyserRef.current;
+        if (ac && ac.state === 'suspended') {
+          ac.resume().catch(() => {});
+        }
+        if (ac && an) {
+          for (const el of [...videoElsRef.current.values(), ...audioElsRef.current.values()]) {
+            if (el.paused || el.muted) continue;
+            if (!mediaSrcNodeMapRef.current.has(el)) {
+              try {
+                const node = ac.createMediaElementSource(el);
+                node.connect(an);
+                mediaSrcNodeMapRef.current.set(el, node);
+              } catch {
+                // Element already routed or CORS restricted
+              }
+            }
+          }
+        }
+
+        meterPhaseRef.current += 0.14;
+        const ph = meterPhaseRef.current;
+
+        for (const clip of proj.clips) {
+          const d = getClipDuration(clip);
+          if (t < clip.start || t >= clip.start + d) continue;
+          const detached = clip.kind === 'video' && clip.audioDetached;
+          if (!isTrackActive(clip.trackId) || clip.muted || detached) continue;
+          const asset = proj.media.find((m) => m.id === clip.mediaId);
+          if (clip.kind === 'video' && asset && !asset.hasAudio) continue;
+          const gain = evaluateVolumeKeyframes(clip, t - clip.start, d);
+          const lv = Math.min(1, gain * 0.65);
+          trackLevels[clip.trackId] = Math.min(1, (trackLevels[clip.trackId] ?? 0) + lv);
+          activeSum += lv;
+        }
+
+        let gotRealSpectrum = false;
+        if (an && analyserDataRef.current) {
+          an.getByteFrequencyData(analyserDataRef.current);
+          let maxBin = 0;
+          for (let i = 0; i < analyserDataRef.current.length; i++) {
+            if (analyserDataRef.current[i] > maxBin) maxBin = analyserDataRef.current[i];
+          }
+          if (maxBin > 2) {
+            gotRealSpectrum = true;
+            const len = Math.min(snap.spectrum.length, analyserDataRef.current.length);
+            for (let i = 0; i < len; i++) {
+              snap.spectrum[i] = analyserDataRef.current[i] / 255;
+            }
+            let sumL = 0;
+            let sumR = 0;
+            for (let i = 0; i < len; i++) {
+              if (i % 2 === 0) sumL += snap.spectrum[i];
+              else sumR += snap.spectrum[i];
+            }
+            const half = Math.max(1, len / 2);
+            snap.left = Math.min(1, (sumL / half) * 1.45);
+            snap.right = Math.min(1, (sumR / half) * 1.45);
+          }
+        }
+
+        if (!gotRealSpectrum && activeSum > 0.01) {
+          const base = Math.min(0.95, activeSum);
+          const wobbleL = 0.72 + 0.28 * Math.abs(Math.sin(ph * 1.7 + t * 5.2));
+          const wobbleR = 0.7 + 0.3 * Math.abs(Math.cos(ph * 1.4 + t * 4.7));
+          snap.left = Math.min(1, base * wobbleL);
+          snap.right = Math.min(1, base * wobbleR);
+          for (let i = 0; i < snap.spectrum.length; i++) {
+            const rolloff = 1 - (i / snap.spectrum.length) * 0.65;
+            const wave = 0.45 + 0.55 * Math.abs(Math.sin(ph * (1 + i * 0.13) + i * 0.7));
+            snap.spectrum[i] = Math.min(1, base * rolloff * wave);
+          }
+        } else if (!gotRealSpectrum) {
+          snap.left *= 0.78;
+          snap.right *= 0.78;
+          for (let i = 0; i < snap.spectrum.length; i++) snap.spectrum[i] *= 0.78;
+        }
+      } else {
+        snap.left *= 0.78;
+        snap.right *= 0.78;
+        for (let i = 0; i < snap.spectrum.length; i++) snap.spectrum[i] *= 0.78;
+      }
+      snap.trackLevels = trackLevels;
+    }
+
     primaryPlaybackStateRef.current = playing ? nextPrimaryState : 'idle';
   }, [primaryPlaybackStateRef]);
 
@@ -848,6 +1089,23 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
         drawSingleVideoClip(tctx, toClip, t, cw, ch, true);
         tctx.restore();
 
+        // Custom Quick Transition check first
+        if (toClip.customTransitionId) {
+          const customDef = customTransitionsRef.current.find((d) => d.id === toClip.customTransitionId);
+          if (customDef) {
+            renderCustomTransitionFrame(
+              ctx,
+              cw,
+              ch,
+              customDef,
+              progress,
+              (c) => c.drawImage(fromBuf, 0, 0, cw, ch),
+              (c) => c.drawImage(toBuf, 0, 0, cw, ch)
+            );
+            return;
+          }
+        }
+
         // Use WebGL2 GPU shader transition when available and supported
         if (renderEngineRef.current === 'webgl2') {
           if (!webglRef.current) {
@@ -896,7 +1154,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
 
       // Single active clip, check incoming transition from adjacent previous clip
       const mainClip = active[active.length - 1];
-      if (isPrimary && mainClip.transitionIn !== 'none') {
+      if (isPrimary && (mainClip.transitionIn !== 'none' || Boolean(mainClip.customTransitionId))) {
         const mainIdx = trackClips.findIndex((c) => c.id === mainClip.id);
         const prevClip = mainIdx > 0 ? trackClips[mainIdx - 1] : null;
         const tDur = Math.max(0.15, Math.min(2.5, mainClip.transitionDuration || 0.6));
@@ -968,6 +1226,10 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
     // Pop-ups (rich templates with optional subtitle & accent bar)
     for (const p of proj.popups) {
       if (t < p.start || t > p.end || !p.text.trim()) continue;
+      if (p.trackId) {
+        const pTrack = proj.tracks.find((tr) => tr.id === p.trackId);
+        if (pTrack && !pTrack.visible) continue;
+      }
       const state = computePopupVisualState(p, t);
       const theme = POPUP_THEMES.find((th) => th.id === p.theme) ?? POPUP_THEMES[0];
       const accentColor = p.accentColor || theme.accent;
@@ -1062,6 +1324,93 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
   }, [drawSingleVideoClip, playheadRef, syncMediaAtTime]);
 
   renderFrameRef.current = renderFrame;
+
+  // Expose full-resolution screenshot capture handle to parent App
+  useImperativeHandle(
+    ref,
+    () => ({
+      captureScreenshot: () => {
+        const proj = projectRef.current;
+        const dims = getFullProjectResolution(proj.aspectRatio);
+        const off = document.createElement('canvas');
+        off.width = dims.width;
+        off.height = dims.height;
+        const octx = off.getContext('2d');
+        if (!octx) return null;
+
+        const cw = dims.width;
+        const ch = dims.height;
+        const t = playheadRef.current;
+        const previewScale = cw / Math.max(1, spec.previewWidth);
+
+        octx.fillStyle = '#09090b';
+        octx.fillRect(0, 0, cw, ch);
+
+        const visibleVideoTracks = proj.tracks
+          .filter((tr) => tr.kind === 'video' && tr.visible)
+          .sort((a, b) => a.order - b.order);
+
+        visibleVideoTracks.forEach((track, trackIdx) => {
+          const isPrimary = trackIdx === 0;
+          const trackClips = proj.clips
+            .filter((c): c is VideoClip => c.kind === 'video' && c.trackId === track.id)
+            .sort((a, b) => a.start - b.start);
+          const active = trackClips.filter((c) => {
+            const d = getClipDuration(c);
+            return t >= c.start && t < c.start + d;
+          });
+          for (const clip of active) {
+            drawSingleVideoClip(octx, clip, t, cw, ch, isPrimary);
+          }
+        });
+
+        // Subtitles at full resolution
+        if (proj.subtitles.enabled && proj.subtitles.items.length > 0) {
+          const activeSub = proj.subtitles.items.find((s) => t >= s.start && t <= s.end);
+          if (activeSub && activeSub.text.trim()) {
+            const fontSize = Math.max(12, Math.round((proj.subtitles.fontSize || 24) * previewScale));
+            octx.save();
+            octx.font = `600 ${fontSize}px "Plus Jakarta Sans", sans-serif`;
+            octx.textAlign = 'center';
+            octx.textBaseline = 'bottom';
+            const lines = activeSub.text.split('\n');
+            const lineHeight = fontSize * 1.28;
+            const baseY = ch - ch * 0.065;
+            lines.forEach((line, idx) => {
+              const y = baseY - (lines.length - 1 - idx) * lineHeight;
+              const metrics = octx.measureText(line);
+              if (proj.subtitles.style === 'box') {
+                const padX = Math.round(14 * previewScale);
+                const padY = Math.round(6 * previewScale);
+                octx.fillStyle = 'rgba(9, 9, 11, 0.86)';
+                octx.fillRect(cw / 2 - metrics.width / 2 - padX, y - fontSize - padY / 2, metrics.width + padX * 2, fontSize + padY * 2);
+                octx.fillStyle = '#ffffff';
+                octx.fillText(line, cw / 2, y);
+              } else if (proj.subtitles.style === 'minimal') {
+                octx.shadowColor = 'rgba(0,0,0,0.85)';
+                octx.shadowBlur = Math.round(8 * previewScale);
+                octx.fillStyle = '#f4f4f5';
+                octx.fillText(line, cw / 2, y);
+              } else {
+                octx.lineWidth = Math.max(3, fontSize * 0.16);
+                octx.strokeStyle = '#09090b';
+                octx.lineJoin = 'round';
+                octx.strokeText(line, cw / 2, y);
+                octx.fillStyle = '#ffffff';
+                octx.fillText(line, cw / 2, y);
+              }
+            });
+            octx.restore();
+          }
+        }
+
+        // Re-render current preview frame to ensure overlay bounding boxes stay calibrated to preview resolution
+        renderFrameRef.current?.();
+        return { dataUrl: off.toDataURL('image/png'), width: cw, height: ch };
+      },
+    }),
+    [drawSingleVideoClip, playheadRef, spec.previewWidth]
+  );
 
   // Continuous render loop while playing, or triggered on explicit updates/scrubs
   useEffect(() => {
@@ -1360,7 +1709,7 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       <div className="pointer-events-none absolute bottom-1 right-1 z-0 h-2 w-2 overflow-hidden opacity-[0.005]">
         {videoClips.map((clip) => {
           const asset = mediaMap.get(clip.mediaId);
-          if (!asset) return null;
+          if (!asset || asset.type === 'image') return null;
           const useProxy = Boolean(asset.previewUrl) || proxyFallbackIds.has(clip.id);
           const baseProxyUrl = asset.previewUrl || `/api/media/proxy/${asset.serverFile}`;
           const proxyStart = proxyStartByClip[clip.id] ?? 0;
@@ -1649,4 +1998,6 @@ export const PreviewCanvas: React.FC<PreviewCanvasProps> = ({
       )}
     </div>
   );
-};
+});
+
+PreviewCanvas.displayName = 'PreviewCanvas';

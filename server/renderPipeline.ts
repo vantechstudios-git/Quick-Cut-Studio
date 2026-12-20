@@ -10,6 +10,7 @@ import type {
   ProjectState,
   SubtitleSettings,
   VideoClip,
+  VolumeKeyframe,
 } from '../src/types';
 import {
   atempoChain,
@@ -188,6 +189,30 @@ function buildAssFileContent(
   ].join('\n');
 }
 
+function buildVolumeExpr(baseVolume: number, kfs?: VolumeKeyframe[]): string {
+  const safeBase = Math.max(0, Math.min(2, Number.isFinite(baseVolume) ? baseVolume : 1));
+  if (!kfs || kfs.length === 0) return safeBase.toFixed(3);
+  const sorted = [...kfs].sort((a, b) => a.time - b.time);
+  const clampV = (v: number) => Math.max(0, Math.min(2, Number.isFinite(v) ? v : 1)).toFixed(3);
+  if (sorted.length === 1) return clampV(sorted[0].volume);
+
+  // Build nested if(lt(t, t1), expr0, ...) expression for FFmpeg volume eval=frame
+  let expr = clampV(sorted[sorted.length - 1].volume);
+  for (let i = sorted.length - 2; i >= 0; i--) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    const span = Math.max(0.01, b.time - a.time);
+    const vA = clampV(a.volume);
+    const vB = clampV(b.volume);
+    const segExpr =
+      b.mode === 'cut'
+        ? vA
+        : `(${vA}+(${vB}-${vA})*(t-${a.time.toFixed(3)})/${span.toFixed(3)})`;
+    expr = `if(lt(t,${b.time.toFixed(3)}),${segExpr},${expr})`;
+  }
+  return `if(lt(t,${sorted[0].time.toFixed(3)}),${clampV(sorted[0].volume)},${expr})`;
+}
+
 function getColorFilterChain(clip: VideoClip): string[] {
   const filters: string[] = [];
   const brightness = Number.isFinite(clip.brightness) ? Math.max(-0.5, Math.min(0.5, clip.brightness)) : 0;
@@ -202,12 +227,79 @@ function getColorFilterChain(clip: VideoClip): string[] {
   if (clip.flipH) filters.push('hflip');
   if (clip.flipV) filters.push('vflip');
 
+  // Crop (DaVinci-style Zuschneiden)
+  if (clip.cropZoom?.enabled) {
+    const cz = clip.cropZoom;
+    const cL = Math.max(0, Math.min(0.45, cz.cropLeft || 0));
+    const cR = Math.max(0, Math.min(0.45, cz.cropRight || 0));
+    const cT = Math.max(0, Math.min(0.45, cz.cropTop || 0));
+    const cB = Math.max(0, Math.min(0.45, cz.cropBottom || 0));
+    if (cL + cR + cT + cB > 0.005) {
+      const keepW = Math.max(0.1, 1 - cL - cR);
+      const keepH = Math.max(0.1, 1 - cT - cB);
+      filters.push(
+        `crop=iw*${keepW.toFixed(4)}:ih*${keepH.toFixed(4)}:iw*${cL.toFixed(4)}:ih*${cT.toFixed(4)}`
+      );
+    }
+  }
+
+  // Chroma Key (green / blue / black / custom)
+  if (clip.chromaKey?.enabled) {
+    const ck = clip.chromaKey;
+    const hexClean = (ck.mode === 'black' ? '000000' : ck.colorHex || '#00c853').replace('#', '');
+    const sim = Math.max(0.02, Math.min(0.95, ck.similarity ?? 0.34)).toFixed(3);
+    const blend = Math.max(0.0, Math.min(0.95, ck.smoothness ?? 0.14)).toFixed(3);
+    filters.push('format=yuva420p');
+    if (ck.mode === 'black') {
+      filters.push(`colorkey=0x000000:${sim}:${blend}`);
+    } else {
+      filters.push(`colorkey=0x${hexClean}:${sim}:${blend}`);
+      if ((ck.spillSuppression ?? 0) > 0.05) {
+        const despillType = ck.mode === 'blue' ? 'blue' : 'green';
+        filters.push(`despill=type=${despillType}:mix=${Math.min(1, ck.spillSuppression).toFixed(2)}`);
+      }
+    }
+  }
+
+  // Basic + Pro exposure/contrast/saturation
+  const pg = clip.proGrade?.enabled ? clip.proGrade : null;
+  const effBright = Math.max(-0.8, Math.min(0.8, brightness + (pg ? pg.exposure * 0.18 + pg.shadows * 0.06 + pg.highlights * 0.06 : 0)));
+  const effContrast = Math.max(0.4, Math.min(2.4, contrast + (pg ? (pg.whites - pg.blacks) * 0.18 : 0)));
+  const effSat = Math.max(0, Math.min(2.8, saturation + (pg ? pg.vibrance * 0.45 : 0)));
+
   if (
-    Math.abs(brightness) > 0.005 ||
-    Math.abs(contrast - 1) > 0.005 ||
-    Math.abs(saturation - 1) > 0.005
+    Math.abs(effBright) > 0.005 ||
+    Math.abs(effContrast - 1) > 0.005 ||
+    Math.abs(effSat - 1) > 0.005
   ) {
-    filters.push(`eq=brightness=${brightness.toFixed(3)}:contrast=${contrast.toFixed(3)}:saturation=${saturation.toFixed(3)}`);
+    filters.push(`eq=brightness=${effBright.toFixed(3)}:contrast=${effContrast.toFixed(3)}:saturation=${effSat.toFixed(3)}`);
+  }
+
+  // Pro Color Balance (Lift/Gamma/Gain wheels + Temperature/Tint)
+  if (pg) {
+    const rs = Math.max(-1, Math.min(1, pg.lift.r + pg.lift.master + pg.temperature * 0.18 + pg.tint * 0.06));
+    const gs = Math.max(-1, Math.min(1, pg.lift.g + pg.lift.master - pg.tint * 0.1));
+    const bs = Math.max(-1, Math.min(1, pg.lift.b + pg.lift.master - pg.temperature * 0.18 + pg.tint * 0.06));
+    const rm = Math.max(-1, Math.min(1, pg.gamma.r + pg.gamma.master + pg.temperature * 0.12));
+    const gm = Math.max(-1, Math.min(1, pg.gamma.g + pg.gamma.master - pg.tint * 0.08));
+    const bm = Math.max(-1, Math.min(1, pg.gamma.b + pg.gamma.master - pg.temperature * 0.12));
+    const rh = Math.max(-1, Math.min(1, pg.gain.r + pg.gain.master + pg.temperature * 0.1));
+    const gh = Math.max(-1, Math.min(1, pg.gain.g + pg.gain.master));
+    const bh = Math.max(-1, Math.min(1, pg.gain.b + pg.gain.master - pg.temperature * 0.1));
+    if (
+      Math.abs(rs) + Math.abs(gs) + Math.abs(bs) + Math.abs(rm) + Math.abs(gm) + Math.abs(bm) + Math.abs(rh) + Math.abs(gh) + Math.abs(bh) >
+      0.02
+    ) {
+      filters.push(
+        `colorbalance=rs=${rs.toFixed(3)}:gs=${gs.toFixed(3)}:bs=${bs.toFixed(3)}:rm=${rm.toFixed(3)}:gm=${gm.toFixed(3)}:bm=${bm.toFixed(3)}:rh=${rh.toFixed(3)}:gh=${gh.toFixed(3)}:bh=${bh.toFixed(3)}`
+      );
+    }
+    if (Math.abs(pg.curveBlack) > 0.01 || Math.abs(pg.curveMid - 0.5) > 0.02 || Math.abs(pg.curveWhite - 1) > 0.01) {
+      const c0 = Math.max(0, Math.min(0.45, pg.curveBlack)).toFixed(2);
+      const c1 = Math.max(0.15, Math.min(0.85, pg.curveMid)).toFixed(2);
+      const c2 = Math.max(0.55, Math.min(1, pg.curveWhite)).toFixed(2);
+      filters.push(`curves=master='${c0}/0 0.5/${c1} ${c2}/1'`);
+    }
   }
 
   if (Math.abs(hue) > 0.5) {
@@ -390,7 +482,13 @@ export function buildRenderCommand(
   for (const c of [...validVideoClips, ...validAudioClips]) {
     const p = clipMediaPath(c.mediaId);
     if (!p || !fs.existsSync(p)) continue;
-    args.push('-i', p);
+    const asset = mediaMap.get(c.mediaId);
+    if (asset?.type === 'image') {
+      const dur = getClipDur(c) + Math.max(0, c.trimStart) + 0.5;
+      args.push('-loop', '1', '-t', dur.toFixed(3), '-i', p);
+    } else {
+      args.push('-i', p);
+    }
     inputIndexByClip.set(c.id, nextInputIdx++);
   }
 
@@ -582,11 +680,16 @@ export function buildRenderCommand(
   // Burn in subtitles & animated pop-ups via ASS
   const subSettings = includeSubtitles ? project.subtitles : { ...project.subtitles, enabled: false, items: [] };
   const hasSubs = subSettings.enabled && subSettings.items.some((s) => s.text?.trim());
-  const hasPopups = project.popups.some((p) => p.text?.trim());
+  const visiblePopups = project.popups.filter((p) => {
+    if (!p.text?.trim()) return false;
+    if (!p.trackId) return true;
+    return isTrackVideoVisible(p.trackId);
+  });
+  const hasPopups = visiblePopups.length > 0;
   const postFilters = encoderSpec.vfPost.length > 0 ? `,${encoderSpec.vfPost.join(',')}` : '';
 
   if (hasSubs || hasPopups) {
-    const assContent = buildAssFileContent(width, height, subSettings, project.popups);
+    const assContent = buildAssFileContent(width, height, subSettings, visiblePopups);
     const assPath = path.join(TEMP_DIR, `${jobId}.ass`);
     fs.writeFileSync(assPath, assContent, 'utf8');
     tempFiles.push(assPath);
@@ -617,6 +720,8 @@ export function buildRenderCommand(
     const fadeIn = Math.max(0, Math.min(dur * 0.5, clip.fadeInSec || 0));
     const fadeOut = Math.max(0, Math.min(dur * 0.5, clip.fadeOutSec || 0));
 
+    const volExpr = buildVolumeExpr(clip.volume ?? 1, clip.volumeKeyframes);
+    const hasVolKf = Boolean(clip.volumeKeyframes && clip.volumeKeyframes.length > 0);
     const chain: string[] = [
       `atrim=start=${Math.max(0, clip.trimStart).toFixed(3)}:end=${Math.max(clip.trimStart + 0.1, clip.trimEnd).toFixed(3)}`,
       'asetpts=PTS-STARTPTS',
@@ -624,7 +729,7 @@ export function buildRenderCommand(
       'aresample=48000',
       'aformat=sample_fmts=fltp:channel_layouts=stereo',
       ...buildAudioFxFilters(clip.audioFx),
-      `volume=${Math.max(0, Math.min(2, clip.volume ?? 1)).toFixed(3)}`,
+      hasVolKf ? `volume='${volExpr}':eval=frame` : `volume=${volExpr}`,
       ...(fadeIn > 0.02 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`] : []),
       ...(fadeOut > 0.02 ? [`afade=t=out:st=${Math.max(0, dur - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`] : []),
       ...(delayMs > 0 ? [`adelay=${delayMs}|${delayMs}`] : []),
@@ -643,6 +748,8 @@ export function buildRenderCommand(
     const fadeIn = Math.max(0, Math.min(dur * 0.5, clip.fadeInSec || 0));
     const fadeOut = Math.max(0, Math.min(dur * 0.5, clip.fadeOutSec || 0));
 
+    const volExpr = buildVolumeExpr(clip.volume ?? 1, clip.volumeKeyframes);
+    const hasVolKf = Boolean(clip.volumeKeyframes && clip.volumeKeyframes.length > 0);
     const chain: string[] = [
       `atrim=start=${Math.max(0, clip.trimStart).toFixed(3)}:end=${Math.max(clip.trimStart + 0.1, clip.trimEnd).toFixed(3)}`,
       'asetpts=PTS-STARTPTS',
@@ -650,7 +757,7 @@ export function buildRenderCommand(
       'aresample=48000',
       'aformat=sample_fmts=fltp:channel_layouts=stereo',
       ...buildAudioFxFilters(clip.audioFx),
-      `volume=${Math.max(0, Math.min(2, clip.volume ?? 1)).toFixed(3)}`,
+      hasVolKf ? `volume='${volExpr}':eval=frame` : `volume=${volExpr}`,
       ...(fadeIn > 0.02 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`] : []),
       ...(fadeOut > 0.02 ? [`afade=t=out:st=${Math.max(0, dur - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`] : []),
       ...(delayMs > 0 ? [`adelay=${delayMs}|${delayMs}`] : []),

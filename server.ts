@@ -7,6 +7,7 @@ import type { ExportSettings, MediaAsset, ProjectState, RenderJobStatus } from '
 import {
   ALLOWED_MEDIA_EXTENSIONS,
   AUDIO_EXTENSIONS,
+  IMAGE_EXTENSIONS,
   createThumbnail,
   detectCapabilities,
   ensureDataDirs,
@@ -125,7 +126,7 @@ app.use((req, res, next) => {
     next();
     return;
   }
-  express.json({ limit: '16mb' })(req, res, next);
+  express.json({ limit: '36mb' })(req, res, next);
 });
 
 // ---- Capabilities & Health ----
@@ -294,10 +295,19 @@ app.post('/api/uploads/:uploadId/complete', async (req: Request, res: Response) 
 
     const probe = await probeMedia(finalPath);
     const stat = fs.statSync(finalPath);
-    const isAudioOnly = AUDIO_EXTENSIONS.has(session.ext) || !probe.hasVideo;
+    const isImage = IMAGE_EXTENSIONS.has(session.ext);
+    const isAudioOnly = !isImage && (AUDIO_EXTENSIONS.has(session.ext) || !probe.hasVideo);
 
     let thumbnailUrl: string | undefined;
-    if (!isAudioOnly) {
+    if (isImage) {
+      const thumbFile = `${mediaId}.jpg`;
+      const thumbPath = resolveInside(THUMBS_DIR, thumbFile);
+      if (thumbPath && (await createThumbnail(finalPath, thumbPath, 0))) {
+        thumbnailUrl = `/api/thumbs/${thumbFile}`;
+      } else {
+        thumbnailUrl = `/api/media/${serverFile}`;
+      }
+    } else if (!isAudioOnly) {
       const thumbFile = `${mediaId}.jpg`;
       const thumbPath = resolveInside(THUMBS_DIR, thumbFile);
       if (thumbPath && (await createThumbnail(finalPath, thumbPath, probe.duration))) {
@@ -305,18 +315,18 @@ app.post('/api/uploads/:uploadId/complete', async (req: Request, res: Response) 
       }
     }
 
-    const shouldProxy = !isAudioOnly && needsBrowserProxy(session.ext, probe.videoCodec, probe.pixFmt);
+    const shouldProxy = !isImage && !isAudioOnly && needsBrowserProxy(session.ext, probe.videoCodec, probe.pixFmt);
 
     const asset: MediaAsset = {
       id: mediaId,
       name: session.originalName,
-      type: isAudioOnly ? 'audio' : 'video',
+      type: isImage ? 'image' : isAudioOnly ? 'audio' : 'video',
       mimeType: session.mimeType,
       size: stat.size,
-      duration: probe.duration,
+      duration: isImage ? 5 : Math.max(0.1, probe.duration),
       width: probe.width,
       height: probe.height,
-      hasAudio: probe.hasAudio,
+      hasAudio: isImage ? false : probe.hasAudio,
       url: `/api/media/${serverFile}`,
       previewUrl: shouldProxy ? `/api/media/proxy/${serverFile}` : undefined,
       videoCodec: probe.videoCodec || undefined,
@@ -336,6 +346,77 @@ app.post('/api/uploads/:uploadId/complete', async (req: Request, res: Response) 
     uploadSessions.delete(uploadId);
     res.status(422).json({
       error: err instanceof Error ? err.message : 'Datei konnte nicht verarbeitet werden.',
+    });
+  }
+});
+
+// Save a full-resolution PNG screenshot from PreviewCanvas into MEDIA_DIR
+app.post('/api/media/screenshot', async (req: Request, res: Response) => {
+  try {
+    const body = (req.body ?? {}) as { dataUrl?: string; name?: string; width?: number; height?: number; duration?: number };
+    const dataUrl = String(body.dataUrl || '');
+    const m = dataUrl.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/);
+    if (!m) {
+      res.status(400).json({ error: 'Ungültige Bilddaten für Screenshot.' });
+      return;
+    }
+    const ext = m[1] === 'jpeg' ? '.jpg' : `.${m[1]}`;
+    const mimeType = m[1] === 'jpeg' ? 'image/jpeg' : `image/${m[1]}`;
+    const buffer = Buffer.from(m[2], 'base64');
+    if (buffer.length < 32 || buffer.length > 40 * 1024 * 1024) {
+      res.status(400).json({ error: 'Screenshot-Dateigröße außerhalb des erlaubten Bereichs.' });
+      return;
+    }
+
+    const mediaId = `shot_${crypto.randomBytes(6).toString('hex')}`;
+    const serverFile = `${mediaId}${ext}`;
+    const finalPath = resolveInside(MEDIA_DIR, serverFile);
+    if (!finalPath) {
+      res.status(400).json({ error: 'Ungültiger Zielpfad.' });
+      return;
+    }
+
+    fs.writeFileSync(finalPath, buffer);
+    let width = Math.max(0, Math.round(Number(body.width) || 0));
+    let height = Math.max(0, Math.round(Number(body.height) || 0));
+    try {
+      const probe = await probeMedia(finalPath);
+      if (probe.width > 0) width = probe.width;
+      if (probe.height > 0) height = probe.height;
+    } catch {
+      // keep client-reported dimensions
+    }
+
+    let thumbnailUrl = `/api/media/${serverFile}`;
+    const thumbFile = `${mediaId}.jpg`;
+    const thumbPath = resolveInside(THUMBS_DIR, thumbFile);
+    if (thumbPath && (await createThumbnail(finalPath, thumbPath, 0))) {
+      thumbnailUrl = `/api/thumbs/${thumbFile}`;
+    }
+
+    const rawName = String(body.name || 'Screenshot').replace(/[^a-zA-Z0-9._\-\säöüÄÖÜß]/g, '').trim();
+    const finalName = rawName.toLowerCase().endsWith(ext) ? rawName : `${rawName || 'Screenshot'}${ext}`;
+    const duration = Math.max(1, Math.min(60, Number(body.duration) || 5));
+
+    const asset: MediaAsset = {
+      id: mediaId,
+      name: finalName,
+      type: 'image',
+      mimeType,
+      size: buffer.length,
+      duration,
+      width: width || 1920,
+      height: height || 1080,
+      hasAudio: false,
+      url: `/api/media/${serverFile}`,
+      serverFile,
+      thumbnailUrl,
+    };
+
+    res.json(asset);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Screenshot konnte nicht gespeichert werden.',
     });
   }
 });

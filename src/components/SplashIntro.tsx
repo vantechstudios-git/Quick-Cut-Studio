@@ -8,8 +8,8 @@ interface SplashIntroProps {
 
 /**
  * Brief, skippable studio launch sequence:
- * Vantech mark centers on obsidian -> fast diagonal woosh sweeps behind it ->
- * top/bottom shutters part smoothly to reveal the Quick Cut Studio workspace.
+ * Vantech Studios X Austrian Anime Productions lockup -> diagonal woosh sweep ->
+ * obsidian shutters part smoothly to reveal Quick Cut Studio.
  */
 export const SplashIntro: React.FC<SplashIntroProps> = ({
   reducedMotion = false,
@@ -33,12 +33,12 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
       return () => window.clearTimeout(id);
     }
 
-    const t1 = window.setTimeout(() => setPhase('woosh'), 260);
+    const t1 = window.setTimeout(() => setPhase('woosh'), 300);
     const t2 = window.setTimeout(() => {
       onRevealStart?.();
       setPhase('reveal');
-    }, 980);
-    const t3 = window.setTimeout(finish, 1850);
+    }, 1150);
+    const t3 = window.setTimeout(finish, 2050);
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' || e.key === ' ' || e.key === 'Enter') {
@@ -69,9 +69,9 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
       }`}
       onClick={finish}
       role="presentation"
-      aria-label="Vantech Studios Quick Cut Studio Intro"
+      aria-label="Vantech Studios X Austrian Anime Productions Intro"
     >
-      {/* Top & bottom obsidian shutter panels that glide apart to reveal the live studio */}
+      {/* Top & bottom obsidian shutter panels */}
       <div
         className={`qc-shutter-top absolute inset-x-0 top-0 h-1/2 bg-[#08080d] ${
           isReveal ? 'qc-shutter-top-open' : ''
@@ -83,19 +83,19 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
         }`}
       />
 
-      {/* Subtle ambient glow behind the Vantech Studios mark */}
+      {/* Ambient glow */}
       <div
-        className={`pointer-events-none absolute left-1/2 top-1/2 h-[420px] w-[620px] -translate-x-1/2 -translate-y-1/2 rounded-full transition-opacity duration-500 ${
+        className={`pointer-events-none absolute left-1/2 top-1/2 h-[460px] w-[760px] -translate-x-1/2 -translate-y-1/2 rounded-full transition-opacity duration-500 ${
           isReveal ? 'opacity-0' : 'opacity-100'
         }`}
         style={{
           background:
-            'radial-gradient(ellipse at center, color-mix(in srgb, var(--qc-accent) 22%, transparent) 0%, rgba(99, 102, 241, 0.10) 42%, transparent 72%)',
-          filter: 'blur(26px)',
+            'radial-gradient(ellipse at center, color-mix(in srgb, var(--qc-accent) 24%, transparent) 0%, rgba(16, 185, 129, 0.11) 46%, transparent 74%)',
+          filter: 'blur(30px)',
         }}
       />
 
-      {/* Crisp fast woosh light sweep passing BEHIND the Vantech Studios logo */}
+      {/* Fast diagonal woosh behind logos */}
       <div
         className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-300 ${
           isReveal ? 'opacity-0' : 'opacity-100'
@@ -111,7 +111,6 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
             isWooshOrLater ? 'qc-woosh-trail-run' : 'opacity-0'
           }`}
         />
-        {/* Crisp horizontal seam flare right where the screen parts */}
         <div
           className={`qc-seam-flash absolute left-0 right-0 top-1/2 h-[2px] -translate-y-1/2 ${
             isWooshOrLater ? 'qc-seam-flash-run' : 'opacity-0'
@@ -119,40 +118,65 @@ export const SplashIntro: React.FC<SplashIntroProps> = ({
         />
       </div>
 
-      {/* Foreground Vantech Studios Emblem & Wordmark */}
+      {/* Dual Logo Collab Lockup */}
       <div
-        className={`relative z-10 flex flex-col items-center gap-3 ${
+        className={`relative z-10 flex flex-col items-center gap-5 px-6 ${
           isReveal ? 'qc-vantech-out' : 'qc-vantech-in'
         }`}
       >
-        <img
-          src="/assets/aistudio/vantechstudios4_0776ccd6.png"
-          alt="Vantech Studios Logo"
-          className="h-36 w-36 sm:h-40 sm:w-40 object-contain select-none"
-          style={{
-            filter:
-              'drop-shadow(0 0 2px rgba(255, 255, 255, 0.52)) drop-shadow(0 0 22px rgba(255, 255, 255, 0.18)) drop-shadow(0 16px 34px rgba(0, 0, 0, 0.72))',
-          }}
-          draggable={false}
-        />
+        <div className="flex items-center justify-center gap-5 sm:gap-8">
+          <img
+            src="/assets/aistudio/vantechstudios4_0776ccd6.png"
+            alt="Vantech Studios Logo"
+            className="h-24 w-24 sm:h-36 sm:w-36 object-contain select-none"
+            style={{
+              filter:
+                'drop-shadow(0 0 2px rgba(255, 255, 255, 0.5)) drop-shadow(0 0 22px rgba(255, 255, 255, 0.16)) drop-shadow(0 16px 34px rgba(0, 0, 0, 0.72))',
+            }}
+            draggable={false}
+          />
 
-        <div className="flex flex-col items-center gap-1.5 text-center">
-          <div className="flex items-baseline gap-2">
+          <div className="flex flex-col items-center gap-1">
             <span
-              className="text-[26px] font-extrabold tracking-[0.22em] text-zinc-50 pl-[0.22em]"
-              style={{ fontFamily: 'var(--font-display)' }}
+              className="text-3xl sm:text-5xl font-black tracking-tight text-white/90"
+              style={{
+                fontFamily: 'var(--font-display)',
+                textShadow: '0 0 26px color-mix(in srgb, var(--qc-accent) 70%, transparent)',
+              }}
             >
-              VANTECH STUDIOS
+              ×
             </span>
+          </div>
+
+          <img
+            src="/assets/aistudio/aap_logo.png"
+            alt="Austrian Anime Productions Logo"
+            className="h-24 w-24 sm:h-36 sm:w-36 object-contain select-none"
+            style={{
+              filter:
+                'drop-shadow(0 0 2px rgba(255, 255, 255, 0.35)) drop-shadow(0 14px 32px rgba(0, 0, 0, 0.78))',
+            }}
+            draggable={false}
+          />
+        </div>
+
+        <div className="flex flex-col items-center gap-2 text-center">
+          <div
+            className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-lg sm:text-2xl font-extrabold tracking-[0.16em] text-zinc-50 uppercase"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            <span>Vantech Studios</span>
+            <span className="text-[var(--qc-accent)] font-black">×</span>
+            <span>Austrian Anime Productions</span>
           </div>
           <div className="flex items-center gap-2.5 text-[11px] font-semibold tracking-[0.22em] text-zinc-400 uppercase pl-[0.22em]">
             <span
-              className="h-[1px] w-5 rounded-full"
+              className="h-[1px] w-6 rounded-full"
               style={{ background: 'linear-gradient(90deg, transparent, var(--qc-accent))' }}
             />
             <span>Quick Cut Studio</span>
             <span
-              className="h-[1px] w-5 rounded-full"
+              className="h-[1px] w-6 rounded-full"
               style={{ background: 'linear-gradient(90deg, var(--qc-accent), transparent)' }}
             />
           </div>
