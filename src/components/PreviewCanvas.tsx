@@ -209,10 +209,6 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
   masterMutedRef.current = masterMuted;
   const meterRefHolder = useRef(meterRef);
   meterRefHolder.current = meterRef;
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
-  const mediaSrcNodeMapRef = useRef<WeakMap<HTMLMediaElement, MediaElementAudioSourceNode>>(new WeakMap());
-  const analyserDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const meterPhaseRef = useRef<number>(0);
   const lastBoxesKeyRef = useRef('');
   const onPlayheadSyncRef = useRef(onPlayheadSync);
@@ -742,12 +738,12 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         const localT = t - start;
         const evalGain = evaluateVolumeKeyframes(clip, localT, dur);
         const masterGain = masterMutedRef.current ? 0 : Math.max(0, Math.min(2, masterVolumeRef.current));
-        const vol = Math.max(0, Math.min(1, evalGain * masterGain * 0.5));
+        const vol = Math.max(0, Math.min(1, evalGain * masterGain));
         const detached = clip.kind === 'video' && clip.audioDetached;
         const shouldMute = !isTrackActive(clip.trackId) || clip.muted || detached || !playing || masterMutedRef.current;
         el.muted = shouldMute;
         if (!shouldMute) {
-          el.volume = Math.max(0, Math.min(1, vol));
+          el.volume = vol;
         }
 
         const liveNonSeekable = isLiveProxyStream(el, useProxy);
@@ -915,41 +911,9 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       let activeSum = 0;
 
       if (playing && !masterMutedRef.current) {
-        // Attempt lazy Web Audio analyser hookup for real frequency spectrum
-        if (!audioCtxRef.current && typeof AudioContext !== 'undefined') {
-          try {
-            const ac = new AudioContext();
-            const an = ac.createAnalyser();
-            an.fftSize = 64;
-            an.smoothingTimeConstant = 0.78;
-            an.connect(ac.destination);
-            audioCtxRef.current = ac;
-            analyserRef.current = an;
-            analyserDataRef.current = new Uint8Array(an.frequencyBinCount);
-          } catch {
-            // AudioContext may be blocked before gesture
-          }
-        }
-        const ac = audioCtxRef.current;
-        const an = analyserRef.current;
-        if (ac && ac.state === 'suspended') {
-          ac.resume().catch(() => {});
-        }
-        if (ac && an) {
-          for (const el of [...videoElsRef.current.values(), ...audioElsRef.current.values()]) {
-            if (el.paused || el.muted) continue;
-            if (!mediaSrcNodeMapRef.current.has(el)) {
-              try {
-                const node = ac.createMediaElementSource(el);
-                node.connect(an);
-                mediaSrcNodeMapRef.current.set(el, node);
-              } catch {
-                // Element already routed or CORS restricted
-              }
-            }
-          }
-        }
-
+        // Compute AudioMixer levels from active unmuted clips without hijacking native
+        // HTMLMediaElement audio output via createMediaElementSource (which silences
+        // playback in Chromium/WebView2 when AudioContext is suspended or streamed).
         meterPhaseRef.current += 0.14;
         const ph = meterPhaseRef.current;
 
@@ -966,32 +930,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           activeSum += lv;
         }
 
-        let gotRealSpectrum = false;
-        if (an && analyserDataRef.current) {
-          an.getByteFrequencyData(analyserDataRef.current);
-          let maxBin = 0;
-          for (let i = 0; i < analyserDataRef.current.length; i++) {
-            if (analyserDataRef.current[i] > maxBin) maxBin = analyserDataRef.current[i];
-          }
-          if (maxBin > 2) {
-            gotRealSpectrum = true;
-            const len = Math.min(snap.spectrum.length, analyserDataRef.current.length);
-            for (let i = 0; i < len; i++) {
-              snap.spectrum[i] = analyserDataRef.current[i] / 255;
-            }
-            let sumL = 0;
-            let sumR = 0;
-            for (let i = 0; i < len; i++) {
-              if (i % 2 === 0) sumL += snap.spectrum[i];
-              else sumR += snap.spectrum[i];
-            }
-            const half = Math.max(1, len / 2);
-            snap.left = Math.min(1, (sumL / half) * 1.45);
-            snap.right = Math.min(1, (sumR / half) * 1.45);
-          }
-        }
-
-        if (!gotRealSpectrum && activeSum > 0.01) {
+        if (activeSum > 0.01) {
           const base = Math.min(0.95, activeSum);
           const wobbleL = 0.72 + 0.28 * Math.abs(Math.sin(ph * 1.7 + t * 5.2));
           const wobbleR = 0.7 + 0.3 * Math.abs(Math.cos(ph * 1.4 + t * 4.7));
@@ -1002,7 +941,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
             const wave = 0.45 + 0.55 * Math.abs(Math.sin(ph * (1 + i * 0.13) + i * 0.7));
             snap.spectrum[i] = Math.min(1, base * rolloff * wave);
           }
-        } else if (!gotRealSpectrum) {
+        } else {
           snap.left *= 0.78;
           snap.right *= 0.78;
           for (let i = 0; i < snap.spectrum.length; i++) snap.spectrum[i] *= 0.78;

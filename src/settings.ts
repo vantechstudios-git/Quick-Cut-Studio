@@ -10,18 +10,50 @@ import type {
 } from './types';
 
 export type HotkeyAction =
+  // Wiedergabe
   | 'playPause'
-  | 'split'
-  | 'razor'
-  | 'delete'
-  | 'undo'
-  | 'duplicate'
   | 'stepBack'
   | 'stepForward'
   | 'jumpStart'
+  | 'jumpEnd'
+  | 'toggleMasterMute'
+  | 'toggleFullscreen'
+  // Schnitt & Timeline
+  | 'split'
+  | 'razor'
+  | 'delete'
+  | 'duplicate'
+  | 'undo'
+  | 'selectAll'
+  | 'detachAudio'
+  | 'toggleFade'
+  | 'openCropZoom'
+  | 'resetTransform'
+  | 'addMarker'
+  | 'addVideoTrack'
+  | 'addAudioTrack'
+  // Werkzeuge & Overlays
+  | 'takeScreenshot'
+  | 'openRecorder'
+  | 'toggleMixer'
+  | 'addPopup'
+  | 'addSubtitle'
+  | 'openChromaKey'
+  | 'openColorGrading'
+  // Ansicht & Panels
   | 'toggleSnap'
   | 'zoomIn'
   | 'zoomOut'
+  | 'toggleMediaPanel'
+  | 'toggleInspectorPanel'
+  | 'toggleTimelinePanel'
+  // Studio & Projekt
+  | 'switchStudioCut'
+  | 'switchStudioEffects'
+  | 'switchStudioTransitions'
+  | 'saveProject'
+  | 'quickSaveLocal'
+  | 'openImport'
   | 'openExport'
   | 'openSettings';
 
@@ -115,43 +147,117 @@ export interface AppSettings {
 
 export const SETTINGS_STORAGE_KEY = 'quickcut.settings.v1';
 
+export type HotkeyCategory = 'Wiedergabe' | 'Schnitt' | 'Werkzeuge' | 'Ansicht' | 'Studio';
+
 export interface HotkeyMeta {
   id: HotkeyAction;
   label: string;
   description: string;
-  category: 'Wiedergabe' | 'Schnitt' | 'Ansicht' | 'Studio';
+  category: HotkeyCategory;
 }
 
 export const HOTKEY_META: HotkeyMeta[] = [
+  // Wiedergabe
   { id: 'playPause', label: 'Abspielen / Pause', description: 'Wiedergabe starten oder anhalten', category: 'Wiedergabe' },
   { id: 'stepBack', label: 'Schritt zurück', description: 'Playhead um einen kleinen Schritt zurück', category: 'Wiedergabe' },
   { id: 'stepForward', label: 'Schritt vorwärts', description: 'Playhead um einen kleinen Schritt vorwärts', category: 'Wiedergabe' },
   { id: 'jumpStart', label: 'Zum Anfang', description: 'Playhead direkt auf 00:00.00 setzen', category: 'Wiedergabe' },
+  { id: 'jumpEnd', label: 'Zum Ende', description: 'Playhead ans Ende des Projekts setzen', category: 'Wiedergabe' },
+  { id: 'toggleMasterMute', label: 'Master-Ton stummschalten', description: 'Gesamtausgabe im Studio stumm- oder lautschalten', category: 'Wiedergabe' },
+  { id: 'toggleFullscreen', label: 'Vorschau Vollbild', description: 'Vorschau-Monitor im Vollbild öffnen oder beenden', category: 'Wiedergabe' },
+
+  // Schnitt
   { id: 'split', label: 'Clip teilen', description: 'Ausgewählten Clip am Playhead schneiden', category: 'Schnitt' },
   { id: 'razor', label: 'Rasierklinge', description: 'Klingen-Werkzeug ein- oder ausschalten', category: 'Schnitt' },
   { id: 'delete', label: 'Auswahl löschen', description: 'Clips, Pop-up oder Untertitel entfernen', category: 'Schnitt' },
   { id: 'duplicate', label: 'Duplizieren', description: 'Ausgewählte Clips dahinter kopieren', category: 'Schnitt' },
   { id: 'undo', label: 'Rückgängig', description: 'Letzte Änderung zurücknehmen', category: 'Schnitt' },
+  { id: 'selectAll', label: 'Alle Clips auswählen', description: 'Sämtliche Clips auf der Timeline markieren', category: 'Schnitt' },
+  { id: 'detachAudio', label: 'Audio & Video trennen', description: 'Tonspur des ausgewählten Videos auf eine Audiospur lösen', category: 'Schnitt' },
+  { id: 'toggleFade', label: 'Audio-Fade Ein / Aus', description: 'Weiches Ein- und Ausblenden für den ausgewählten Clip umschalten', category: 'Schnitt' },
+  { id: 'openCropZoom', label: 'Zuschneiden & Zoomen', description: 'Zuschneiden- & Dynamischer-Zoom-Tool für den ausgewählten Clip öffnen', category: 'Schnitt' },
+  { id: 'resetTransform', label: 'Transformation zurücksetzen', description: 'Position, Skalierung und Drehung des ausgewählten Clips zurücksetzen', category: 'Schnitt' },
+  { id: 'addMarker', label: 'Markierung setzen', description: 'Neue farbige Timeline-Markierung am Playhead setzen', category: 'Schnitt' },
+  { id: 'addVideoTrack', label: 'Neue Videospur', description: 'Zusätzliche Videospur in der Timeline anlegen', category: 'Schnitt' },
+  { id: 'addAudioTrack', label: 'Neue Audiospur', description: 'Zusätzliche Audiospur in der Timeline anlegen', category: 'Schnitt' },
+
+  // Werkzeuge
+  { id: 'takeScreenshot', label: 'Screenshot auf Timeline', description: 'Aktuelles Vorschaubild in voller Projektauflösung als Clip einfügen', category: 'Werkzeuge' },
+  { id: 'openRecorder', label: 'Audio-Aufnahme', description: 'Direkte Mikrofon-Aufnahme am aktuellen Playhead öffnen', category: 'Werkzeuge' },
+  { id: 'toggleMixer', label: 'Audio Mixer', description: 'Audio Mixer rechts in der Timeline ein- oder ausklappen', category: 'Werkzeuge' },
+  { id: 'addPopup', label: 'Pop-up einfügen', description: 'Neues Text-Pop-up am Playhead auf der Videospur anlegen', category: 'Werkzeuge' },
+  { id: 'addSubtitle', label: 'Untertitel einfügen', description: 'Neuen Untertitel am aktuellen Playhead erstellen', category: 'Werkzeuge' },
+  { id: 'openChromaKey', label: 'Chroma Key & Effekte', description: 'Inspector direkt im Effekte- & Chroma-Key-Reiter öffnen', category: 'Werkzeuge' },
+  { id: 'openColorGrading', label: 'Color Grading', description: 'Inspector direkt im Profi-Color-Grading-Reiter öffnen', category: 'Werkzeuge' },
+
+  // Ansicht
   { id: 'toggleSnap', label: 'Einrasten', description: 'Magnetisches Snapping umschalten', category: 'Ansicht' },
   { id: 'zoomIn', label: 'Reinzoomen', description: 'Timeline-Skala vergrößern', category: 'Ansicht' },
   { id: 'zoomOut', label: 'Rauszoomen', description: 'Timeline-Skala verkleinern', category: 'Ansicht' },
+  { id: 'toggleMediaPanel', label: 'Medienlager umschalten', description: 'Medienlager-Panel ein- oder ausblenden', category: 'Ansicht' },
+  { id: 'toggleInspectorPanel', label: 'Inspector umschalten', description: 'Inspector-Panel ein- oder ausblenden', category: 'Ansicht' },
+  { id: 'toggleTimelinePanel', label: 'Spuren-Panel umschalten', description: 'Timeline-Bereich ein- oder ausblenden', category: 'Ansicht' },
+
+  // Studio
+  { id: 'switchStudioCut', label: 'Studio: Quick Cut', description: 'Zum Haupt-Schnittstudio wechseln', category: 'Studio' },
+  { id: 'switchStudioEffects', label: 'Studio: Quick Effects', description: 'Zum Effekt-Baukasten wechseln', category: 'Studio' },
+  { id: 'switchStudioTransitions', label: 'Studio: Quick Transitions', description: 'Zum Übergangs-Editor wechseln', category: 'Studio' },
+  { id: 'saveProject', label: 'Projekt speichern (.qcs)', description: 'Projektarchiv inkl. Medien als .qcs herunterladen', category: 'Studio' },
+  { id: 'quickSaveLocal', label: 'Lokal zwischenspeichern', description: 'Schnappschuss sofort im Browser-Speicher sichern', category: 'Studio' },
+  { id: 'openImport', label: 'Projekt importieren', description: 'Filmora- oder Camtasia-Import öffnen', category: 'Studio' },
   { id: 'openExport', label: 'Export öffnen', description: 'Export-Dialog sofort aufrufen', category: 'Studio' },
   { id: 'openSettings', label: 'Einstellungen', description: 'Zwischen Studio und Settings wechseln', category: 'Studio' },
 ];
 
 export const DEFAULT_HOTKEYS: Record<HotkeyAction, string> = {
+  // Wiedergabe
   playPause: 'Space',
-  split: 'S',
-  razor: 'B',
-  delete: 'Delete',
-  undo: 'Ctrl+Z',
-  duplicate: 'Ctrl+D',
   stepBack: 'ArrowLeft',
   stepForward: 'ArrowRight',
   jumpStart: 'Home',
+  jumpEnd: 'End',
+  toggleMasterMute: 'M',
+  toggleFullscreen: 'F',
+
+  // Schnitt
+  split: 'S',
+  razor: 'B',
+  delete: 'Delete',
+  duplicate: 'Ctrl+D',
+  undo: 'Ctrl+Z',
+  selectAll: 'Ctrl+A',
+  detachAudio: 'Shift+D',
+  toggleFade: 'Shift+F',
+  openCropZoom: 'C',
+  resetTransform: 'Shift+R',
+  addMarker: 'Shift+M',
+  addVideoTrack: 'Ctrl+Shift+V',
+  addAudioTrack: 'Ctrl+Shift+A',
+
+  // Werkzeuge
+  takeScreenshot: 'Shift+S',
+  openRecorder: 'R',
+  toggleMixer: 'X',
+  addPopup: 'P',
+  addSubtitle: 'T',
+  openChromaKey: 'K',
+  openColorGrading: 'G',
+
+  // Ansicht
   toggleSnap: 'N',
   zoomIn: '=',
   zoomOut: '-',
+  toggleMediaPanel: 'Alt+1',
+  toggleInspectorPanel: 'Alt+2',
+  toggleTimelinePanel: 'Alt+3',
+
+  // Studio
+  switchStudioCut: 'Shift+1',
+  switchStudioEffects: 'Shift+2',
+  switchStudioTransitions: 'Shift+3',
+  saveProject: 'Ctrl+S',
+  quickSaveLocal: 'Alt+S',
+  openImport: 'Ctrl+I',
   openExport: 'Ctrl+E',
   openSettings: 'Ctrl+,',
 };
@@ -616,17 +722,34 @@ export function serializeKeyboardEvent(e: KeyboardEvent): string | null {
     return null;
   }
 
+  const isDigitCode = /^Digit[0-9]$/.test(e.code);
+  const isLetterCode = /^Key[A-Z]$/.test(e.code);
+  const isLetterKey = /^[a-zA-Z]$/.test(rawKey);
+  const hasPrimaryMod = e.ctrlKey || e.metaKey || e.altKey;
+
   const parts: string[] = [];
   if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
   if (e.altKey) parts.push('Alt');
-  if (e.shiftKey && rawKey.length > 1) parts.push('Shift');
-  if (e.shiftKey && rawKey.length === 1 && (e.ctrlKey || e.metaKey || e.altKey)) {
+  if (
+    e.shiftKey &&
+    (rawKey.length > 1 || hasPrimaryMod || isLetterKey || isLetterCode || isDigitCode)
+  ) {
     parts.push('Shift');
   }
 
   let keyName = rawKey;
-  if (e.code === 'Space' || rawKey === ' ') keyName = 'Space';
-  else if (rawKey.length === 1) keyName = rawKey.toUpperCase();
+  if (e.code === 'Space' || rawKey === ' ') {
+    keyName = 'Space';
+  } else if (isDigitCode && (e.shiftKey || hasPrimaryMod)) {
+    keyName = e.code.slice(5);
+  } else if (isLetterKey) {
+    keyName = rawKey.toUpperCase();
+  } else if (isLetterCode && hasPrimaryMod) {
+    keyName = e.code.slice(3).toUpperCase();
+  } else if (rawKey.length === 1) {
+    keyName = rawKey.toUpperCase();
+  }
+
   parts.push(keyName);
   return parts.join('+');
 }
@@ -638,6 +761,10 @@ export function matchesHotkey(e: KeyboardEvent, binding: string): boolean {
   if (pressed.toLowerCase() === binding.toLowerCase()) return true;
   // Treat Backspace as secondary alias for Delete when Delete is bound
   if (binding === 'Delete' && pressed === 'Backspace') return true;
+  // Treat '+' as natural alias for '=' on German QWERTZ keyboards when '=' is bound
+  if (binding === '=' && (pressed === '+' || (e.key === '+' && !e.ctrlKey && !e.metaKey && !e.altKey))) {
+    return true;
+  }
   return false;
 }
 

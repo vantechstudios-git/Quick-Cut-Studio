@@ -458,18 +458,33 @@ export function buildRenderCommand(
   const inputIndexByClip = new Map<string, number>();
   let nextInputIdx = 0;
 
+  const hasAudibleVolume = (c: { volume?: number; volumeKeyframes?: VolumeKeyframe[] }): boolean => {
+    if ((c.volume ?? 1) > 0.001) return true;
+    return Boolean(c.volumeKeyframes?.some((k) => (k.volume ?? 0) > 0.001));
+  };
+
   const validVideoClips = project.clips.filter(
     (c): c is VideoClip =>
       c.kind === 'video' &&
       isTrackVideoVisible(c.trackId) &&
       Boolean(mediaMap.get(c.mediaId))
   );
+  const audioVideoClips = project.clips.filter(
+    (c): c is VideoClip => {
+      if (c.kind !== 'video' || c.audioDetached || c.muted || !isTrackAudioActive(c.trackId)) {
+        return false;
+      }
+      if (!hasAudibleVolume(c)) return false;
+      const asset = mediaMap.get(c.mediaId);
+      return Boolean(asset && asset.type !== 'image' && asset.hasAudio);
+    }
+  );
   const validAudioClips = project.clips.filter(
     (c): c is AudioClip =>
       c.kind === 'audio' &&
       isTrackAudioActive(c.trackId) &&
       !c.muted &&
-      c.volume > 0.001 &&
+      hasAudibleVolume(c) &&
       Boolean(mediaMap.get(c.mediaId))
   );
 
@@ -479,7 +494,15 @@ export function buildRenderCommand(
     return resolveInside(MEDIA_DIR, asset.serverFile);
   };
 
-  for (const c of [...validVideoClips, ...validAudioClips]) {
+  const uniqueInputClips: Array<VideoClip | AudioClip> = [];
+  const seenClipIds = new Set<string>();
+  for (const c of [...validVideoClips, ...audioVideoClips, ...validAudioClips]) {
+    if (seenClipIds.has(c.id)) continue;
+    seenClipIds.add(c.id);
+    uniqueInputClips.push(c);
+  }
+
+  for (const c of uniqueInputClips) {
     const p = clipMediaPath(c.mediaId);
     if (!p || !fs.existsSync(p)) continue;
     const asset = mediaMap.get(c.mediaId);
@@ -704,18 +727,20 @@ export function buildRenderCommand(
     currentVideo = 'v_final';
   }
 
-  // Audio mixing: include unmuted video clips with audio + standalone audio clips
+  // Audio mixing: include unmuted video clips with audio (even if video track is hidden) + standalone audio clips
   const audioStreamLabels: string[] = [];
   let audioIdx = 0;
 
-  for (const clip of validVideoClips) {
+  const appendClipAudio = (clip: VideoClip | AudioClip) => {
+    const inIdx = inputIndexByClip.get(clip.id);
+    if (inIdx === undefined) return;
     const asset = mediaMap.get(clip.mediaId);
-    if (!asset?.hasAudio || clip.audioDetached || clip.muted || !isTrackAudioActive(clip.trackId)) continue;
-    if ((clip.volume ?? 1) <= 0.001) continue;
-    const inIdx = inputIndexByClip.get(clip.id);
-    if (inIdx === undefined) continue;
-    const dur = getClipDur(clip);
-    const delayMs = Math.max(0, Math.round(clip.start * 1000));
+    if (asset && asset.duration > 0.1 && clip.trimStart >= asset.duration - 0.05) return;
+
+    const safeTrimStart = Math.max(0, clip.trimStart || 0);
+    const safeTrimEnd = Math.max(safeTrimStart + 0.1, clip.trimEnd || (asset?.duration ?? safeTrimStart + 1));
+    const dur = getClipDur({ ...clip, trimStart: safeTrimStart, trimEnd: safeTrimEnd });
+    const delayMs = Math.max(0, Math.round((clip.start || 0) * 1000));
     const tempo = atempoChain(clip.speed || 1);
     const fadeIn = Math.max(0, Math.min(dur * 0.5, clip.fadeInSec || 0));
     const fadeOut = Math.max(0, Math.min(dur * 0.5, clip.fadeOutSec || 0));
@@ -723,7 +748,7 @@ export function buildRenderCommand(
     const volExpr = buildVolumeExpr(clip.volume ?? 1, clip.volumeKeyframes);
     const hasVolKf = Boolean(clip.volumeKeyframes && clip.volumeKeyframes.length > 0);
     const chain: string[] = [
-      `atrim=start=${Math.max(0, clip.trimStart).toFixed(3)}:end=${Math.max(clip.trimStart + 0.1, clip.trimEnd).toFixed(3)}`,
+      `atrim=start=${safeTrimStart.toFixed(3)}:end=${safeTrimEnd.toFixed(3)}`,
       'asetpts=PTS-STARTPTS',
       ...(tempo ? [tempo] : []),
       'aresample=48000',
@@ -737,50 +762,35 @@ export function buildRenderCommand(
     const lbl = `aud_${audioIdx++}`;
     filterParts.push(`[${inIdx}:a]${chain.join(',')}[${lbl}]`);
     audioStreamLabels.push(`[${lbl}]`);
+  };
+
+  for (const clip of audioVideoClips) {
+    appendClipAudio(clip);
   }
-
   for (const clip of validAudioClips) {
-    const inIdx = inputIndexByClip.get(clip.id);
-    if (inIdx === undefined) continue;
-    const dur = getClipDur(clip);
-    const delayMs = Math.max(0, Math.round(clip.start * 1000));
-    const tempo = atempoChain(clip.speed || 1);
-    const fadeIn = Math.max(0, Math.min(dur * 0.5, clip.fadeInSec || 0));
-    const fadeOut = Math.max(0, Math.min(dur * 0.5, clip.fadeOutSec || 0));
-
-    const volExpr = buildVolumeExpr(clip.volume ?? 1, clip.volumeKeyframes);
-    const hasVolKf = Boolean(clip.volumeKeyframes && clip.volumeKeyframes.length > 0);
-    const chain: string[] = [
-      `atrim=start=${Math.max(0, clip.trimStart).toFixed(3)}:end=${Math.max(clip.trimStart + 0.1, clip.trimEnd).toFixed(3)}`,
-      'asetpts=PTS-STARTPTS',
-      ...(tempo ? [tempo] : []),
-      'aresample=48000',
-      'aformat=sample_fmts=fltp:channel_layouts=stereo',
-      ...buildAudioFxFilters(clip.audioFx),
-      hasVolKf ? `volume='${volExpr}':eval=frame` : `volume=${volExpr}`,
-      ...(fadeIn > 0.02 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(3)}`] : []),
-      ...(fadeOut > 0.02 ? [`afade=t=out:st=${Math.max(0, dur - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}`] : []),
-      ...(delayMs > 0 ? [`adelay=${delayMs}|${delayMs}`] : []),
-    ];
-    const lbl = `aud_${audioIdx++}`;
-    filterParts.push(`[${inIdx}:a]${chain.join(',')}[${lbl}]`);
-    audioStreamLabels.push(`[${lbl}]`);
+    appendClipAudio(clip);
   }
 
   const audioSampleRate = settings.audioSampleRate === 44100 ? 44100 : 48000;
   const audioChannels = settings.audioChannels === 'mono' ? 'mono' : 'stereo';
   const audioCodec = settings.audioCodec ?? (format === 'webm' ? 'opus' : 'aac');
   const audioBitrateKbps = settings.audioBitrateKbps ?? 192;
-  const normalizeFilter = settings.normalizeAudio ? ',loudnorm=I=-14:TP=-1.5:LRA=11' : '';
+  const normalizeFilter = settings.normalizeAudio
+    ? totalDuration >= 3.0
+      ? ',loudnorm=I=-14:TP=-1.5:LRA=11'
+      : ',dynaudnorm=f=150:g=15:p=0.9'
+    : '';
 
   if (includeAudio) {
     if (audioStreamLabels.length === 0) {
       filterParts.push(`anullsrc=r=48000:cl=stereo:d=${totalDuration.toFixed(3)}[a_final]`);
     } else if (audioStreamLabels.length === 1) {
-      filterParts.push(`${audioStreamLabels[0]}apad=whole_dur=${totalDuration.toFixed(3)},atrim=0:${totalDuration.toFixed(3)}${normalizeFilter}[a_final]`);
+      filterParts.push(
+        `${audioStreamLabels[0]}apad=whole_dur=${totalDuration.toFixed(3)},atrim=0:${totalDuration.toFixed(3)}${normalizeFilter}[a_final]`
+      );
     } else {
       filterParts.push(
-        `${audioStreamLabels.join('')}amix=inputs=${audioStreamLabels.length}:normalize=0:dropout_transition=0,alimiter=limit=0.95,apad=whole_dur=${totalDuration.toFixed(3)},atrim=0:${totalDuration.toFixed(3)}${normalizeFilter}[a_final]`
+        `${audioStreamLabels.join('')}amix=inputs=${audioStreamLabels.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95,apad=whole_dur=${totalDuration.toFixed(3)},atrim=0:${totalDuration.toFixed(3)}${normalizeFilter}[a_final]`
       );
     }
   }

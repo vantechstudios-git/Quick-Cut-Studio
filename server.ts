@@ -1205,9 +1205,37 @@ app.post('/api/render-jobs', async (req: Request, res: Response) => {
 
   try {
     const caps = await detectCapabilities();
+
+    // Verify true on-disk audio presence for every media item referenced on the timeline
+    // so imported/reloaded projects never silently drop audio or fail on missing ':a' streams.
+    const referencedMediaIds = new Set(project.clips.map((c) => c.mediaId));
+    const hydratedMedia = await Promise.all(
+      (project.media ?? []).map(async (asset) => {
+        if (!referencedMediaIds.has(asset.id) || asset.type === 'image' || !asset.serverFile) {
+          return asset;
+        }
+        const mediaPath = resolveInside(MEDIA_DIR, asset.serverFile);
+        if (!mediaPath || !fs.existsSync(mediaPath)) return asset;
+        try {
+          const probe = await probeMedia(mediaPath);
+          return {
+            ...asset,
+            hasAudio: probe.hasAudio,
+            duration: probe.duration > 0.05 ? probe.duration : asset.duration,
+          };
+        } catch {
+          return asset;
+        }
+      })
+    );
+    const verifiedProject: ProjectState = {
+      ...project,
+      media: hydratedMedia,
+    };
+
     const { args, totalDuration, encoderLabel, tempFiles, fallbackNote } = buildRenderCommand(
       jobId,
-      project,
+      verifiedProject,
       normalizedSettings,
       outputPath,
       caps

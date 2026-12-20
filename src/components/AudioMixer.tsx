@@ -20,6 +20,8 @@ interface AudioMixerProps {
   onTrackMuteToggle: (trackId: string) => void;
   meterRef: React.MutableRefObject<AudioMeterSnapshot>;
   isPlaying: boolean;
+  toggleShortcutHint?: string;
+  muteShortcutHint?: string;
 }
 
 function toDbLabel(gain: number, muted: boolean): string {
@@ -39,6 +41,8 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({
   onTrackMuteToggle,
   meterRef,
   isPlaying,
+  toggleShortcutHint,
+  muteShortcutHint,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const leftBarRef = useRef<HTMLDivElement | null>(null);
@@ -127,7 +131,7 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({
         type="button"
         onClick={onToggleOpen}
         className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-[var(--qc-border)] bg-[var(--qc-panel-bg)]/95 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 shadow-[0_6px_18px_rgba(0,0,0,0.45)] backdrop-blur-sm transition hover:border-[var(--qc-accent)]/60 hover:bg-[var(--qc-btn-hover)] hover:text-white cursor-pointer"
-        title="Audio Mixer einblenden"
+        title={toggleShortcutHint ? `Audio Mixer einblenden (${toggleShortcutHint})` : 'Audio Mixer einblenden'}
       >
         <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--qc-accent)]" />
         <span>Mixer</span>
@@ -151,7 +155,7 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({
         type="button"
         onClick={onToggleOpen}
         className="flex w-full shrink-0 items-center justify-between border-b border-white/[0.05] px-3.5 py-2.5 text-left transition hover:bg-white/[0.04] cursor-pointer"
-        title="Audio Mixer einklappen"
+        title={toggleShortcutHint ? `Audio Mixer einklappen (${toggleShortcutHint})` : 'Audio Mixer einklappen'}
       >
         <div className="flex items-center gap-2">
           <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--qc-accent)]" />
@@ -205,6 +209,11 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({
           <button
             type="button"
             onClick={onMasterMuteToggle}
+            title={
+              muteShortcutHint
+                ? `Master-Ton umschalten (${muteShortcutHint})`
+                : 'Master-Ton umschalten'
+            }
             className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-semibold transition cursor-pointer ${
               masterMuted
                 ? 'bg-rose-500/20 text-rose-300'

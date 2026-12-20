@@ -10,9 +10,11 @@ import {
   LayoutPanelLeft,
   Palette,
   RotateCcw,
+  Search,
   SlidersHorizontal,
   Sparkles,
   Upload,
+  X,
 } from 'lucide-react';
 import { ASPECT_RATIOS } from '../catalog';
 import {
@@ -28,6 +30,7 @@ import {
   type AppSettings,
   type DesignStyleId,
   type HotkeyAction,
+  type HotkeyCategory,
   type PanelKey,
   type PlaybackEndBehavior,
   type RadiusId,
@@ -139,6 +142,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const [section, setSection] = useState<SettingsSection>('hotkeys');
   const [recordingAction, setRecordingAction] = useState<HotkeyAction | null>(null);
+  const [hotkeySearch, setHotkeySearch] = useState('');
+  const [hotkeyCategoryFilter, setHotkeyCategoryFilter] = useState<'all' | HotkeyCategory>('all');
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const gpuInfo = useMemo(() => detectWebGL2Info(), []);
 
@@ -237,12 +242,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     { id: 'export', label: 'Export & Daten', desc: 'Standards & Backup', icon: <Film className="h-4 w-4" /> },
   ];
 
-  const categories: Array<'Wiedergabe' | 'Schnitt' | 'Ansicht' | 'Studio'> = [
+  const categories: HotkeyCategory[] = [
     'Wiedergabe',
     'Schnitt',
+    'Werkzeuge',
     'Ansicht',
     'Studio',
   ];
+
+  const filteredHotkeys = useMemo(() => {
+    const q = hotkeySearch.trim().toLowerCase();
+    return HOTKEY_META.filter((m) => {
+      if (hotkeyCategoryFilter !== 'all' && m.category !== hotkeyCategoryFilter) return false;
+      if (!q) return true;
+      const binding = formatHotkeyDisplay(settings.hotkeys[m.id] || '').toLowerCase();
+      return (
+        m.label.toLowerCase().includes(q) ||
+        m.description.toLowerCase().includes(q) ||
+        m.category.toLowerCase().includes(q) ||
+        binding.includes(q)
+      );
+    });
+  }, [hotkeyCategoryFilter, hotkeySearch, settings.hotkeys]);
 
   const { layout, design, workflow } = settings;
 
@@ -317,14 +338,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2
-                    className="text-xl font-bold tracking-tight text-zinc-50"
-                    style={{ fontFamily: 'var(--font-display)' }}
-                  >
-                    Tastenkürzel anpassen
-                  </h2>
+                  <div className="flex items-center gap-2.5">
+                    <h2
+                      className="text-xl font-bold tracking-tight text-zinc-50"
+                      style={{ fontFamily: 'var(--font-display)' }}
+                    >
+                      Tastenkürzel anpassen
+                    </h2>
+                    <span className="studio-well rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-zinc-300">
+                      {HOTKEY_META.length} Befehle
+                    </span>
+                    {conflicts.size > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-amber-400/15 px-2 py-0.5 text-[11px] font-semibold text-amber-200">
+                        <AlertTriangle className="h-3 w-3" />
+                        {conflicts.size} Konflikte
+                      </span>
+                    )}
+                  </div>
                   <p className="mt-0.5 text-xs text-zinc-400">
-                    Klicke auf eine Taste und drücke deine Wunsch-Kombination (Esc bricht ab).
+                    Klicke auf eine Taste und drücke deine Wunsch-Kombination (Esc bricht ab). Alle Studio-Funktionen sind frei belegbar.
                   </p>
                 </div>
                 <button
@@ -340,73 +372,158 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </button>
               </div>
 
-              {categories.map((cat) => (
-                <div key={cat} className="space-y-2.5">
-                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 px-1">
-                    {cat}
-                  </h3>
-                  <div className="grid gap-2">
-                    {HOTKEY_META.filter((m) => m.category === cat).map((meta) => {
-                      const isRec = recordingAction === meta.id;
-                      const binding = settings.hotkeys[meta.id];
-                      const isCustom = binding !== DEFAULT_HOTKEYS[meta.id];
-                      const conflict = conflicts.get(meta.id);
-                      return (
-                        <div
-                          key={meta.id}
-                          className={`studio-surface flex items-center justify-between gap-4 rounded-xl px-4 py-3 ${
-                            conflict ? 'ring-1 ring-amber-400/50' : ''
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-semibold text-zinc-100">{meta.label}</span>
-                              {conflict && (
-                                <span className="inline-flex items-center gap-1 rounded-md bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
-                                  <AlertTriangle className="h-3 w-3" />
-                                  {conflict}
-                                </span>
-                              )}
-                            </div>
-                            <p className="mt-0.5 text-[11px] text-zinc-400">{meta.description}</p>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => setRecordingAction(isRec ? null : meta.id)}
-                              className={`min-w-[118px] rounded-lg px-3 py-1.5 font-mono text-xs font-semibold tabular-nums transition-all cursor-pointer ${
-                                isRec
-                                  ? 'studio-btn-primary animate-pulse'
-                                  : 'studio-well text-zinc-100 hover:bg-[var(--qc-btn-hover)]'
-                              }`}
-                            >
-                              {isRec ? 'Taste drücken…' : formatHotkeyDisplay(binding)}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!isCustom}
-                              onClick={() =>
-                                onChange({
-                                  ...settings,
-                                  hotkeys: {
-                                    ...settings.hotkeys,
-                                    [meta.id]: DEFAULT_HOTKEYS[meta.id],
-                                  },
-                                })
-                              }
-                              className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-25 cursor-pointer"
-                              title="Auf Standard zurücksetzen"
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+              {/* Search & Category Filter Bar */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="studio-well relative flex min-w-[220px] flex-1 items-center rounded-xl px-3 py-1.5">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                  <input
+                    type="text"
+                    value={hotkeySearch}
+                    onChange={(e) => setHotkeySearch(e.target.value)}
+                    placeholder="Befehl, Kategorie oder Taste suchen…"
+                    className="w-full bg-transparent px-2 text-xs text-zinc-100 placeholder:text-zinc-500 outline-none"
+                  />
+                  {hotkeySearch && (
+                    <button
+                      type="button"
+                      onClick={() => setHotkeySearch('')}
+                      className="text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                      aria-label="Suche leeren"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
-              ))}
+
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setHotkeyCategoryFilter('all')}
+                    className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      hotkeyCategoryFilter === 'all' ? 'studio-btn-active' : 'studio-btn text-zinc-400'
+                    }`}
+                  >
+                    Alle ({HOTKEY_META.length})
+                  </button>
+                  {categories.map((cat) => {
+                    const count = HOTKEY_META.filter((m) => m.category === cat).length;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setHotkeyCategoryFilter(cat)}
+                        className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          hotkeyCategoryFilter === cat ? 'studio-btn-active' : 'studio-btn text-zinc-400'
+                        }`}
+                      >
+                        {cat} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {filteredHotkeys.length === 0 && (
+                <div className="studio-surface rounded-xl px-4 py-8 text-center text-xs text-zinc-400">
+                  Keine Tastenkürzel für „{hotkeySearch}“ gefunden.
+                </div>
+              )}
+
+              {categories.map((cat) => {
+                const items = filteredHotkeys.filter((m) => m.category === cat);
+                if (items.length === 0) return null;
+                return (
+                  <div key={cat} className="space-y-2">
+                    <div className="flex items-center justify-between px-1">
+                      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
+                        {cat}
+                      </h3>
+                      <span className="font-mono text-[10px] tabular-nums text-zinc-600">
+                        {items.length}
+                      </span>
+                    </div>
+                    <div className="grid gap-1.5">
+                      {items.map((meta) => {
+                        const isRec = recordingAction === meta.id;
+                        const binding = settings.hotkeys[meta.id] ?? '';
+                        const isCustom = binding !== DEFAULT_HOTKEYS[meta.id];
+                        const conflict = conflicts.get(meta.id);
+                        return (
+                          <div
+                            key={meta.id}
+                            className={`studio-surface flex items-center justify-between gap-4 rounded-xl px-4 py-2.5 ${
+                              conflict ? 'ring-1 ring-amber-400/50' : ''
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-semibold text-zinc-100">{meta.label}</span>
+                                {conflict && (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+                                    <AlertTriangle className="h-3 w-3" />
+                                    {conflict}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="mt-0.5 text-[11px] text-zinc-400">{meta.description}</p>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setRecordingAction(isRec ? null : meta.id)}
+                                className={`min-w-[126px] rounded-lg px-3 py-1.5 font-mono text-xs font-semibold tabular-nums transition-all cursor-pointer ${
+                                  isRec
+                                    ? 'studio-btn-primary animate-pulse'
+                                    : 'studio-well text-zinc-100 hover:bg-[var(--qc-btn-hover)]'
+                                }`}
+                              >
+                                {isRec ? 'Taste drücken…' : formatHotkeyDisplay(binding)}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!binding}
+                                onClick={() =>
+                                  onChange({
+                                    ...settings,
+                                    hotkeys: {
+                                      ...settings.hotkeys,
+                                      [meta.id]: '',
+                                    },
+                                  })
+                                }
+                                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-25 cursor-pointer"
+                                title="Belegung entfernen"
+                                aria-label="Belegung entfernen"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!isCustom}
+                                onClick={() =>
+                                  onChange({
+                                    ...settings,
+                                    hotkeys: {
+                                      ...settings.hotkeys,
+                                      [meta.id]: DEFAULT_HOTKEYS[meta.id],
+                                    },
+                                  })
+                                }
+                                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-25 cursor-pointer"
+                                title="Auf Standard zurücksetzen"
+                                aria-label="Auf Standard zurücksetzen"
+                              >
+                                <RotateCcw className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
             </>
           )}
 

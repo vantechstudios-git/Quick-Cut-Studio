@@ -141,7 +141,7 @@ const makeVideoClip = (asset: MediaAsset, trackId: string, start: number, isOver
   trimEnd: Math.max(0.5, asset.type === 'image' ? (asset.duration > 0.5 ? asset.duration : 5) : asset.duration),
   speed: 1,
   volume: 1,
-  muted: asset.type === 'image' ? true : isOverlay,
+  muted: asset.type === 'image',
   fadeInSec: 0,
   fadeOutSec: 0,
   xPct: isOverlay ? 80 : 50,
@@ -1745,13 +1745,17 @@ export default function App() {
     }
   }, [seekTo, showToast, snapshotHistory]);
 
-  // Global customizable keyboard shortcuts
+  // Global customizable keyboard shortcuts (all studio features)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      const inInput =
+      const inInput = Boolean(
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+      );
       if (showSplash) return;
       if (inInput) return;
 
@@ -1772,25 +1776,26 @@ export default function App() {
       }
 
       const step = Math.max(0.02, settingsRef.current.workflow.stepSeconds || 0.1);
+      const getActiveClipId = (kind?: 'video' | 'audio'): string | null => {
+        const proj = projectRef.current;
+        const selId = selectedClipIds[0];
+        if (selId) {
+          const found = proj.clips.find((c) => c.id === selId);
+          if (found && (!kind || found.kind === kind)) return found.id;
+        }
+        const t = playheadRef.current;
+        const under = proj.clips.find((c) => {
+          if (kind && c.kind !== kind) return false;
+          const d = getClipDuration(c);
+          return t >= c.start && t <= c.start + d;
+        });
+        return under?.id ?? null;
+      };
 
+      // Wiedergabe
       if (matchesHotkey(e, hk.playPause)) {
         e.preventDefault();
         setIsPlaying((p) => !p);
-      } else if (matchesHotkey(e, hk.split)) {
-        e.preventDefault();
-        splitAtPlayhead();
-      } else if (matchesHotkey(e, hk.razor)) {
-        e.preventDefault();
-        setRazorMode((r) => !r);
-      } else if (matchesHotkey(e, hk.delete)) {
-        e.preventDefault();
-        deleteSelected();
-      } else if (matchesHotkey(e, hk.undo)) {
-        e.preventDefault();
-        undo();
-      } else if (matchesHotkey(e, hk.duplicate)) {
-        e.preventDefault();
-        duplicateSelected();
       } else if (matchesHotkey(e, hk.stepBack)) {
         e.preventDefault();
         seekTo(playheadRef.current - step);
@@ -1800,7 +1805,115 @@ export default function App() {
       } else if (matchesHotkey(e, hk.jumpStart)) {
         e.preventDefault();
         seekTo(0);
-      } else if (matchesHotkey(e, hk.toggleSnap)) {
+      } else if (matchesHotkey(e, hk.jumpEnd)) {
+        e.preventDefault();
+        seekTo(getProjectDuration(projectRef.current));
+      } else if (matchesHotkey(e, hk.toggleMasterMute)) {
+        e.preventDefault();
+        setMasterMuted((m) => {
+          const next = !m;
+          showToast(next ? 'Master-Ton stummgeschaltet.' : 'Master-Ton aktiviert.');
+          return next;
+        });
+      } else if (matchesHotkey(e, hk.toggleFullscreen)) {
+        e.preventDefault();
+        togglePreviewFullscreen();
+      }
+      // Schnitt & Timeline
+      else if (matchesHotkey(e, hk.split)) {
+        e.preventDefault();
+        splitAtPlayhead();
+      } else if (matchesHotkey(e, hk.razor)) {
+        e.preventDefault();
+        setRazorMode((r) => !r);
+      } else if (matchesHotkey(e, hk.delete)) {
+        e.preventDefault();
+        deleteSelected();
+      } else if (matchesHotkey(e, hk.duplicate)) {
+        e.preventDefault();
+        duplicateSelected();
+      } else if (matchesHotkey(e, hk.undo)) {
+        e.preventDefault();
+        undo();
+      } else if (matchesHotkey(e, hk.selectAll)) {
+        e.preventDefault();
+        const allIds = projectRef.current.clips.map((c) => c.id);
+        setSelectedClipIds(allIds);
+        if (allIds.length > 0) showToast(`${allIds.length} Clips ausgewählt.`);
+      } else if (matchesHotkey(e, hk.detachAudio)) {
+        e.preventDefault();
+        const cid = getActiveClipId('video');
+        if (cid) detachAudio(cid);
+        else showToast('Bitte zuerst einen Videoclip mit Ton auswählen.', 'info');
+      } else if (matchesHotkey(e, hk.toggleFade)) {
+        e.preventDefault();
+        const cid = getActiveClipId();
+        if (cid) toggleFade(cid);
+        else showToast('Bitte zuerst einen Clip auswählen.', 'info');
+      } else if (matchesHotkey(e, hk.openCropZoom)) {
+        e.preventDefault();
+        const cid = getActiveClipId('video');
+        if (cid) {
+          setSelectedClipIds([cid]);
+          setCropZoomClipId(cid);
+        } else {
+          showToast('Bitte zuerst einen Videoclip auswählen.', 'info');
+        }
+      } else if (matchesHotkey(e, hk.resetTransform)) {
+        e.preventDefault();
+        const cid = getActiveClipId('video');
+        if (cid) {
+          resetTransform(cid);
+          showToast('Clip-Transformation zurückgesetzt.');
+        } else {
+          showToast('Bitte zuerst einen Videoclip auswählen.', 'info');
+        }
+      } else if (matchesHotkey(e, hk.addMarker)) {
+        e.preventDefault();
+        handleAddMarker(playheadRef.current, 'rose', 'Markierung');
+      } else if (matchesHotkey(e, hk.addVideoTrack)) {
+        e.preventDefault();
+        addTrack('video');
+      } else if (matchesHotkey(e, hk.addAudioTrack)) {
+        e.preventDefault();
+        addTrack('audio');
+      }
+      // Werkzeuge & Overlays
+      else if (matchesHotkey(e, hk.takeScreenshot)) {
+        e.preventDefault();
+        void handleCaptureScreenshot();
+      } else if (matchesHotkey(e, hk.openRecorder)) {
+        e.preventDefault();
+        setIsPlaying(false);
+        setRecorderOpen((o) => !o);
+      } else if (matchesHotkey(e, hk.toggleMixer)) {
+        e.preventDefault();
+        setMixerOpen((o) => !o);
+      } else if (matchesHotkey(e, hk.addPopup)) {
+        e.preventDefault();
+        if (POPUP_TEMPLATES[0]) addPopup(POPUP_TEMPLATES[0]);
+      } else if (matchesHotkey(e, hk.addSubtitle)) {
+        e.preventDefault();
+        addSubtitleItem();
+      } else if (matchesHotkey(e, hk.openChromaKey)) {
+        e.preventDefault();
+        const cid = getActiveClipId('video');
+        if (cid) setSelectedClipIds([cid]);
+        setSettings((prev) =>
+          prev.layout.showInspector ? prev : { ...prev, layout: { ...prev.layout, showInspector: true } }
+        );
+        setInspectorTab('fx');
+      } else if (matchesHotkey(e, hk.openColorGrading)) {
+        e.preventDefault();
+        const cid = getActiveClipId('video');
+        if (cid) setSelectedClipIds([cid]);
+        setSettings((prev) =>
+          prev.layout.showInspector ? prev : { ...prev, layout: { ...prev.layout, showInspector: true } }
+        );
+        setInspectorTab('color');
+      }
+      // Ansicht & Panels
+      else if (matchesHotkey(e, hk.toggleSnap)) {
         e.preventDefault();
         setSnapping((s) => !s);
       } else if (matchesHotkey(e, hk.zoomIn)) {
@@ -1809,6 +1922,45 @@ export default function App() {
       } else if (matchesHotkey(e, hk.zoomOut)) {
         e.preventDefault();
         setPxPerSec((z) => Math.max(2, Math.round(z / 1.25)));
+      } else if (matchesHotkey(e, hk.toggleMediaPanel)) {
+        e.preventDefault();
+        setSettings((prev) => ({
+          ...prev,
+          layout: { ...prev.layout, showMedia: !prev.layout.showMedia },
+        }));
+      } else if (matchesHotkey(e, hk.toggleInspectorPanel)) {
+        e.preventDefault();
+        setSettings((prev) => ({
+          ...prev,
+          layout: { ...prev.layout, showInspector: !prev.layout.showInspector },
+        }));
+      } else if (matchesHotkey(e, hk.toggleTimelinePanel)) {
+        e.preventDefault();
+        setSettings((prev) => ({
+          ...prev,
+          layout: { ...prev.layout, showTimeline: !prev.layout.showTimeline },
+        }));
+      }
+      // Studio & Projekt
+      else if (matchesHotkey(e, hk.switchStudioCut)) {
+        e.preventDefault();
+        switchStudioMode('cut');
+      } else if (matchesHotkey(e, hk.switchStudioEffects)) {
+        e.preventDefault();
+        switchStudioMode('effects');
+      } else if (matchesHotkey(e, hk.switchStudioTransitions)) {
+        e.preventDefault();
+        switchStudioMode('transitions');
+      } else if (matchesHotkey(e, hk.saveProject)) {
+        e.preventDefault();
+        void handleSaveProjectArchive();
+      } else if (matchesHotkey(e, hk.quickSaveLocal)) {
+        e.preventDefault();
+        handleQuickSaveLocal();
+      } else if (matchesHotkey(e, hk.openImport)) {
+        e.preventDefault();
+        setReportViewOnly(false);
+        setExternalImportOpen(true);
       } else if (matchesHotkey(e, hk.openExport)) {
         e.preventDefault();
         setExportOpen(true);
@@ -1816,7 +1968,31 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [closeSettings, deleteSelected, duplicateSelected, seekTo, settingsOpen, showSplash, splitAtPlayhead, toggleSettings, undo]);
+  }, [
+    addPopup,
+    addSubtitleItem,
+    addTrack,
+    closeSettings,
+    deleteSelected,
+    detachAudio,
+    duplicateSelected,
+    handleAddMarker,
+    handleCaptureScreenshot,
+    handleQuickSaveLocal,
+    handleSaveProjectArchive,
+    resetTransform,
+    seekTo,
+    selectedClipIds,
+    settingsOpen,
+    showSplash,
+    showToast,
+    splitAtPlayhead,
+    switchStudioMode,
+    toggleFade,
+    togglePreviewFullscreen,
+    toggleSettings,
+    undo,
+  ]);
 
   // Live drag resizing for studio panel gutters
   const startColumnResize = useCallback(
@@ -1975,28 +2151,32 @@ export default function App() {
                       id: 'cut' as StudioMode,
                       title: 'Quick Cut',
                       desc: 'Timeline, Schnitt, Audio & Color Grading',
+                      shortcut: formatHotkeyDisplay(hotkeys.switchStudioCut),
                       Icon: Film,
                     },
                     {
                       id: 'effects' as StudioMode,
                       title: 'Quick Effects',
                       desc: 'Modularer Effekt-Baukasten mit Keyframes',
+                      shortcut: formatHotkeyDisplay(hotkeys.switchStudioEffects),
                       Icon: Sparkles,
                     },
                     {
                       id: 'transitions' as StudioMode,
                       title: 'Quick Transitions',
                       desc: 'Eigene Übergänge mit Live A→B Vorschau',
+                      shortcut: formatHotkeyDisplay(hotkeys.switchStudioTransitions),
                       Icon: Shuffle,
                     },
                   ] as const
-                ).map(({ id, title, desc, Icon }) => {
+                ).map(({ id, title, desc, shortcut, Icon }) => {
                   const active = studioMode === id;
                   return (
                     <button
                       key={id}
                       type="button"
                       onClick={() => switchStudioMode(id)}
+                      title={`${title} (${shortcut})`}
                       className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors cursor-pointer ${
                         active ? 'studio-btn-active' : 'hover:bg-white/6 text-zinc-200'
                       }`}
@@ -2008,7 +2188,11 @@ export default function App() {
                         <div className="text-xs font-bold leading-tight">{title}</div>
                         <div className="truncate text-[10px] text-zinc-400">{desc}</div>
                       </div>
-                      {active && <Check className="h-3.5 w-3.5 shrink-0 qc-accent-text" />}
+                      {active ? (
+                        <Check className="h-3.5 w-3.5 shrink-0 qc-accent-text" />
+                      ) : (
+                        <span className="shrink-0 font-mono text-[9px] text-zinc-500">{shortcut}</span>
+                      )}
                     </button>
                   );
                 })}
@@ -2034,7 +2218,7 @@ export default function App() {
               className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
                 saveMenuOpen ? 'studio-btn-active' : 'studio-btn'
               }`}
-              title="Projekt speichern oder öffnen (.qcs)"
+              title={`Projekt speichern oder öffnen (${formatHotkeyDisplay(hotkeys.saveProject)})`}
             >
               <Save className="h-3.5 w-3.5" />
               <span className="hidden md:inline">Speichern</span>
@@ -2517,7 +2701,11 @@ export default function App() {
                 className={`ml-1 flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer ${
                   isPreviewFullscreen ? 'studio-btn-active' : 'studio-btn'
                 }`}
-                title={isPreviewFullscreen ? 'Vollbild beenden (Esc)' : 'Vorschau im Vollbild'}
+                title={
+                  isPreviewFullscreen
+                    ? `Vollbild beenden (Esc / ${formatHotkeyDisplay(hotkeys.toggleFullscreen)})`
+                    : `Vorschau im Vollbild (${formatHotkeyDisplay(hotkeys.toggleFullscreen)})`
+                }
                 aria-label={isPreviewFullscreen ? 'Vollbild beenden' : 'Vorschau im Vollbild'}
               >
                 {isPreviewFullscreen ? (
@@ -2534,7 +2722,7 @@ export default function App() {
                 onClick={() => void handleCaptureScreenshot()}
                 disabled={capturingScreenshot}
                 className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-50 cursor-pointer"
-                title="Screenshot in voller Projektauflösung auf die Timeline legen"
+                title={`Screenshot in voller Projektauflösung auf die Timeline legen (${formatHotkeyDisplay(hotkeys.takeScreenshot)})`}
                 aria-label="Screenshot aufnehmen"
               >
                 {capturingScreenshot ? (
@@ -2550,7 +2738,7 @@ export default function App() {
                   setRecorderOpen(true);
                 }}
                 className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer"
-                title="Eigene Audio-Aufnahme am Zeitstrahl starten"
+                title={`Eigene Audio-Aufnahme am Zeitstrahl starten (${formatHotkeyDisplay(hotkeys.openRecorder)})`}
                 aria-label="Audio-Aufnahme starten"
               >
                 <Mic className="h-3.5 w-3.5 text-rose-400" />
@@ -2577,6 +2765,8 @@ export default function App() {
       }}
       meterRef={meterRef}
       isPlaying={isPlaying}
+      toggleShortcutHint={formatHotkeyDisplay(hotkeys.toggleMixer)}
+      muteShortcutHint={formatHotkeyDisplay(hotkeys.toggleMasterMute)}
     />
   );
 
