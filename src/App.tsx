@@ -28,6 +28,7 @@ import {
   Sparkles,
   Square,
   Undo2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -44,6 +45,7 @@ import {
 } from './catalog';
 import { AudioMixer, type AudioMeterSnapshot } from './components/AudioMixer';
 import { CropZoomModal } from './components/CropZoomModal';
+import { DragGhost } from './components/DragGhost';
 import { EffectCreator } from './components/EffectCreator';
 import { ExportModal } from './components/ExportModal';
 import { Inspector, type InspectorTab } from './components/Inspector';
@@ -97,7 +99,7 @@ import type {
   TransitionType,
   VideoClip,
 } from './types';
-import type { TemplateDragPayload } from './utils/dnd';
+import { isExternalFileDrag, type TemplateDragPayload } from './utils/dnd';
 import {
   isDesktopApp,
   windowClose,
@@ -246,6 +248,7 @@ export default function App() {
   const saveMenuRef = useRef<HTMLDivElement | null>(null);
   const studioMenuRef = useRef<HTMLDivElement | null>(null);
   const projectFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [isGlobalFileDrag, setIsGlobalFileDrag] = useState(false);
   const meterRef = useRef<AudioMeterSnapshot>({
     left: 0,
     right: 0,
@@ -835,7 +838,8 @@ export default function App() {
   );
 
   const handleFilesSelected = useCallback(
-    async (files: File[]) => {
+    async (files: File[], dropTarget?: { trackId?: string; time?: number }) => {
+      let nextTime = dropTarget?.time;
       for (const file of files) {
         const upId = `up_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         setUploads((prev) => [
@@ -855,8 +859,40 @@ export default function App() {
           });
 
           let autoPlacedId: string | null = null;
+          const placeStart = nextTime;
           setProject((prev) => {
             const nextMedia = [...prev.media, asset];
+            if (dropTarget?.trackId) {
+              const videoTracks = prev.tracks
+                .filter((t) => t.kind === 'video')
+                .sort((a, b) => a.order - b.order);
+              const audioTracks = prev.tracks
+                .filter((t) => t.kind === 'audio')
+                .sort((a, b) => a.order - b.order);
+              let targetTrack = prev.tracks.find((t) => t.id === dropTarget.trackId && !t.locked);
+              if (targetTrack && asset.type === 'audio' && targetTrack.kind === 'video') {
+                targetTrack = audioTracks.find((t) => !t.locked) ?? audioTracks[0];
+              } else if (
+                targetTrack &&
+                (asset.type === 'video' || asset.type === 'image') &&
+                targetTrack.kind === 'audio' &&
+                !asset.hasAudio
+              ) {
+                targetTrack = videoTracks.find((t) => !t.locked) ?? videoTracks[0];
+              }
+              if (!targetTrack) {
+                targetTrack = asset.type === 'audio' ? audioTracks[0] : videoTracks[0];
+              }
+              if (targetTrack) {
+                const start = Math.max(0, placeStart ?? playheadRef.current);
+                const newClip =
+                  targetTrack.kind === 'audio' || asset.type === 'audio'
+                    ? makeAudioClip(asset, targetTrack.id, start)
+                    : makeVideoClip(asset, targetTrack.id, start, targetTrack.order > 0);
+                autoPlacedId = newClip.id;
+                return { ...prev, media: nextMedia, clips: [...prev.clips, newClip] };
+              }
+            }
             if (prev.clips.length === 0 && settingsRef.current.workflow.autoPlaceFirstImport) {
               const targetTrack =
                 asset.type === 'audio'
@@ -875,8 +911,14 @@ export default function App() {
           });
 
           if (autoPlacedId) {
+            if (nextTime !== undefined) {
+              nextTime += Math.max(0.5, asset.duration || 4);
+            }
             setSelectedClipIds([autoPlacedId]);
-            seekTo(0.05);
+            setRenderVersion((v) => v + 1);
+            if (!dropTarget?.trackId) {
+              seekTo(0.05);
+            }
           }
 
           if (asset.type === 'video' && settingsRef.current.workflow.autoGenerateProxy) {
@@ -900,6 +942,83 @@ export default function App() {
     },
     [handleGenerateProxy, seekTo, showToast]
   );
+
+  // Global OS external file drop handler: prevents accidental browser navigation and supports dropping files anywhere
+  const handleFilesSelectedRef = useRef(handleFilesSelected);
+  handleFilesSelectedRef.current = handleFilesSelected;
+  const externalImportOpenRef = useRef(externalImportOpen);
+  externalImportOpenRef.current = externalImportOpen;
+  const pxPerSecForDropRef = useRef(pxPerSec);
+  pxPerSecForDropRef.current = pxPerSec;
+
+  useEffect(() => {
+    let dragDepth = 0;
+
+    const onDragEnter = (e: DragEvent) => {
+      if (externalImportOpenRef.current || !isExternalFileDrag(e)) return;
+      e.preventDefault();
+      dragDepth += 1;
+      setIsGlobalFileDrag(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (externalImportOpenRef.current || !isExternalFileDrag(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      setIsGlobalFileDrag(true);
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!isExternalFileDrag(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0 || (e.clientX === 0 && e.clientY === 0)) {
+        dragDepth = 0;
+        setIsGlobalFileDrag(false);
+      }
+    };
+
+    const onDrop = (e: DragEvent) => {
+      dragDepth = 0;
+      setIsGlobalFileDrag(false);
+      if (e.defaultPrevented || externalImportOpenRef.current || !isExternalFileDrag(e)) return;
+      e.preventDefault();
+      const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+      if (files.length === 0) return;
+
+      // If dropped directly onto a Timeline track lane, place directly onto that track & time
+      const els = document.elementsFromPoint(e.clientX, e.clientY);
+      let trackId: string | undefined;
+      let scroller: HTMLElement | null = null;
+      for (const el of els) {
+        if (!(el instanceof HTMLElement)) continue;
+        if (!trackId && el.dataset.trackLaneId && el.dataset.trackLaneId !== 'subtitles') {
+          trackId = el.dataset.trackLaneId;
+        }
+        if (!scroller && el.dataset.timelineDropzone === 'true') {
+          scroller = el;
+        }
+      }
+      if (trackId && scroller) {
+        const rect = scroller.getBoundingClientRect();
+        const x = e.clientX - rect.left + scroller.scrollLeft - 248;
+        const dropTime = Math.max(0, Math.round((x / pxPerSecForDropRef.current) * 100) / 100);
+        void handleFilesSelectedRef.current(files, { trackId, time: dropTime });
+      } else {
+        void handleFilesSelectedRef.current(files);
+      }
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
 
   const addMediaToTimeline = useCallback(
     (asset: MediaAsset, targetTrackId?: string, startOverride?: number) => {
@@ -3110,6 +3229,26 @@ export default function App() {
           </div>
         )}
       </div>
+
+      {/* Floating pointer-drag preview pill */}
+      <DragGhost />
+
+      {/* Global external OS file drop indicator */}
+      {isGlobalFileDrag && !externalImportOpen && (
+        <div className="pointer-events-none fixed inset-3 z-[99990] flex items-center justify-center rounded-2xl border-2 border-dashed border-[var(--qc-accent)] bg-[#0b0b12]/70 backdrop-blur-[2px]">
+          <div className="flex items-center gap-3 rounded-2xl bg-[#161622]/95 px-5 py-3.5 shadow-[0_20px_60px_rgba(0,0,0,0.8)] ring-1 ring-[var(--qc-accent)]/60">
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--qc-accent)] text-white">
+              <Upload className="h-5 w-5" />
+            </span>
+            <div>
+              <p className="text-sm font-bold text-zinc-50">Dateien hier ablegen zum Importieren</p>
+              <p className="text-[11px] text-zinc-400">
+                Direkt auf eine Timeline-Spur oder ins Medienlager ziehen
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Smooth Woosh transition overlay for Studio & Theme switches */}
       <WooshOverlay

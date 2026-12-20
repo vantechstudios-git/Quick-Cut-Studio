@@ -32,9 +32,9 @@ import {
 } from '../catalog';
 import type { CustomEffectDef, CustomTransitionDef, MediaAsset } from '../types';
 import {
-  clearActiveDragPayload,
-  setMediaDragData,
-  setTemplateDragData,
+  isExternalFileDrag,
+  makeMediaDragPayload,
+  startPointerDrag,
   type TemplateDragPayload,
 } from '../utils/dnd';
 
@@ -107,15 +107,13 @@ export const MediaBin: React.FC<MediaBinProps> = ({
   const [filter, setFilter] = useState<MediaFilter>('all');
   const [sortBy, setSortBy] = useState<MediaSort>('recent');
 
-  const isFileDrag = (e: React.DragEvent) =>
-    Array.from(e.dataTransfer.types || []).includes('Files');
-
   const handleDrop = (e: React.DragEvent) => {
-    if (!isFileDrag(e)) {
+    if (!isExternalFileDrag(e)) {
       setIsDragging(false);
       return;
     }
     e.preventDefault();
+    e.stopPropagation();
     setIsDragging(false);
     const files = Array.from(e.dataTransfer.files);
     if (files.length > 0) {
@@ -154,8 +152,10 @@ export const MediaBin: React.FC<MediaBinProps> = ({
     <aside
       className="studio-panel flex h-full w-full shrink-0 flex-col overflow-hidden select-none"
       onDragOver={(e) => {
-        if (!isFileDrag(e)) return;
+        if (!isExternalFileDrag(e)) return;
         e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = 'copy';
         setIsDragging(true);
       }}
       onDragLeave={(e) => {
@@ -392,11 +392,10 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                 {filteredMedia.map((asset) => (
                   <div
                     key={asset.id}
-                    draggable
-                    onDragStart={(e) => setMediaDragData(e, asset)}
-                    onDragEnd={() => clearActiveDragPayload(60)}
+                    draggable={false}
+                    onPointerDown={(e) => startPointerDrag(e, makeMediaDragPayload(asset))}
                     onDoubleClick={() => onAddMediaToTimeline(asset)}
-                    className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                    className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5 touch-none"
                     title="In eine Timeline-Spur ziehen oder doppelklicken"
                   >
                     <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 transition-colors group-hover:text-zinc-400" />
@@ -557,16 +556,16 @@ export const MediaBin: React.FC<MediaBinProps> = ({
               .map((fx) => (
                 <div
                   key={fx.id}
-                  draggable
-                  onDragStart={(e) =>
-                    setTemplateDragData(e, {
+                  draggable={false}
+                  onPointerDown={(e) =>
+                    startPointerDrag(e, {
+                      type: 'template',
                       kind: 'effect',
                       id: fx.id,
                       label: fx.name,
                       color: fx.accentHex || 'var(--qc-accent)',
                     })
                   }
-                  onDragEnd={() => clearActiveDragPayload(60)}
                   onDoubleClick={() =>
                     onQuickApplyTemplate({
                       kind: 'effect',
@@ -575,7 +574,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                       color: fx.accentHex || 'var(--qc-accent)',
                     })
                   }
-                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5 touch-none"
                   title={`${fx.description} · Ziehen oder doppelklicken`}
                 >
                   <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
@@ -637,9 +636,10 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                 return (
                   <div
                     key={tpl.id}
-                    draggable
-                    onDragStart={(e) =>
-                      setTemplateDragData(e, {
+                    draggable={false}
+                    onPointerDown={(e) =>
+                      startPointerDrag(e, {
+                        type: 'template',
                         kind: 'popup',
                         id: tpl.id,
                         label: tpl.label,
@@ -647,9 +647,8 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                         color: accent,
                       })
                     }
-                    onDragEnd={() => clearActiveDragPayload(60)}
                     onDoubleClick={() => onAddPopup(tpl)}
-                    className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                    className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5 touch-none"
                     title={`${tpl.desc} · Auf eine Spur ziehen oder doppelklicken`}
                   >
                     <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
@@ -672,9 +671,10 @@ export const MediaBin: React.FC<MediaBinProps> = ({
               SUBTITLE_STYLES.map((st) => (
                 <div
                   key={st.id}
-                  draggable
-                  onDragStart={(e) =>
-                    setTemplateDragData(e, {
+                  draggable={false}
+                  onPointerDown={(e) =>
+                    startPointerDrag(e, {
+                      type: 'template',
                       kind: 'subtitle',
                       id: st.id,
                       label: `Untertitel · ${st.label}`,
@@ -682,7 +682,6 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                       color: '#f59e0b',
                     })
                   }
-                  onDragEnd={() => clearActiveDragPayload(60)}
                   onDoubleClick={() =>
                     onQuickApplyTemplate({
                       kind: 'subtitle',
@@ -692,7 +691,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                       color: '#f59e0b',
                     })
                   }
-                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2.5 transition-transform duration-150 hover:-translate-y-0.5"
+                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2.5 transition-transform duration-150 hover:-translate-y-0.5 touch-none"
                   title="Auf die Untertitel-Spur (oder eine beliebige Spur) ziehen"
                 >
                   <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
@@ -712,16 +711,16 @@ export const MediaBin: React.FC<MediaBinProps> = ({
               COLOR_PRESETS.map((preset) => (
                 <div
                   key={preset.id}
-                  draggable
-                  onDragStart={(e) =>
-                    setTemplateDragData(e, {
+                  draggable={false}
+                  onPointerDown={(e) =>
+                    startPointerDrag(e, {
+                      type: 'template',
                       kind: 'color',
                       id: preset.id,
                       label: preset.label,
                       color: '#a78bfa',
                     })
                   }
-                  onDragEnd={() => clearActiveDragPayload(60)}
                   onDoubleClick={() =>
                     onQuickApplyTemplate({
                       kind: 'color',
@@ -730,7 +729,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                       color: '#a78bfa',
                     })
                   }
-                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5 touch-none"
                   title="Auf einen Video-Clip in der Timeline ziehen"
                 >
                   <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
@@ -764,9 +763,10 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                     {customTransitions.map((ct) => (
                       <div
                         key={ct.id}
-                        draggable
-                        onDragStart={(e) =>
-                          setTemplateDragData(e, {
+                        draggable={false}
+                        onPointerDown={(e) =>
+                          startPointerDrag(e, {
+                            type: 'template',
                             kind: 'custom-transition',
                             id: ct.id,
                             label: ct.name,
@@ -774,7 +774,6 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                             color: ct.accentHex || 'var(--qc-accent)',
                           })
                         }
-                        onDragEnd={() => clearActiveDragPayload(60)}
                         onDoubleClick={() =>
                           onQuickApplyTemplate({
                             kind: 'custom-transition',
@@ -784,7 +783,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                             color: ct.accentHex || 'var(--qc-accent)',
                           })
                         }
-                        className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                        className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5 touch-none"
                         title={`${ct.description} · Auf einen Video-Clip ziehen`}
                       >
                         <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
@@ -814,16 +813,16 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                 {TRANSITIONS.map((tr) => (
                   <div
                     key={tr.id}
-                    draggable
-                    onDragStart={(e) =>
-                      setTemplateDragData(e, {
+                    draggable={false}
+                    onPointerDown={(e) =>
+                      startPointerDrag(e, {
+                        type: 'template',
                         kind: 'transition',
                         id: tr.id,
                         label: tr.label,
                         color: '#6366f1',
                       })
                     }
-                    onDragEnd={() => clearActiveDragPayload(60)}
                     onDoubleClick={() =>
                       onQuickApplyTemplate({
                         kind: 'transition',
@@ -832,7 +831,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                         color: '#6366f1',
                       })
                     }
-                    className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                    className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5 touch-none"
                     title="Auf einen Video-Clip in der Timeline ziehen"
                   >
                     <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
@@ -852,16 +851,16 @@ export const MediaBin: React.FC<MediaBinProps> = ({
               AUDIO_FX_PRESETS.map((preset) => (
                 <div
                   key={preset.id}
-                  draggable
-                  onDragStart={(e) =>
-                    setTemplateDragData(e, {
+                  draggable={false}
+                  onPointerDown={(e) =>
+                    startPointerDrag(e, {
+                      type: 'template',
                       kind: 'audiofx',
                       id: preset.id,
                       label: preset.label,
                       color: '#2dd4bf',
                     })
                   }
-                  onDragEnd={() => clearActiveDragPayload(60)}
                   onDoubleClick={() =>
                     onQuickApplyTemplate({
                       kind: 'audiofx',
@@ -870,7 +869,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                       color: '#2dd4bf',
                     })
                   }
-                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5 touch-none"
                   title="Auf einen Video- oder Audio-Clip in der Timeline ziehen"
                 >
                   <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />
@@ -888,16 +887,16 @@ export const MediaBin: React.FC<MediaBinProps> = ({
               CLIP_ANIMATIONS.map((anim) => (
                 <div
                   key={anim.id}
-                  draggable
-                  onDragStart={(e) =>
-                    setTemplateDragData(e, {
+                  draggable={false}
+                  onPointerDown={(e) =>
+                    startPointerDrag(e, {
+                      type: 'template',
                       kind: 'anim',
                       id: anim.id,
                       label: anim.label,
                       color: '#f472b6',
                     })
                   }
-                  onDragEnd={() => clearActiveDragPayload(60)}
                   onDoubleClick={() =>
                     onQuickApplyTemplate({
                       kind: 'anim',
@@ -906,7 +905,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                       color: '#f472b6',
                     })
                   }
-                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5"
+                  className="studio-surface group flex cursor-grab active:cursor-grabbing items-center gap-2 rounded-xl p-2 transition-transform duration-150 hover:-translate-y-0.5 touch-none"
                   title="Auf einen Video-Clip in der Timeline ziehen"
                 >
                   <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-600 group-hover:text-zinc-400" />

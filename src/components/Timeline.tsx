@@ -55,6 +55,7 @@ import {
   isTemplateTargetingClip,
   readMediaDragData,
   readTemplateDragData,
+  subscribePointerDrag,
   type TemplateDragPayload,
 } from '../utils/dnd';
 
@@ -255,6 +256,9 @@ export const Timeline: React.FC<TimelineProps> = ({
     volLaneHeight?: number;
   } | null>(null);
 
+  const projectRef = useRef(project);
+  projectRef.current = project;
+
   const mediaMap = useMemo(() => new Map(project.media.map((m) => [m.id, m])), [project.media]);
 
   const videoTracks = useMemo(
@@ -273,7 +277,7 @@ export const Timeline: React.FC<TimelineProps> = ({
 
   const getSnapPoints = (excludeIds: Set<string>): number[] => {
     const pts: number[] = [0, playheadRef.current];
-    for (const c of project.clips) {
+    for (const c of projectRef.current.clips) {
       if (excludeIds.has(c.id)) continue;
       pts.push(c.start, c.start + getClipDuration(c));
     }
@@ -495,12 +499,198 @@ export const Timeline: React.FC<TimelineProps> = ({
       const tid = el.dataset.trackId;
       const tkind = el.dataset.trackKind;
       if (tid && tkind === kind) {
-        const found = project.tracks.find((tr) => tr.id === tid);
+        const found = projectRef.current.tracks.find((tr) => tr.id === tid);
         if (found && !found.locked) return found;
       }
     }
     return null;
   };
+
+  // Pointer-driven internal drag-and-drop receiver (MediaBin & Inspector -> Timeline)
+  const pointerDropCtxRef = useRef({
+    pxPerSec,
+    snapping,
+    videoTracks,
+    audioTracks,
+    onDropMediaOnTrack,
+    onDropTemplateOnTimeline,
+  });
+  pointerDropCtxRef.current = {
+    pxPerSec,
+    snapping,
+    videoTracks,
+    audioTracks,
+    onDropMediaOnTrack,
+    onDropTemplateOnTimeline,
+  };
+
+  useEffect(() => {
+    const computeTime = (clientX: number): number => {
+      const scroller = scrollRef.current;
+      if (!scroller) return 0;
+      const rect = scroller.getBoundingClientRect();
+      const x = clientX - rect.left + scroller.scrollLeft - TRACK_HEADER_W;
+      const raw = Math.max(0, x / pointerDropCtxRef.current.pxPerSec);
+      if (!pointerDropCtxRef.current.snapping) return raw;
+      const threshSec = 8 / Math.max(12, pointerDropCtxRef.current.pxPerSec);
+      const pts: number[] = [0, playheadRef.current];
+      for (const c of projectRef.current.clips) {
+        pts.push(c.start, c.start + getClipDuration(c));
+      }
+      let best = raw;
+      let bestDist = threshSec;
+      for (const pt of pts) {
+        const d = Math.abs(raw - pt);
+        if (d < bestDist) {
+          bestDist = d;
+          best = pt;
+        }
+      }
+      return Math.max(0, best);
+    };
+
+    return subscribePointerDrag((ev) => {
+      if (ev.phase === 'cancel') {
+        setDragOverTrackId(null);
+        setDropTargetClipId(null);
+        setDropPreview(null);
+        return;
+      }
+      if (ev.phase !== 'move' && ev.phase !== 'drop') return;
+
+      const els = document.elementsFromPoint(ev.clientX, ev.clientY);
+      let clipId: string | null = null;
+      let trackLaneId: string | null = null;
+      let trackHeaderId: string | null = null;
+      let inTimelineZone = false;
+
+      for (const el of els) {
+        if (!(el instanceof HTMLElement)) continue;
+        if (!clipId && el.dataset.clipId) clipId = el.dataset.clipId;
+        if (!trackLaneId && el.dataset.trackLaneId) trackLaneId = el.dataset.trackLaneId;
+        if (!trackHeaderId && el.dataset.trackHeaderId) trackHeaderId = el.dataset.trackHeaderId;
+        if (el.dataset.timelineDropzone === 'true') inTimelineZone = true;
+      }
+
+      if (!inTimelineZone && !trackLaneId && !trackHeaderId && !clipId) {
+        setDragOverTrackId(null);
+        setDropTargetClipId(null);
+        setDropPreview(null);
+        return;
+      }
+
+      const payload = ev.payload;
+      const ctx = pointerDropCtxRef.current;
+
+      // 1. Clip-targeted templates (effects, color, transitions, audiofx, animations)
+      if (payload.type === 'template' && isTemplateTargetingClip(payload.kind)) {
+        const targetClip = clipId
+          ? projectRef.current.clips.find((c) => c.id === clipId)
+          : undefined;
+        const targetTrack = targetClip
+          ? projectRef.current.tracks.find((tr) => tr.id === targetClip.trackId)
+          : undefined;
+        const compatible =
+          Boolean(targetClip && targetTrack && !targetTrack.locked) &&
+          isClipCompatibleWithTemplate(targetClip!, payload.kind);
+
+        if (ev.phase === 'move') {
+          setDropPreview(null);
+          if (compatible && targetClip && targetTrack) {
+            setDropTargetClipId(targetClip.id);
+            setDragOverTrackId(targetTrack.id);
+          } else {
+            setDropTargetClipId(null);
+            setDragOverTrackId(trackLaneId && trackLaneId !== 'subtitles' ? trackLaneId : null);
+          }
+          return;
+        }
+
+        // drop
+        setDragOverTrackId(null);
+        setDropTargetClipId(null);
+        setDropPreview(null);
+        if (compatible && targetClip && targetTrack) {
+          ctx.onDropTemplateOnTimeline(payload, {
+            trackId: targetTrack.id,
+            clipId: targetClip.id,
+            time: computeTime(ev.clientX),
+          });
+        }
+        return;
+      }
+
+      // 2. Media & Timeline templates (pop-ups, subtitles)
+      let resolvedTrackId: string | null = null;
+      let dropTime = computeTime(ev.clientX);
+
+      if (trackLaneId === 'subtitles') {
+        if (payload.type === 'template' && (payload.kind === 'subtitle' || payload.kind === 'popup')) {
+          resolvedTrackId = 'subtitles';
+        }
+      } else if (trackLaneId) {
+        const tr = projectRef.current.tracks.find((t) => t.id === trackLaneId);
+        if (tr && !tr.locked) resolvedTrackId = tr.id;
+      } else if (trackHeaderId) {
+        const tr = projectRef.current.tracks.find((t) => t.id === trackHeaderId);
+        if (tr && !tr.locked) {
+          resolvedTrackId = tr.id;
+          dropTime = playheadRef.current;
+        }
+      } else if (inTimelineZone) {
+        if (payload.type === 'template' && payload.kind === 'subtitle') {
+          resolvedTrackId = 'subtitles';
+        } else if (payload.type === 'media' && payload.mediaKind === 'audio') {
+          const fallback = ctx.audioTracks.find((t) => !t.locked) ?? ctx.audioTracks[0];
+          if (fallback && !fallback.locked) resolvedTrackId = fallback.id;
+        } else {
+          const fallback =
+            ctx.videoTracks.find((t) => !t.locked) ?? ctx.videoTracks[ctx.videoTracks.length - 1];
+          if (fallback && !fallback.locked) resolvedTrackId = fallback.id;
+        }
+      }
+
+      if (ev.phase === 'move') {
+        setDropTargetClipId(null);
+        if (!resolvedTrackId) {
+          setDragOverTrackId(null);
+          setDropPreview(null);
+          return;
+        }
+        setDragOverTrackId(resolvedTrackId);
+        if (payload.type === 'media') {
+          setDropPreview({
+            trackId: resolvedTrackId,
+            time: dropTime,
+            duration: payload.duration,
+            label: payload.name,
+            color: payload.mediaKind === 'audio' ? '#2dd4bf' : 'var(--qc-accent)',
+          });
+        } else {
+          setDropPreview({
+            trackId: resolvedTrackId,
+            time: dropTime,
+            duration: payload.duration ?? 3.5,
+            label: payload.label,
+            color: payload.color ?? (payload.kind === 'subtitle' ? '#f59e0b' : '#f43f5e'),
+          });
+        }
+        return;
+      }
+
+      // drop
+      setDragOverTrackId(null);
+      setDropTargetClipId(null);
+      setDropPreview(null);
+      if (!resolvedTrackId) return;
+
+      if (payload.type === 'template') {
+        ctx.onDropTemplateOnTimeline(payload, { trackId: resolvedTrackId, time: dropTime });
+      } else {
+        ctx.onDropMediaOnTrack(payload.mediaId, resolvedTrackId, dropTime);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
@@ -629,9 +819,13 @@ export const Timeline: React.FC<TimelineProps> = ({
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
     };
   }, [pxPerSec, totalDur, snapping, project.tracks, onSeek, onUpdateClipsBatch, onUpdatePopup, onUpdateSubtitleItem]);
 
@@ -641,6 +835,7 @@ export const Timeline: React.FC<TimelineProps> = ({
     mode: 'clip-move' | 'clip-trim-l' | 'clip-trim-r',
     track: Track
   ) => {
+    if (e.button !== 0) return;
     e.stopPropagation();
     if (track.locked) return;
 
@@ -744,6 +939,7 @@ export const Timeline: React.FC<TimelineProps> = ({
 
     return (
       <div
+        data-track-header-id={track.id}
         className={`sticky left-0 z-40 flex shrink-0 flex-col justify-center gap-1 px-2.5 bg-[#12121a] shadow-[8px_0_18px_rgba(0,0,0,0.62)] border-r border-white/[0.06] transition-colors ${
           isDropTarget ? 'bg-[#1f1e30] ring-1 ring-inset ring-[var(--qc-accent)]' : ''
         }`}
@@ -939,6 +1135,7 @@ export const Timeline: React.FC<TimelineProps> = ({
 
         <div
           data-track-id={track.id}
+          data-track-lane-id={track.id}
           data-track-kind={track.kind}
           className={`relative z-0 shrink-0 overflow-hidden transition-colors ${track.locked ? 'opacity-65' : ''} ${
             isDropTarget ? 'bg-[var(--qc-accent-soft)] shadow-[inset_0_0_0_1.5px_var(--qc-accent)]' : ''
@@ -1001,6 +1198,8 @@ export const Timeline: React.FC<TimelineProps> = ({
             return (
               <React.Fragment key={clip.id}>
                 <div
+                  data-clip-id={clip.id}
+                  data-clip-kind={clip.kind}
                   className={`group absolute top-1.5 bottom-1.5 flex items-center overflow-hidden rounded-lg select-none transition-shadow ${
                     isSelected
                       ? isVideo
@@ -1668,6 +1867,7 @@ export const Timeline: React.FC<TimelineProps> = ({
       <div className="flex min-h-0 flex-1 overflow-hidden px-2.5 pb-2.5">
         <div
           ref={scrollRef}
+          data-timeline-dropzone="true"
           className="studio-well relative flex-1 overflow-auto rounded-xl bg-[#0d0d14]"
           onDragOver={(e) => {
             if (!isQuickCutInternalDrag(e)) return;
@@ -1843,6 +2043,8 @@ export const Timeline: React.FC<TimelineProps> = ({
                 </div>
 
                 <div
+                  data-track-lane-id="subtitles"
+                  data-track-kind="subtitles"
                   className={`relative shrink-0 transition-colors ${
                     dragOverTrackId === 'subtitles'
                       ? 'bg-amber-500/15 shadow-[inset_0_0_0_1.5px_rgba(245,158,11,0.85)]'

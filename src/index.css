@@ -1431,4 +1431,11 @@ html[data-design-style="overprofessional"] *::-webkit-scrollbar-thumb {
   animation: qc-woosh-flash 0.48s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+html[data-qc-dragging="true"],
+html[data-qc-dragging="true"] * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
 

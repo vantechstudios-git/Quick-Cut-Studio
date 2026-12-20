@@ -79,7 +79,7 @@ import {
   upsertKeyframeList,
   type KeyframeDiamondState,
 } from '../utils/animations';
-import { clearActiveDragPayload, setTemplateDragData } from '../utils/dnd';
+import { startPointerDrag } from '../utils/dnd';
 import { downloadTextFile, parseSrt, serializeSrt } from '../utils/upload';
 
 export type InspectorTab =
@@ -1001,20 +1001,24 @@ export const Inspector: React.FC<InspectorProps> = ({
                   <button
                     key={tr.id}
                     type="button"
-                    draggable
-                    onDragStart={(e) =>
-                      setTemplateDragData(e, {
-                        kind: 'transition',
-                        id: tr.id,
-                        label: tr.label,
-                        color: '#6366f1',
-                      })
+                    draggable={false}
+                    onPointerDown={(e) =>
+                      startPointerDrag(
+                        e,
+                        {
+                          type: 'template',
+                          kind: 'transition',
+                          id: tr.id,
+                          label: tr.label,
+                          color: '#6366f1',
+                        },
+                        { allowFromButton: true }
+                      )
                     }
-                    onDragEnd={() => clearActiveDragPayload(60)}
                     onClick={() =>
                       onUpdateClip(vClip.id, { transitionIn: tr.id as TransitionType }, true)
                     }
-                    className={`truncate rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium cursor-grab active:cursor-grabbing ${
+                    className={`truncate rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium cursor-grab active:cursor-grabbing touch-none ${
                       vClip.transitionIn === tr.id ? 'studio-btn-active' : 'studio-btn'
                     }`}
                     title="Klicken oder auf einen Video-Clip ziehen"
@@ -1229,16 +1233,20 @@ export const Inspector: React.FC<InspectorProps> = ({
                       <button
                         key={preset.id}
                         type="button"
-                        draggable
-                        onDragStart={(e) =>
-                          setTemplateDragData(e, {
-                            kind: 'color',
-                            id: preset.id,
-                            label: preset.label,
-                            color: '#a78bfa',
-                          })
+                        draggable={false}
+                        onPointerDown={(e) =>
+                          startPointerDrag(
+                            e,
+                            {
+                              type: 'template',
+                              kind: 'color',
+                              id: preset.id,
+                              label: preset.label,
+                              color: '#a78bfa',
+                            },
+                            { allowFromButton: true }
+                          )
                         }
-                        onDragEnd={() => clearActiveDragPayload(60)}
                         onClick={() =>
                           onUpdateClip(
                             vClip.id,
@@ -1817,20 +1825,24 @@ export const Inspector: React.FC<InspectorProps> = ({
                   <button
                     key={preset.id}
                     type="button"
-                    draggable
-                    onDragStart={(e) =>
-                      setTemplateDragData(e, {
-                        kind: 'audiofx',
-                        id: preset.id,
-                        label: preset.label,
-                        color: '#2dd4bf',
-                      })
+                    draggable={false}
+                    onPointerDown={(e) =>
+                      startPointerDrag(
+                        e,
+                        {
+                          type: 'template',
+                          kind: 'audiofx',
+                          id: preset.id,
+                          label: preset.label,
+                          color: '#2dd4bf',
+                        },
+                        { allowFromButton: true }
+                      )
                     }
-                    onDragEnd={() => clearActiveDragPayload(60)}
                     onClick={() =>
                       updateAudioFx({ ...DEFAULT_AUDIO_FX, ...preset.fx, preset: preset.id }, true)
                     }
-                    className={`truncate rounded-lg px-2.5 py-1.5 text-left text-[11px] font-semibold cursor-grab active:cursor-grabbing ${
+                    className={`truncate rounded-lg px-2.5 py-1.5 text-left text-[11px] font-semibold cursor-grab active:cursor-grabbing touch-none ${
                       activeAudioFx.preset === preset.id ? 'studio-btn-active' : 'studio-btn'
                     }`}
                     title="Klicken oder auf einen Clip ziehen"
@@ -1987,19 +1999,23 @@ export const Inspector: React.FC<InspectorProps> = ({
                       <button
                         key={tpl.id}
                         type="button"
-                        draggable
-                        onDragStart={(e) =>
-                          setTemplateDragData(e, {
-                            kind: 'popup',
-                            id: tpl.id,
-                            label: tpl.label,
-                            duration: tpl.duration,
-                            color: accent,
-                          })
+                        draggable={false}
+                        onPointerDown={(e) =>
+                          startPointerDrag(
+                            e,
+                            {
+                              type: 'template',
+                              kind: 'popup',
+                              id: tpl.id,
+                              label: tpl.label,
+                              duration: tpl.duration,
+                              color: accent,
+                            },
+                            { allowFromButton: true }
+                          )
                         }
-                        onDragEnd={() => clearActiveDragPayload(60)}
                         onClick={() => onAddPopup(tpl)}
-                        className="studio-well group flex flex-col items-start gap-1 rounded-xl p-2 text-left transition-all hover:bg-[#1e1e2c] cursor-grab active:cursor-grabbing"
+                        className="studio-well group flex flex-col items-start gap-1 rounded-xl p-2 text-left transition-all hover:bg-[#1e1e2c] cursor-grab active:cursor-grabbing touch-none"
                         title={`${tpl.desc} · Klicken oder in die Timeline ziehen`}
                       >
                         <div className="flex w-full items-center justify-between gap-1">
