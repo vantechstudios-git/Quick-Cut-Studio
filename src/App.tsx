@@ -1100,77 +1100,587 @@ export default function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Demo-Projekt konnte nicht erstellt werden.');
       const assets = data.assets as MediaAsset[];
-      const intro = assets[0];
-      const scene2 = assets[1];
-      const pip = assets[2];
-      const music = assets[3];
+      const [space, solar, cyber, city, finale, chroma, pip, soundtrack, sfx, blackScreen, sealBeat, seals] = assets;
 
       snapshotHistory();
-      const c1 = makeVideoClip(intro, 'v1', 0, false);
-      const c2 = makeVideoClip(scene2, 'v1', intro.duration - 0.8, false);
-      c2.transitionIn = 'smoothleft';
-      c2.transitionDuration = 0.8;
+      const ts = Date.now();
 
-      const cPip = makeVideoClip(pip, 'v2', 1.2, true);
-      cPip.xPct = 80;
-      cPip.yPct = 24;
-      cPip.scale = 0.34;
+      // ---- ACT 1 (0.0s .. 6.5s): Deep Space Intro + Dynamic Zoom + Sternenstaub & Anamorpher Flare ----
+      const cSpace = makeVideoClip(space, 'v1', 0, false);
+      cSpace.trimEnd = Math.min(space.duration, 6.5);
+      cSpace.volume = 0.25;
+      cSpace.cropZoom = {
+        enabled: true,
+        cropLeft: 0,
+        cropRight: 0,
+        cropTop: 0,
+        cropBottom: 0,
+        cropSoftness: 0,
+        cornerRadius: 0,
+        dynamicZoomEnabled: true,
+        dynamicZoomEasing: 'ease-in-out',
+        startBox: { x: 0, y: 0, w: 1, h: 1 },
+        endBox: { x: 0.08, y: 0.08, w: 0.84, h: 0.84 },
+      };
+      cSpace.appliedEffects = [
+        { id: `afx_${ts}_1`, effectId: 'fx_stardust_embers', name: 'Sternenstaub & Funken', intensity: 0.9, enabled: true },
+        { id: `afx_${ts}_2`, effectId: 'fx_anamorphic_flare', name: 'Anamorpher Lens Flare', intensity: 0.72, enabled: true },
+      ];
+
+      // ---- ACT 2 (5.9s .. 13.0s): Solar Horizon + KNALLENDE SONNE + Pro Color Grade + Flash-Übergang ----
+      const cSolar = makeVideoClip(solar, 'v1', 5.9, false);
+      cSolar.trimEnd = Math.min(solar.duration, 7.1);
+      cSolar.volume = 0.2;
+      cSolar.transitionIn = 'fadewhite';
+      cSolar.customTransitionId = 'ct_flash_glow';
+      cSolar.transitionDuration = 0.65;
+      cSolar.proGrade = {
+        enabled: true,
+        exposure: 0.14,
+        temperature: 0.28,
+        tint: 0.05,
+        highlights: 0.22,
+        shadows: -0.1,
+        whites: 0.15,
+        blacks: -0.08,
+        vibrance: 0.32,
+        lift: { r: 0.02, g: 0, b: -0.04, master: 0 },
+        gamma: { r: 0.04, g: 0.01, b: -0.03, master: 0 },
+        gain: { r: 0.08, g: 0.03, b: -0.02, master: 0.04 },
+        curveBlack: 0.04,
+        curveMid: 0.52,
+        curveWhite: 0.96,
+      };
+      cSolar.appliedEffects = [
+        { id: `afx_${ts}_3`, effectId: 'fx_solar_flare', name: 'Knallende Sonne', intensity: 1.0, enabled: true },
+      ];
+
+      // ---- ACT 3 (12.4s .. 19.6s): Cyber Beat Stage + RADIAL AUDIO-HALO + NEON AUDIO-SPEKTRUM ----
+      const cCyber = makeVideoClip(cyber, 'v1', 12.4, false);
+      cCyber.trimEnd = Math.min(cyber.duration, 7.2);
+      cCyber.volume = 0.18;
+      cCyber.transitionIn = 'zoomin';
+      cCyber.customTransitionId = 'ct_zoom_punch';
+      cCyber.transitionDuration = 0.55;
+      cCyber.appliedEffects = [
+        { id: `afx_${ts}_4`, effectId: 'fx_audio_radial', name: 'Radial Audio-Halo', intensity: 1.0, enabled: true },
+        { id: `afx_${ts}_5`, effectId: 'fx_audio_spectrum', name: 'Neon Audio-Spektrum', intensity: 0.95, enabled: true },
+      ];
+
+      // Floating animated PiP HUD on Video 2 with real Motion Keyframes
+      const cPip = makeVideoClip(pip, 'v2', 13.2, true);
+      cPip.trimEnd = Math.min(pip.duration, 5.6);
+      cPip.xPct = 82;
+      cPip.yPct = 22;
+      cPip.scale = 0.28;
       cPip.animIn = 'pop-bounce';
       cPip.animOut = 'fade';
       cPip.animDuration = 0.45;
+      cPip.keyframes = [
+        { id: `kf_${ts}_1`, time: 0, property: 'xPct', value: 84, easing: 'ease-in-out' },
+        { id: `kf_${ts}_2`, time: 2.6, property: 'xPct', value: 18, easing: 'ease-in-out' },
+        { id: `kf_${ts}_3`, time: 5.0, property: 'xPct', value: 82, easing: 'ease-in-out' },
+        { id: `kf_${ts}_4`, time: 0, property: 'yPct', value: 22, easing: 'ease-in-out' },
+        { id: `kf_${ts}_5`, time: 2.6, property: 'yPct', value: 25, easing: 'ease-in-out' },
+        { id: `kf_${ts}_6`, time: 5.0, property: 'yPct', value: 22, easing: 'ease-in-out' },
+      ];
 
-      const cMusic = makeAudioClip(music, 'a2', 0);
-      cMusic.volume = 0.5;
-      cMusic.fadeInSec = 0.8;
-      cMusic.fadeOutSec = 1.4;
+      // ---- ACT 4 (19.0s .. 25.0s): Neon Backdrop + LIVE CHROMA KEY (Greenscreen) on Video 3 ----
+      const cCity = makeVideoClip(city, 'v1', 19.0, false);
+      cCity.trimEnd = Math.min(city.duration, 6.0);
+      cCity.volume = 0.18;
+      cCity.transitionIn = 'smoothleft';
+      cCity.customTransitionId = 'ct_whip_left';
+      cCity.transitionDuration = 0.5;
+      cCity.appliedEffects = [
+        { id: `afx_${ts}_6`, effectId: 'fx_audio_wave', name: 'Cyber Waveform', intensity: 0.85, enabled: true },
+      ];
 
-      const demoPopup: PopupItem = {
-        id: `pop_demo_${Date.now()}`,
-        trackId: 'v2',
-        start: 1.5,
-        end: 5.2,
-        text: 'Quick Cut Studio',
-        xPct: 50,
-        yPct: 78,
-        fontSize: 26,
-        animDuration: 0.4,
-        animation: 'pop',
-        theme: 'inverted',
+      const cChroma = makeVideoClip(chroma, 'v3', 19.6, true);
+      cChroma.trimEnd = Math.min(chroma.duration, 5.0);
+      cChroma.xPct = 50;
+      cChroma.yPct = 44;
+      cChroma.scale = 0.68;
+      cChroma.animIn = 'elastic-in';
+      cChroma.animOut = 'zoom-out';
+      cChroma.animDuration = 0.5;
+      cChroma.chromaKey = {
+        enabled: true,
+        mode: 'green',
+        colorHex: '#00c853',
+        similarity: 0.36,
+        smoothness: 0.14,
+        spillSuppression: 0.65,
+        edgeFeather: 0.08,
+        invertMask: false,
+        showMask: false,
       };
+      cChroma.keyframes = [
+        { id: `kf_${ts}_c1`, time: 0, property: 'rotation', value: -4, easing: 'ease-in-out' },
+        { id: `kf_${ts}_c2`, time: 2.5, property: 'rotation', value: 4, easing: 'ease-in-out' },
+        { id: `kf_${ts}_c3`, time: 4.8, property: 'rotation', value: 0, easing: 'ease-in-out' },
+      ];
 
-      const demoSub: SubtitleItem = {
-        id: `sub_demo_${Date.now()}`,
-        start: 0.5,
-        end: 4.5,
-        text: 'Beispielprojekt bereit – direkt testen oder eigene Clips ablegen.',
-      };
+      // ---- ACT 5 (24.4s .. 30.8s): SUPERNOVA FINALE + PLASMA-BLITZE + Glitch Tear Transition ----
+      const cFinale = makeVideoClip(finale, 'v1', 24.4, false);
+      cFinale.trimEnd = Math.min(finale.duration, 6.4);
+      cFinale.volume = 0.2;
+      cFinale.transitionIn = 'pixelize';
+      cFinale.customTransitionId = 'ct_cyber_glitch';
+      cFinale.transitionDuration = 0.45;
+      cFinale.appliedEffects = [
+        { id: `afx_${ts}_7`, effectId: 'fx_supernova', name: 'Supernova Explosion', intensity: 0.96, enabled: true },
+        { id: `afx_${ts}_8`, effectId: 'fx_plasma_lightning', name: 'Plasma-Blitze', intensity: 0.85, enabled: true },
+      ];
+
+      // ---- AUDIO 1: 30.8s Synthwave Soundtrack (ends cleanly on Black Screen cut!) ----
+      const cMusic = makeAudioClip(soundtrack, 'a1', 0);
+      cMusic.trimEnd = Math.min(soundtrack.duration, 30.8);
+      cMusic.volume = 0.82;
+      cMusic.fadeInSec = 1.0;
+      cMusic.fadeOutSec = 0.9;
+      cMusic.volumeKeyframes = [
+        { id: `vkf_${ts}_1`, time: 0.0, volume: 0.55, mode: 'smooth' },
+        { id: `vkf_${ts}_2`, time: 5.5, volume: 0.82, mode: 'smooth' },
+        { id: `vkf_${ts}_3`, time: 11.8, volume: 0.48, mode: 'smooth' },
+        { id: `vkf_${ts}_4`, time: 12.4, volume: 1.05, mode: 'cut' },
+        { id: `vkf_${ts}_5`, time: 19.2, volume: 0.72, mode: 'smooth' },
+        { id: `vkf_${ts}_6`, time: 24.4, volume: 1.08, mode: 'cut' },
+        { id: `vkf_${ts}_7`, time: 29.8, volume: 0.9, mode: 'smooth' },
+      ];
+
+      // ---- AUDIO 2: Cinematic Riser & Bass-Drop Impacts ----
+      const cSfxDrop1 = makeAudioClip(sfx, 'a2', 10.9);
+      cSfxDrop1.volume = 0.9;
+      const cSfxDrop2 = makeAudioClip(sfx, 'a2', 22.9);
+      cSfxDrop2.volume = 0.95;
+
+      const allClips: TimelineClip[] = [cSpace, cSolar, cCyber, cPip, cCity, cChroma, cFinale, cMusic, cSfxDrop1, cSfxDrop2];
+
+      // ---- STYLED POP-UPS ON VIDEO TRACKS ----
+      const demoPopups: PopupItem[] = [
+        {
+          id: `pop_demo_${ts}_1`,
+          trackId: 'v2',
+          start: 0.6,
+          end: 5.2,
+          text: 'QUICK CUT STUDIO',
+          subtitle: 'EPIC VFX & TIMELINE SHOWCASE',
+          template: 'chapter',
+          xPct: 50,
+          yPct: 50,
+          fontSize: 32,
+          animDuration: 0.45,
+          animation: 'zoom-pulse',
+          theme: 'glass-dark',
+        },
+        {
+          id: `pop_demo_${ts}_2`,
+          trackId: 'v2',
+          start: 6.6,
+          end: 11.6,
+          text: 'KNALLENDE SONNE',
+          subtitle: 'Prozedurale Korona · Lichtstrahlen · Lens Flare',
+          template: 'lower-third',
+          xPct: 28,
+          yPct: 80,
+          fontSize: 24,
+          animDuration: 0.4,
+          animation: 'slide-right',
+          theme: 'sunset',
+        },
+        {
+          id: `pop_demo_${ts}_3`,
+          trackId: 'v3',
+          start: 13.0,
+          end: 18.6,
+          text: 'AUDIO VISUALIZER',
+          subtitle: 'Radial Halo + Neon-Spektrum live im Takt',
+          template: 'badge',
+          xPct: 50,
+          yPct: 16,
+          fontSize: 22,
+          animDuration: 0.35,
+          animation: 'pop',
+          theme: 'neon-cyan',
+        },
+        {
+          id: `pop_demo_${ts}_4`,
+          trackId: 'v2',
+          start: 19.8,
+          end: 24.0,
+          text: 'CHROMA KEY LIVE',
+          subtitle: 'Echter Greenscreen sauber freigestellt',
+          template: 'callout',
+          xPct: 26,
+          yPct: 82,
+          fontSize: 22,
+          animDuration: 0.38,
+          animation: 'slide-up',
+          theme: 'emerald',
+        },
+        {
+          id: `pop_demo_${ts}_5`,
+          trackId: 'v2',
+          start: 25.0,
+          end: 30.2,
+          text: 'SUPERNOVA + BLITZE',
+          subtitle: 'Im Effekt-Studio eigene VFX-Presets bauen',
+          template: 'chapter',
+          xPct: 50,
+          yPct: 76,
+          fontSize: 28,
+          animDuration: 0.45,
+          animation: 'bounce',
+          theme: 'gold',
+        },
+      ];
+
+      // ---- SYNCHRONIZED SUBTITLES ----
+      const demoSubs: SubtitleItem[] = [
+        { id: `sub_demo_${ts}_1`, start: 0.4, end: 5.4, text: 'Akt 1 · Dynamic Zoom, Sternenstaub & Anamorpher Lens Flare.' },
+        { id: `sub_demo_${ts}_2`, start: 6.2, end: 11.8, text: 'Akt 2 · „Knallende Sonne“ mit volumetrischen Lichtstrahlen & Pro Color Grade.' },
+        { id: `sub_demo_${ts}_3`, start: 12.6, end: 18.7, text: 'Akt 3 · Audio-reaktiver Radial-Halo, Neon-Spektrum & Keyframe-PiP.' },
+        { id: `sub_demo_${ts}_4`, start: 19.3, end: 24.1, text: 'Akt 4 · Echtzeit-Chroma-Key auf Videospur 3 + Cyber-Waveform.' },
+        { id: `sub_demo_${ts}_5`, start: 24.7, end: 30.2, text: 'Akt 5 · Supernova-Schockwelle, Plasma-Blitze & Volume-Automation.' },
+      ];
+
+      // ---- COLORED TIMELINE MARKERS ----
+      const demoMarkers: TimelineMarker[] = [
+        { id: `mk_${ts}_1`, time: 0.0, color: 'violet', label: '01 · Space Intro' },
+        { id: `mk_${ts}_2`, time: 5.9, color: 'amber', label: '02 · Knallende Sonne' },
+        { id: `mk_${ts}_3`, time: 12.4, color: 'cyan', label: '03 · Audio Visualizer' },
+        { id: `mk_${ts}_4`, time: 19.0, color: 'emerald', label: '04 · Chroma Key' },
+        { id: `mk_${ts}_5`, time: 24.4, color: 'rose', label: '05 · Supernova Finale' },
+      ];
+
+      // ---- ACT 6 (30.8s .. 34.2s): BLACK SCREEN TEASER + ACT 7 (34.2s .. 49.4s): KRASSES SEEHUNDE-EDIT ----
+      if (blackScreen) {
+        const cBlack = makeVideoClip(blackScreen, 'v1', 30.8, false);
+        cBlack.trimEnd = Math.min(blackScreen.duration, 3.4);
+        cBlack.transitionIn = 'fadeblack';
+        cBlack.transitionDuration = 0.45;
+        cBlack.volume = 0.7;
+        allClips.push(cBlack);
+
+        demoPopups.push({
+          id: `pop_demo_${ts}_black`,
+          trackId: 'v2',
+          start: 31.15,
+          end: 34.05,
+          text: 'Und jetzt, ein Edit über Seehunde',
+          template: 'chapter',
+          xPct: 50,
+          yPct: 50,
+          fontSize: 30,
+          animDuration: 0.45,
+          animation: 'typewriter',
+          theme: 'clean-white',
+        });
+
+        demoMarkers.push({ id: `mk_${ts}_6`, time: 30.8, color: 'zinc', label: '06 · Black Screen' });
+      }
+
+      if (seals) {
+        // Riser SFX building out of the black screen straight into the 34.2s drop!
+        const cSfxSealDrop = makeAudioClip(sfx, 'a2', 32.7);
+        cSfxSealDrop.volume = 1.0;
+        allClips.push(cSfxSealDrop);
+
+        // Cut 1 (34.2s .. 36.2s): Fish Chomp Slow-Mo Impact Drop!
+        const s1 = makeVideoClip(seals, 'v1', 34.2, false);
+        s1.name = 'Seehund 01 · Fisch-Drop';
+        s1.trimStart = 0.0;
+        s1.trimEnd = 1.45;
+        s1.speed = 0.72;
+        s1.volume = 0.65;
+        s1.transitionIn = 'fadewhite';
+        s1.customTransitionId = 'ct_flash_glow';
+        s1.transitionDuration = 0.45;
+        s1.cropZoom = {
+          enabled: true,
+          cropLeft: 0,
+          cropRight: 0,
+          cropTop: 0,
+          cropBottom: 0,
+          cropSoftness: 0,
+          cornerRadius: 0,
+          dynamicZoomEnabled: true,
+          dynamicZoomEasing: 'ease-out',
+          startBox: { x: 0.02, y: 0.02, w: 0.96, h: 0.96 },
+          endBox: { x: 0.14, y: 0.1, w: 0.72, h: 0.72 },
+        };
+        s1.appliedEffects = [
+          { id: `afx_${ts}_s1a`, effectId: 'fx_anime_impact', name: 'Anime Impact Frame', intensity: 0.9, enabled: true },
+          { id: `afx_${ts}_s1b`, effectId: 'fx_stardust_embers', name: 'Sternenstaub & Funken', intensity: 0.75, enabled: true },
+        ];
+
+        // Cut 2 (36.2s .. 38.6s): ICONIC BELLY SLAP HYPER-RAMP (1.55x Speed + Beat Pump + Spectrum!)
+        const s2 = makeVideoClip(seals, 'v1', 36.2, false);
+        s2.name = 'Seehund 02 · Bauchklatscher';
+        s2.trimStart = 2.75;
+        s2.trimEnd = 6.47;
+        s2.speed = 1.55;
+        s2.volume = 0.95;
+        s2.transitionIn = 'zoomin';
+        s2.customTransitionId = 'ct_zoom_punch';
+        s2.transitionDuration = 0.32;
+        s2.appliedEffects = [
+          { id: `afx_${ts}_s2a`, effectId: 'fx_beat_pump', name: 'Beat-Drop Pump', intensity: 0.92, enabled: true },
+          { id: `afx_${ts}_s2b`, effectId: 'fx_audio_spectrum', name: 'Neon Audio-Spektrum', intensity: 0.95, enabled: true },
+        ];
+        s2.keyframes = [
+          { id: `kf_${ts}_s2_1`, time: 0, property: 'scale', value: 1.0, easing: 'ease-out' },
+          { id: `kf_${ts}_s2_2`, time: 1.2, property: 'scale', value: 1.14, easing: 'ease-in-out' },
+          { id: `kf_${ts}_s2_3`, time: 2.3, property: 'scale', value: 1.04, easing: 'ease-in-out' },
+        ];
+
+        // Cut 3 (38.6s .. 40.5s): "HI! BYE! YEAH!" High-Energy 1.95x Squad Montage
+        const s3 = makeVideoClip(seals, 'v1', 38.6, false);
+        s3.name = 'Seehund 03 · Hi Bye Yeah';
+        s3.trimStart = 12.1;
+        s3.trimEnd = 15.8;
+        s3.speed = 1.95;
+        s3.volume = 0.9;
+        s3.transitionIn = 'smoothleft';
+        s3.customTransitionId = 'ct_whip_left';
+        s3.transitionDuration = 0.3;
+        s3.appliedEffects = [
+          { id: `afx_${ts}_s3a`, effectId: 'fx_neon_pulse', name: 'Neon Overdrive', intensity: 0.65, enabled: true },
+          { id: `afx_${ts}_s3b`, effectId: 'fx_anamorphic_flare', name: 'Anamorpher Lens Flare', intensity: 0.78, enabled: true },
+        ];
+        s3.keyframes = [
+          { id: `kf_${ts}_s3_1`, time: 0, property: 'rotation', value: -5, easing: 'ease-in-out' },
+          { id: `kf_${ts}_s3_2`, time: 0.95, property: 'rotation', value: 5, easing: 'ease-in-out' },
+          { id: `kf_${ts}_s3_3`, time: 1.85, property: 'rotation', value: 0, easing: 'ease-out' },
+        ];
+
+        // Cut 4 (40.5s .. 42.3s): THE LEGENDARY SEAL ROAR ("AAAAAH!") + PLASMA LIGHTNING!
+        const s4 = makeVideoClip(seals, 'v1', 40.5, false);
+        s4.name = 'Seehund 04 · Giga-Schrei';
+        s4.trimStart = 18.85;
+        s4.trimEnd = 20.65;
+        s4.speed = 1.0;
+        s4.volume = 1.05;
+        s4.transitionIn = 'pixelize';
+        s4.customTransitionId = 'ct_cyber_glitch';
+        s4.transitionDuration = 0.28;
+        s4.appliedEffects = [
+          { id: `afx_${ts}_s4a`, effectId: 'fx_plasma_lightning', name: 'Plasma-Blitze', intensity: 0.95, enabled: true },
+          { id: `afx_${ts}_s4b`, effectId: 'fx_anime_impact', name: 'Anime Impact Frame', intensity: 0.95, enabled: true },
+        ];
+
+        // Cut 5 (42.3s .. 44.2s): SIGMA STARE + RING ATTACK + KNALLENDE SONNE!
+        const s5 = makeVideoClip(seals, 'v1', 42.3, false);
+        s5.name = 'Seehund 05 · Sigma Stare';
+        s5.trimStart = 21.0;
+        s5.trimEnd = 23.3;
+        s5.speed = 1.21;
+        s5.volume = 0.85;
+        s5.transitionIn = 'radial';
+        s5.customTransitionId = 'ct_spin_blur';
+        s5.transitionDuration = 0.34;
+        s5.proGrade = {
+          enabled: true,
+          exposure: 0.12,
+          temperature: 0.22,
+          tint: 0.04,
+          highlights: 0.25,
+          shadows: -0.14,
+          whites: 0.18,
+          blacks: -0.12,
+          vibrance: 0.36,
+          lift: { r: -0.02, g: 0, b: 0.04, master: 0 },
+          gamma: { r: 0.03, g: 0.01, b: -0.02, master: 0 },
+          gain: { r: 0.08, g: 0.04, b: 0, master: 0.04 },
+          curveBlack: 0.06,
+          curveMid: 0.5,
+          curveWhite: 0.95,
+        };
+        s5.appliedEffects = [
+          { id: `afx_${ts}_s5a`, effectId: 'fx_solar_flare', name: 'Knallende Sonne', intensity: 0.92, enabled: true },
+        ];
+        s5.keyframes = [
+          { id: `kf_${ts}_s5_1`, time: 0, property: 'scale', value: 1.0, easing: 'ease-out' },
+          { id: `kf_${ts}_s5_2`, time: 1.8, property: 'scale', value: 1.22, easing: 'ease-in-out' },
+        ];
+
+        // Cut 6 (44.2s .. 46.5s): TONGUE-OUT RASPBERRY SLOW-MO + RADIAL AUDIO-HALO!
+        const s6 = makeVideoClip(seals, 'v1', 44.2, false);
+        s6.name = 'Seehund 06 · Zungen-Chill';
+        s6.trimStart = 26.2;
+        s6.trimEnd = 28.25;
+        s6.speed = 0.89;
+        s6.volume = 1.0;
+        s6.transitionIn = 'fadewhite';
+        s6.customTransitionId = 'ct_flash_glow';
+        s6.transitionDuration = 0.34;
+        s6.appliedEffects = [
+          { id: `afx_${ts}_s6a`, effectId: 'fx_audio_radial', name: 'Radial Audio-Halo', intensity: 0.95, enabled: true },
+          { id: `afx_${ts}_s6b`, effectId: 'fx_cinema_halation', name: 'Kino Halation', intensity: 0.65, enabled: true },
+        ];
+
+        // Cut 7 (46.5s .. 49.4s): SHOCKED BABY SEAL FINALE + SUPERNOVA + AUDIO SPEKTRUM!
+        const s7 = makeVideoClip(seals, 'v1', 46.5, false);
+        s7.name = 'Seehund 07 · Finale';
+        s7.trimStart = 34.4;
+        s7.trimEnd = Math.min(seals.duration, 38.9);
+        s7.speed = 1.55;
+        s7.volume = 0.72;
+        s7.transitionIn = 'zoomin';
+        s7.customTransitionId = 'ct_zoom_punch';
+        s7.transitionDuration = 0.35;
+        s7.appliedEffects = [
+          { id: `afx_${ts}_s7a`, effectId: 'fx_supernova', name: 'Supernova Explosion', intensity: 0.88, enabled: true },
+          { id: `afx_${ts}_s7b`, effectId: 'fx_audio_spectrum', name: 'Neon Audio-Spektrum', intensity: 0.95, enabled: true },
+        ];
+
+        // Bonus Belly-Slap Reaction PiP Overlay on Video 2!
+        const sPip = makeVideoClip(seals, 'v2', 38.7, true);
+        sPip.name = 'Seehund PiP · Slap-Cam';
+        sPip.trimStart = 6.5;
+        sPip.trimEnd = 10.6;
+        sPip.speed = 1.35;
+        sPip.muted = true;
+        sPip.xPct = 82;
+        sPip.yPct = 24;
+        sPip.scale = 0.27;
+        sPip.animIn = 'pop-bounce';
+        sPip.animOut = 'zoom-out';
+        sPip.animDuration = 0.35;
+        sPip.cropZoom = {
+          enabled: true,
+          cropLeft: 0.16,
+          cropRight: 0.16,
+          cropTop: 0.02,
+          cropBottom: 0.02,
+          cropSoftness: 0.06,
+          cornerRadius: 0.18,
+          dynamicZoomEnabled: false,
+          dynamicZoomEasing: 'ease-in-out',
+          startBox: { x: 0, y: 0, w: 1, h: 1 },
+          endBox: { x: 0, y: 0, w: 1, h: 1 },
+        };
+
+        allClips.push(s1, s2, s3, s4, s5, s6, s7, sPip);
+
+        // Hard-Hitting Phonk Beat on Audio 1 synced to the 34.2s Seal Edit Drop!
+        if (sealBeat) {
+          const cSealBeat = makeAudioClip(sealBeat, 'a1', 34.2);
+          cSealBeat.trimEnd = Math.min(sealBeat.duration, 15.2);
+          cSealBeat.volume = 0.88;
+          cSealBeat.fadeInSec = 0.08;
+          cSealBeat.fadeOutSec = 1.2;
+          cSealBeat.volumeKeyframes = [
+            { id: `vkf_${ts}_sb1`, time: 0.0, volume: 0.95, mode: 'cut' },
+            { id: `vkf_${ts}_sb2`, time: 6.1, volume: 0.52, mode: 'smooth' },
+            { id: `vkf_${ts}_sb3`, time: 8.1, volume: 0.96, mode: 'cut' },
+            { id: `vkf_${ts}_sb4`, time: 10.0, volume: 0.56, mode: 'smooth' },
+            { id: `vkf_${ts}_sb5`, time: 12.3, volume: 1.05, mode: 'cut' },
+          ];
+          allClips.push(cSealBeat);
+        }
+
+        // Hype Seal Edit Pop-ups
+        demoPopups.push(
+          {
+            id: `pop_demo_${ts}_seal1`,
+            trackId: 'v2',
+            start: 36.3,
+            end: 38.5,
+            text: 'BAUCHKLATSCHER-MODUS',
+            subtitle: '1.55x Speed Ramp + Beat-Pump',
+            template: 'badge',
+            xPct: 50,
+            yPct: 16,
+            fontSize: 22,
+            animDuration: 0.25,
+            animation: 'bounce',
+            theme: 'accent-red',
+          },
+          {
+            id: `pop_demo_${ts}_seal2`,
+            trackId: 'v2',
+            start: 40.55,
+            end: 42.2,
+            text: 'GIGA-ROBBEN-SCHREI',
+            subtitle: 'Plasma-Blitze + Impact Frame',
+            template: 'callout',
+            xPct: 50,
+            yPct: 82,
+            fontSize: 24,
+            animDuration: 0.22,
+            animation: 'pop',
+            theme: 'neon-cyan',
+          },
+          {
+            id: `pop_demo_${ts}_seal3`,
+            trackId: 'v2',
+            start: 44.3,
+            end: 46.3,
+            text: 'MAXIMALE CHILL-ROBBE',
+            subtitle: 'Slow-Mo + Radial Audio-Halo',
+            template: 'lower-third',
+            xPct: 28,
+            yPct: 82,
+            fontSize: 22,
+            animDuration: 0.3,
+            animation: 'slide-right',
+            theme: 'gold',
+          },
+          {
+            id: `pop_demo_${ts}_seal4`,
+            trackId: 'v2',
+            start: 46.65,
+            end: 49.25,
+            text: '10/10 SEEHUNDE-EDIT',
+            subtitle: 'GESCHNITTEN IN QUICK CUT STUDIO',
+            template: 'chapter',
+            xPct: 50,
+            yPct: 24,
+            fontSize: 28,
+            animDuration: 0.35,
+            animation: 'zoom-pulse',
+            theme: 'sunset',
+          }
+        );
+
+        demoSubs.push(
+          { id: `sub_demo_${ts}_6`, start: 34.3, end: 38.5, text: 'BONUS-AKT · Beat-Sync Seehunde-Edit mit Speed-Ramps & Bauchklatscher-Drop!' },
+          { id: `sub_demo_${ts}_7`, start: 40.5, end: 49.2, text: 'Plasma-Schrei, Sigma-Sonne, Zungen-Slow-Mo & Supernova-Robben-Finale!' }
+        );
+
+        demoMarkers.push({ id: `mk_${ts}_7`, time: 34.2, color: 'pink', label: '07 · SEEHUNDE EDIT' });
+      }
 
       setProject({
-        id: 'proj_demo',
-        name: 'Quick Cut Demo',
+        id: 'proj_epic_showcase',
+        name: 'Quick Cut Epic Showcase + Seehunde Edit',
         aspectRatio: '16:9',
-        fitMode: 'blur-bg',
+        fitMode: 'cover',
         tracks: [
-          { id: 'v1', name: 'Video 1', kind: 'video', order: 0, muted: false, solo: false, locked: false, visible: true },
-          { id: 'v2', name: 'Video 2 (Overlay)', kind: 'video', order: 1, muted: false, solo: false, locked: false, visible: true },
-          { id: 'a1', name: 'Audio 1', kind: 'audio', order: 0, muted: false, solo: false, locked: false, visible: true },
-          { id: 'a2', name: 'Audio 2 (Musik)', kind: 'audio', order: 1, muted: false, solo: false, locked: false, visible: true },
+          { id: 'v1', name: 'Video 1 (Hauptspur)', kind: 'video', order: 0, muted: false, solo: false, locked: false, visible: true },
+          { id: 'v2', name: 'Video 2 (Overlay & PiP)', kind: 'video', order: 1, muted: false, solo: false, locked: false, visible: true },
+          { id: 'v3', name: 'Video 3 (Chroma & VFX)', kind: 'video', order: 2, muted: false, solo: false, locked: false, visible: true },
+          { id: 'a1', name: 'Audio 1 (Musik & Phonk)', kind: 'audio', order: 0, muted: false, solo: false, locked: false, visible: true },
+          { id: 'a2', name: 'Audio 2 (SFX & Drops)', kind: 'audio', order: 1, muted: false, solo: false, locked: false, visible: true },
         ],
-        clips: [c1, c2, cPip, cMusic],
+        clips: allClips,
         subtitles: {
           enabled: true,
-          style: 'classic',
-          fontSize: 22,
-          items: [demoSub],
+          style: 'box',
+          fontSize: 20,
+          items: demoSubs,
         },
-        popups: [demoPopup],
+        popups: demoPopups,
         media: assets,
+        markers: demoMarkers,
       });
 
-      setSelectedClipIds([cPip.id]);
-      setSelectedPopupId(demoPopup.id);
-      seekTo(1.8);
-      showToast('Demo-Projekt erstellt.');
+      setSelectedClipIds([cSolar.id]);
+      setSelectedPopupId(null);
+      seekTo(30.8);
+      showToast('Epic Showcase + Seehunde-Edit (~49s · 7 Akte) erstellt — Leertaste zum Abspielen!');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Fehler beim Demo-Projekt.', 'error');
     } finally {

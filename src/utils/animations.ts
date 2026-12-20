@@ -1242,9 +1242,155 @@ export function renderCustomTransitionFrame(
   }
 }
 
+export interface AudioReactiveFrame {
+  level: number; // 0 .. 1 overall loudness
+  bass: number; // 0 .. 1 low-frequency kick/sub punch
+  spectrum: ArrayLike<number>; // typically 32 frequency bins (0 .. 1)
+}
+
+export type SyntheticAudioMode = 'edm' | 'cinematic' | 'ambient' | 'off';
+
 /**
- * Renders active modular Quick Effect layers onto a Canvas2D context (for both live PreviewCanvas
- * and the EffectCreator preview stage).
+ * Generates a realistic rhythmic 32-band audio spectrum for live previews in EffectCreator
+ * or paused-scrubbing previews in PreviewCanvas.
+ */
+export function generateSyntheticAudioFrame(
+  timeSec: number,
+  mode: SyntheticAudioMode = 'edm'
+): AudioReactiveFrame {
+  const bins = new Float32Array(32);
+  if (mode === 'off') {
+    return { level: 0, bass: 0, spectrum: bins };
+  }
+
+  const bpm = mode === 'edm' ? 128 : mode === 'cinematic' ? 96 : 72;
+  const beatPos = (timeSec * (bpm / 60)) % 1;
+  const halfBeat = (timeSec * (bpm / 120)) % 1;
+  const kick = Math.exp(-beatPos * (mode === 'edm' ? 6.5 : 4.2));
+  const snare = Math.exp(-(((beatPos + 0.5) % 1) * 9.0)) * (mode === 'ambient' ? 0.25 : 0.72);
+  const sub = 0.35 + 0.65 * kick;
+
+  let sum = 0;
+  for (let i = 0; i < 32; i++) {
+    const f = i / 31;
+    let v = 0;
+    if (i < 6) {
+      // Sub & Kick bass
+      const weight = 1 - i * 0.1;
+      v = sub * weight * (0.78 + 0.22 * Math.sin(timeSec * 3.1 + i * 0.8));
+    } else if (i < 18) {
+      // Synth chords, vocals & snare mids
+      const arp = 0.5 + 0.5 * Math.sin(timeSec * (mode === 'edm' ? 9.5 : 4.2) + i * 0.65);
+      const wave = 0.5 + 0.5 * Math.cos(timeSec * 5.4 - i * 0.45);
+      v = (0.28 + 0.48 * arp * wave + snare * 0.45) * (0.75 + 0.25 * Math.sin(halfBeat * Math.PI * 2));
+    } else {
+      // Hi-hats & air shimmer
+      const shimmer = 0.5 + 0.5 * Math.sin(timeSec * 16.5 + i * 1.35);
+      const hat = Math.exp(-(((beatPos * 2) % 1) * 11));
+      v = (0.14 + 0.42 * shimmer * (0.4 + 0.6 * hat) + snare * 0.3) * (1 - (f - 0.55) * 0.6);
+    }
+    if (mode === 'ambient') v *= 0.62;
+    const clamped = Math.max(0, Math.min(1, v));
+    bins[i] = clamped;
+    sum += clamped;
+  }
+
+  const bass = Math.min(1, (bins[0] + bins[1] + bins[2] + bins[3]) / 3.6);
+  const level = Math.min(1, (sum / 32) * 1.35);
+  return { level, bass, spectrum: bins };
+}
+
+function hexToRgb(hex?: string, fallback: [number, number, number] = [255, 255, 255]): [number, number, number] {
+  if (!hex || typeof hex !== 'string') return fallback;
+  const clean = hex.trim().replace('#', '');
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) return [r, g, b];
+  } else if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) return [r, g, b];
+  }
+  return fallback;
+}
+
+function rgbaStr(hex: string | undefined, alpha: number, fallback: [number, number, number] = [255, 255, 255]): string {
+  const [r, g, b] = hexToRgb(hex, fallback);
+  return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
+}
+
+function hash01(seed: number): number {
+  const s = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+function drawRegularPolygon(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  sides: number,
+  rotRad: number
+) {
+  ctx.beginPath();
+  for (let i = 0; i < sides; i++) {
+    const a = rotRad + (i / sides) * Math.PI * 2;
+    const x = cx + Math.cos(a) * radius;
+    const y = cy + Math.sin(a) * radius;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+}
+
+function drawLightningBranch(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  displacement: number,
+  depth: number,
+  seed: number,
+  pts: Array<[number, number]>
+) {
+  if (depth <= 0) {
+    pts.push([x2, y2]);
+    return;
+  }
+  const mx = (x1 + x2) * 0.5;
+  const my = (y1 + y2) * 0.5;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const offset = (hash01(seed * 13.7 + depth * 31.3) - 0.5) * 2 * displacement;
+  const px = mx + nx * offset;
+  const py = my + ny * offset;
+  drawLightningBranch(ctx, x1, y1, px, py, displacement * 0.54, depth - 1, seed * 1.7 + 3.1, pts);
+  drawLightningBranch(ctx, px, py, x2, y2, displacement * 0.54, depth - 1, seed * 2.3 + 7.9, pts);
+}
+
+function sampleSpectrum(audio: AudioReactiveFrame | undefined, normPos: number, fallbackTime: number): number {
+  if (audio && audio.spectrum && audio.spectrum.length > 0) {
+    const maxIdx = audio.spectrum.length - 1;
+    const fIdx = Math.max(0, Math.min(maxIdx, normPos * maxIdx));
+    const i0 = Math.floor(fIdx);
+    const i1 = Math.min(maxIdx, i0 + 1);
+    const frac = fIdx - i0;
+    return (audio.spectrum[i0] ?? 0) * (1 - frac) + (audio.spectrum[i1] ?? 0) * frac;
+  }
+  // Subtle deterministic fallback wave when no audio frame was passed
+  return 0.25 + 0.35 * Math.abs(Math.sin(fallbackTime * 3.8 + normPos * 10));
+}
+
+/**
+ * Renders active modular Quick Effect & After-Effects procedural VFX layers onto a Canvas2D context
+ * (shared between live PreviewCanvas and the EffectCreator preview stage).
  */
 export function applyCustomEffectsOverlay(
   ctx: CanvasRenderingContext2D,
@@ -1253,20 +1399,654 @@ export function applyCustomEffectsOverlay(
   layers: EffectLayer[],
   progress01: number,
   globalIntensity = 1,
-  timeSec = 0
+  timeSec = 0,
+  audio?: AudioReactiveFrame
 ): void {
   const srcCanvas = ctx.canvas;
+  const minDim = Math.min(w, h);
+  const diag = Math.hypot(w, h);
+  const audioBass = audio ? audio.bass : 0;
+  const audioLevel = audio ? audio.level : 0;
+
   for (const layer of layers) {
     if (!layer.enabled) continue;
     const val = evaluateEffectLayerIntensity(layer, progress01) * globalIntensity;
     if (val <= 0.01) continue;
     const spd = layer.speed ?? 1;
+    const px = ((layer.posX ?? 50) / 100) * w;
+    const py = ((layer.posY ?? 50) / 100) * h;
+    const scl = Math.max(0.15, layer.scale ?? 1);
+    const rotRad = ((layer.rotation ?? 0) * Math.PI) / 180;
+    const blend = (layer.blendMode ?? 'lighter') as GlobalCompositeOperation;
+    const sens = layer.audioSensitivity ?? 1;
+    const bassBoost = layer.audioReactive ? audioBass * sens : 0;
+    const levelBoost = layer.audioReactive ? audioLevel * sens : 0;
 
     switch (layer.type) {
+      /* =====================================================================
+         AFTER EFFECTS PROCEDURAL VFX & AUDIO VISUALIZERS
+         ===================================================================== */
+      case 'sun-flare': {
+        const cCore = layer.color || '#fff6cc';
+        const cOuter = layer.color2 || '#ff4d00';
+        const pulse = 1 + Math.sin(timeSec * 3.6 * spd) * 0.055 + bassBoost * 0.32;
+        const baseR = minDim * 0.135 * scl * pulse;
+        const rays = Math.max(6, Math.min(48, Math.round(layer.count ?? 14)));
+
+        ctx.save();
+        ctx.globalCompositeOperation = blend;
+
+        // 1. Wide atmospheric solar heat bloom
+        const bloomR = baseR * 5.2;
+        const bloom = ctx.createRadialGradient(px, py, baseR * 0.2, px, py, bloomR);
+        bloom.addColorStop(0, rgbaStr(cCore, Math.min(0.95, 0.72 * val), [255, 245, 200]));
+        bloom.addColorStop(0.22, rgbaStr(cOuter, Math.min(0.88, 0.56 * val), [255, 90, 0]));
+        bloom.addColorStop(0.55, rgbaStr(cOuter, 0.18 * val, [255, 70, 0]));
+        bloom.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = bloom;
+        ctx.fillRect(0, 0, w, h);
+
+        // 2. Flickering solar corona spikes & plasma prominences
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(rotRad + timeSec * 0.22 * spd);
+        for (let i = 0; i < rays; i++) {
+          const angle = (i / rays) * Math.PI * 2;
+          const flicker = 0.65 + 0.35 * Math.sin(timeSec * (2.6 + (i % 5) * 0.7) * spd + i * 2.1);
+          const spikeLen = baseR * (1.8 + 1.45 * flicker + bassBoost * 0.85);
+          const halfSpread = (Math.PI / rays) * (0.45 + 0.25 * (i % 2));
+
+          ctx.save();
+          ctx.rotate(angle);
+          const rg = ctx.createLinearGradient(baseR * 0.4, 0, spikeLen, 0);
+          rg.addColorStop(0, rgbaStr(cCore, 0.65 * val * flicker, [255, 244, 194]));
+          rg.addColorStop(0.45, rgbaStr(cOuter, 0.35 * val * flicker, [255, 85, 0]));
+          rg.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = rg;
+          ctx.beginPath();
+          ctx.moveTo(baseR * 0.35, -Math.sin(halfSpread) * baseR * 0.42);
+          ctx.lineTo(spikeLen, 0);
+          ctx.lineTo(baseR * 0.35, Math.sin(halfSpread) * baseR * 0.42);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+        ctx.restore();
+
+        // 3. Boiling turbulent chromosphere ring
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.beginPath();
+        const segs = 48;
+        for (let i = 0; i <= segs; i++) {
+          const a = (i / segs) * Math.PI * 2;
+          const turb =
+            Math.sin(a * 7 + timeSec * 4.2 * spd) * 0.06 +
+            Math.cos(a * 13 - timeSec * 5.8 * spd) * 0.04;
+          const r = baseR * (1.12 + turb + bassBoost * 0.14);
+          const x = Math.cos(a) * r;
+          const y = Math.sin(a) * r;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        const coronaGrad = ctx.createRadialGradient(0, 0, baseR * 0.3, 0, 0, baseR * 1.45);
+        coronaGrad.addColorStop(0, rgbaStr('#ffffff', Math.min(1, 0.98 * val)));
+        coronaGrad.addColorStop(0.52, rgbaStr(cCore, Math.min(0.96, 0.92 * val), [255, 240, 180]));
+        coronaGrad.addColorStop(0.84, rgbaStr(cOuter, Math.min(0.85, 0.72 * val), [255, 80, 0]));
+        coronaGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = coronaGrad;
+        ctx.fill();
+        ctx.restore();
+
+        // 4. White-hot incandescent solar core + cinematic horizontal blaze streak
+        const coreGrad = ctx.createRadialGradient(px, py, 0, px, py, baseR * 0.92);
+        coreGrad.addColorStop(0, `rgba(255,255,255,${Math.min(1, val * 1.1).toFixed(3)})`);
+        coreGrad.addColorStop(0.45, rgbaStr(cCore, Math.min(0.95, val * 0.95), [255, 245, 205]));
+        coreGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = coreGrad;
+        ctx.beginPath();
+        ctx.arc(px, py, baseR * 0.92, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Horizontal blazing flare streak
+        const streakW = w * (0.52 + bassBoost * 0.35) * scl;
+        const streakH = baseR * 0.22;
+        const hg = ctx.createLinearGradient(px - streakW, py, px + streakW, py);
+        hg.addColorStop(0, 'rgba(0,0,0,0)');
+        hg.addColorStop(0.32, rgbaStr(cOuter, 0.25 * val, [255, 110, 20]));
+        hg.addColorStop(0.5, rgbaStr('#ffffff', Math.min(0.95, 0.85 * val)));
+        hg.addColorStop(0.68, rgbaStr(cOuter, 0.25 * val, [255, 110, 20]));
+        hg.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = hg;
+        ctx.beginPath();
+        ctx.ellipse(px, py, streakW, streakH, rotRad, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+        break;
+      }
+
+      case 'god-rays': {
+        const c1 = layer.color || '#ffd27d';
+        const c2 = layer.color2 || '#ff7b00';
+        const rayCount = Math.max(4, Math.min(48, Math.round(layer.count ?? 16)));
+        const reach = diag * 0.92 * scl * (1 + bassBoost * 0.22);
+
+        ctx.save();
+        ctx.globalCompositeOperation = (layer.blendMode ?? 'screen') as GlobalCompositeOperation;
+        ctx.translate(px, py);
+        ctx.rotate(rotRad + timeSec * 0.12 * spd);
+
+        for (let i = 0; i < rayCount; i++) {
+          const baseAngle = (i / rayCount) * Math.PI * 2;
+          const shimmer = 0.5 + 0.5 * Math.sin(timeSec * (1.3 + (i % 4) * 0.45) * spd + i * 1.9);
+          const alpha = val * (0.14 + 0.22 * shimmer) * (1 + bassBoost * 0.35);
+          const halfAngle = (Math.PI / rayCount) * (0.28 + 0.38 * hash01(i * 19.3));
+          const len = reach * (0.72 + 0.36 * hash01(i * 7.1));
+
+          ctx.save();
+          ctx.rotate(baseAngle);
+          const grad = ctx.createLinearGradient(0, 0, len, 0);
+          grad.addColorStop(0, rgbaStr(c1, Math.min(0.85, alpha * 1.6), [255, 220, 140]));
+          grad.addColorStop(0.42, rgbaStr(c2, alpha * 0.72, [255, 125, 0]));
+          grad.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(len, -Math.tan(halfAngle) * len);
+          ctx.lineTo(len, Math.tan(halfAngle) * len);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+        ctx.restore();
+        break;
+      }
+
+      case 'lens-flare': {
+        const c1 = layer.color || '#7dd3fc';
+        const c2 = layer.color2 || '#ff9e44';
+        const ghosts = Math.max(2, Math.min(18, Math.round(layer.count ?? 7)));
+        const boost = 1 + bassBoost * 0.3;
+
+        ctx.save();
+        ctx.globalCompositeOperation = blend;
+
+        // 1. Primary hot optical hotspot
+        const hotR = minDim * 0.16 * scl * boost;
+        const hot = ctx.createRadialGradient(px, py, 0, px, py, hotR);
+        hot.addColorStop(0, `rgba(255,255,255,${Math.min(1, 0.95 * val).toFixed(3)})`);
+        hot.addColorStop(0.3, rgbaStr(c1, 0.65 * val, [125, 211, 252]));
+        hot.addColorStop(0.65, rgbaStr(c2, 0.22 * val, [255, 158, 68]));
+        hot.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = hot;
+        ctx.beginPath();
+        ctx.arc(px, py, hotR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 2. Signature Anamorphic horizontal streak (wide + thin crisp core)
+        const streakW = w * 0.85 * scl * boost;
+        const sGrad = ctx.createLinearGradient(px - streakW, py, px + streakW, py);
+        sGrad.addColorStop(0, 'rgba(0,0,0,0)');
+        sGrad.addColorStop(0.28, rgbaStr(c1, 0.24 * val, [125, 211, 252]));
+        sGrad.addColorStop(0.5, `rgba(255,255,255,${Math.min(0.95, 0.88 * val).toFixed(3)})`);
+        sGrad.addColorStop(0.72, rgbaStr(c1, 0.24 * val, [125, 211, 252]));
+        sGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = sGrad;
+        ctx.beginPath();
+        ctx.ellipse(px, py, streakW, Math.max(2.5, minDim * 0.018 * scl), rotRad, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Razor-thin core anamorphic line
+        ctx.fillStyle = `rgba(255,255,255,${Math.min(0.9, 0.72 * val).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.ellipse(px, py, streakW * 0.68, Math.max(1.2, minDim * 0.004 * scl), rotRad, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 3. 6-point starburst glint
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(rotRad + Math.sin(timeSec * 0.6 * spd) * 0.08);
+        for (let s = 0; s < 3; s++) {
+          ctx.rotate(Math.PI / 3);
+          const len = minDim * 0.26 * scl * boost;
+          const sg = ctx.createLinearGradient(-len, 0, len, 0);
+          sg.addColorStop(0, 'rgba(0,0,0,0)');
+          sg.addColorStop(0.5, rgbaStr('#ffffff', 0.65 * val));
+          sg.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = sg;
+          ctx.fillRect(-len, -1.2, len * 2, 2.4);
+        }
+        ctx.restore();
+
+        // 4. Optical Iris / Hexagonal Bokeh Ghosts along the lens axis through center
+        const cx = w * 0.5;
+        const cy = h * 0.5;
+        const vx = cx - px;
+        const vy = cy - py;
+        for (let i = 0; i < ghosts; i++) {
+          const factor = -0.3 + (i / Math.max(1, ghosts - 1)) * 2.45;
+          const gx = px + vx * factor;
+          const gy = py + vy * factor;
+          const r = minDim * (0.025 + 0.075 * hash01(i * 11.3 + 4.1)) * scl;
+          const useSecondary = i % 2 === 1;
+          const gColor = useSecondary ? c2 : c1;
+          const gAlpha = val * (0.14 + 0.24 * hash01(i * 5.7 + 1.2));
+
+          if (i % 3 === 0) {
+            // Luminous iris ring
+            ctx.strokeStyle = rgbaStr(gColor, gAlpha * 1.4, [125, 211, 252]);
+            ctx.lineWidth = Math.max(1.5, r * 0.14);
+            ctx.beginPath();
+            ctx.arc(gx, gy, r * 1.25, 0, Math.PI * 2);
+            ctx.stroke();
+          } else if (i % 3 === 1) {
+            // Hexagonal aperture bokeh
+            drawRegularPolygon(ctx, gx, gy, r, 6, rotRad + 0.3);
+            ctx.fillStyle = rgbaStr(gColor, gAlpha * 0.72, [255, 158, 68]);
+            ctx.fill();
+            ctx.strokeStyle = rgbaStr(gColor, gAlpha * 1.25, [255, 158, 68]);
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+          } else {
+            // Soft circular optical orb
+            const og = ctx.createRadialGradient(gx, gy, 0, gx, gy, r);
+            og.addColorStop(0, rgbaStr(gColor, gAlpha * 0.2, [125, 211, 252]));
+            og.addColorStop(0.75, rgbaStr(gColor, gAlpha * 0.85, [125, 211, 252]));
+            og.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = og;
+            ctx.beginPath();
+            ctx.arc(gx, gy, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        ctx.restore();
+        break;
+      }
+
+      case 'shockwave': {
+        const c1 = layer.color || '#ff9e2c';
+        const c2 = layer.color2 || '#38bdf8';
+        const cycle = (timeSec * 0.52 * spd) % 1;
+        const eased = 1 - Math.pow(1 - cycle, 3);
+        const fade = Math.sin(Math.min(1, cycle) * Math.PI);
+        const maxR = diag * 0.56 * scl;
+        const radius = Math.max(8, eased * maxR);
+        const thickness = Math.max(4, minDim * 0.045 * (1 - cycle * 0.55) * scl * (1 + bassBoost * 0.45));
+
+        ctx.save();
+        ctx.globalCompositeOperation = blend;
+
+        // Chromatic outer leading ring (color2)
+        ctx.strokeStyle = rgbaStr(c2, fade * val * 0.65, [56, 189, 248]);
+        ctx.lineWidth = thickness * 0.65;
+        ctx.beginPath();
+        ctx.arc(px, py, radius + thickness * 0.45, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Main hot shockwave glow ring (color1)
+        const ringGrad = ctx.createRadialGradient(
+          px,
+          py,
+          Math.max(1, radius - thickness * 1.6),
+          px,
+          py,
+          radius + thickness * 1.4
+        );
+        ringGrad.addColorStop(0, 'rgba(0,0,0,0)');
+        ringGrad.addColorStop(0.45, rgbaStr(c1, fade * val * 0.42, [255, 158, 44]));
+        ringGrad.addColorStop(0.68, rgbaStr('#ffffff', Math.min(0.95, fade * val * 0.92)));
+        ringGrad.addColorStop(0.84, rgbaStr(c1, fade * val * 0.55, [255, 158, 44]));
+        ringGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = ringGrad;
+        ctx.beginPath();
+        ctx.arc(px, py, radius + thickness * 1.4, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Secondary crisp inner echo ring on strong bass hits
+        if (bassBoost > 0.25) {
+          const bR = minDim * (0.14 + bassBoost * 0.24) * scl;
+          ctx.strokeStyle = rgbaStr(c1, Math.min(0.85, bassBoost * val * 0.8), [255, 158, 44]);
+          ctx.lineWidth = Math.max(2, thickness * 0.35);
+          ctx.beginPath();
+          ctx.arc(px, py, bR, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+        break;
+      }
+
+      case 'particles': {
+        const c1 = layer.color || '#ffb74d';
+        const c2 = layer.color2 || '#ff3d00';
+        const count = Math.max(8, Math.min(180, Math.round(layer.count ?? 56)));
+
+        ctx.save();
+        ctx.globalCompositeOperation = blend;
+        for (let i = 0; i < count; i++) {
+          const depth = 0.35 + hash01(i * 3.1 + 1.7) * 0.95;
+          const speedMult = (0.28 + hash01(i * 9.7) * 0.72) * spd * (1 + bassBoost * 0.65);
+          const seedX = hash01(i * 17.3 + 0.5);
+          const seedY = hash01(i * 23.9 + 2.1);
+
+          // Organic upward ember drift + gentle lateral sway around origin bias
+          const driftX = (seedX + Math.sin(timeSec * (0.8 + depth) * spd + i * 1.7) * 0.045 + (px / w - 0.5) * 0.25) % 1;
+          const rawY = seedY - timeSec * 0.14 * speedMult * depth;
+          const driftY = ((rawY % 1) + 1) % 1;
+          const x = ((driftX + 1) % 1) * w;
+          const y = driftY * h;
+
+          const twinkle = 0.45 + 0.55 * Math.sin(timeSec * (3.2 + (i % 7)) * spd + i * 4.3);
+          const r = (1.5 + depth * 3.8) * scl * (0.85 + bassBoost * 0.45);
+          const alpha = val * twinkle * (0.4 + depth * 0.6);
+          const col = i % 3 === 0 ? c2 : c1;
+
+          // Glow halo
+          const pg = ctx.createRadialGradient(x, y, 0, x, y, r * 3.2);
+          pg.addColorStop(0, `rgba(255,255,255,${Math.min(1, alpha * 0.95).toFixed(3)})`);
+          pg.addColorStop(0.32, rgbaStr(col, alpha * 0.85, [255, 183, 77]));
+          pg.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = pg;
+          ctx.beginPath();
+          ctx.arc(x, y, r * 3.2, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Subtle motion streak on near fast embers
+          if (depth > 0.92 && r > 3) {
+            ctx.strokeStyle = rgbaStr(col, alpha * 0.45, [255, 183, 77]);
+            ctx.lineWidth = r * 0.55;
+            ctx.beginPath();
+            ctx.moveTo(x, y);
+            ctx.lineTo(x - Math.cos(timeSec + i) * 3, y + r * 4.5);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+        break;
+      }
+
+      case 'lightning': {
+        const c1 = layer.color || '#e0f2fe';
+        const c2 = layer.color2 || '#38bdf8';
+        const bolts = Math.max(1, Math.min(16, Math.round(layer.count ?? 5)));
+        const step = Math.floor(timeSec * 14 * spd);
+        const radius = diag * 0.46 * scl * (0.88 + bassBoost * 0.35);
+
+        ctx.save();
+        ctx.globalCompositeOperation = blend;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        for (let b = 0; b < bolts; b++) {
+          const boltSeed = step * 37.3 + b * 19.1;
+          const visibleGate = hash01(boltSeed + 0.7);
+          if (visibleGate < 0.18 && bassBoost < 0.35) continue;
+
+          const angle = rotRad + (b / bolts) * Math.PI * 2 + (hash01(boltSeed + 2.3) - 0.5) * 0.85;
+          const len = radius * (0.65 + 0.45 * hash01(boltSeed + 4.9));
+          const x2 = px + Math.cos(angle) * len;
+          const y2 = py + Math.sin(angle) * len;
+
+          const pts: Array<[number, number]> = [[px, py]];
+          drawLightningBranch(ctx, px, py, x2, y2, minDim * 0.12 * scl, 4, boltSeed, pts);
+
+          const tracePath = () => {
+            ctx.beginPath();
+            ctx.moveTo(pts[0][0], pts[0][1]);
+            for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+          };
+
+          // Outer neon plasma aura
+          tracePath();
+          ctx.strokeStyle = rgbaStr(c2, val * 0.35, [56, 189, 248]);
+          ctx.lineWidth = Math.max(4, 11 * scl);
+          ctx.stroke();
+
+          // Mid electric glow
+          tracePath();
+          ctx.strokeStyle = rgbaStr(c1, val * 0.78, [224, 242, 254]);
+          ctx.lineWidth = Math.max(2, 4.5 * scl);
+          ctx.stroke();
+
+          // White-hot high-voltage core
+          tracePath();
+          ctx.strokeStyle = `rgba(255,255,255,${Math.min(1, val * 0.96).toFixed(3)})`;
+          ctx.lineWidth = Math.max(1, 1.8 * scl);
+          ctx.stroke();
+
+          // Fork sub-branch from mid-point
+          if (pts.length > 6) {
+            const forkIdx = Math.floor(pts.length * 0.45);
+            const [fx, fy] = pts[forkIdx];
+            const forkAngle = angle + (hash01(boltSeed + 9.1) > 0.5 ? 0.55 : -0.55);
+            const fx2 = fx + Math.cos(forkAngle) * len * 0.42;
+            const fy2 = fy + Math.sin(forkAngle) * len * 0.42;
+            const forkPts: Array<[number, number]> = [[fx, fy]];
+            drawLightningBranch(ctx, fx, fy, fx2, fy2, minDim * 0.06 * scl, 3, boltSeed + 55.1, forkPts);
+            ctx.beginPath();
+            ctx.moveTo(forkPts[0][0], forkPts[0][1]);
+            for (let i = 1; i < forkPts.length; i++) ctx.lineTo(forkPts[i][0], forkPts[i][1]);
+            ctx.strokeStyle = rgbaStr(c2, val * 0.55, [56, 189, 248]);
+            ctx.lineWidth = Math.max(1.5, 3 * scl);
+            ctx.stroke();
+            ctx.strokeStyle = `rgba(255,255,255,${Math.min(0.9, val * 0.75).toFixed(3)})`;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+        }
+
+        // Origin plasma flash node
+        const nodeR = minDim * 0.08 * scl * (0.9 + bassBoost * 0.5);
+        const ng = ctx.createRadialGradient(px, py, 0, px, py, nodeR);
+        ng.addColorStop(0, `rgba(255,255,255,${Math.min(1, val * 0.95).toFixed(3)})`);
+        ng.addColorStop(0.35, rgbaStr(c2, val * 0.7, [56, 189, 248]));
+        ng.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = ng;
+        ctx.beginPath();
+        ctx.arc(px, py, nodeR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        break;
+      }
+
+      case 'audio-bars': {
+        const c1 = layer.color || '#06b6d4';
+        const c2 = layer.color2 || '#f43f5e';
+        const barCount = Math.max(8, Math.min(96, Math.round(layer.count ?? 40)));
+        const spanW = w * Math.min(0.94, 0.78 * scl);
+        const maxBarH = h * 0.34 * scl;
+        const startX = px - spanW * 0.5;
+        const stepW = spanW / barCount;
+        const barW = Math.max(2, stepW * 0.68);
+
+        ctx.save();
+        ctx.globalCompositeOperation = (layer.blendMode ?? 'screen') as GlobalCompositeOperation;
+
+        // Subtle glowing baseline
+        const lineGrad = ctx.createLinearGradient(startX, py, startX + spanW, py);
+        lineGrad.addColorStop(0, 'rgba(0,0,0,0)');
+        lineGrad.addColorStop(0.2, rgbaStr(c1, 0.55 * val, [6, 182, 212]));
+        lineGrad.addColorStop(0.8, rgbaStr(c2, 0.55 * val, [244, 63, 94]));
+        lineGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = lineGrad;
+        ctx.fillRect(startX, py - 1, spanW, 2);
+
+        const barGrad = ctx.createLinearGradient(0, py, 0, py - maxBarH);
+        barGrad.addColorStop(0, rgbaStr(c1, 0.95 * val, [6, 182, 212]));
+        barGrad.addColorStop(0.62, rgbaStr(c2, 0.95 * val, [244, 63, 94]));
+        barGrad.addColorStop(1, `rgba(255,255,255,${Math.min(1, 0.96 * val).toFixed(3)})`);
+
+        const reflGrad = ctx.createLinearGradient(0, py, 0, py + maxBarH * 0.36);
+        reflGrad.addColorStop(0, rgbaStr(c1, 0.34 * val, [6, 182, 212]));
+        reflGrad.addColorStop(1, 'rgba(0,0,0,0)');
+
+        for (let i = 0; i < barCount; i++) {
+          // Symmetric center-bass or classic left-to-right distribution
+          const norm = i / Math.max(1, barCount - 1);
+          const sym = Math.abs(norm - 0.5) * 2; // 0 in center (bass), 1 at edges (treble)
+          const rawSpec = sampleSpectrum(audio, sym * 0.85, timeSec * spd);
+          const mag = Math.min(1.15, rawSpec * (layer.audioReactive === false ? 0.65 : sens));
+          const bh = Math.max(4, mag * maxBarH * val);
+          const bx = startX + i * stepW + (stepW - barW) * 0.5;
+
+          // Soft neon bloom behind active bar
+          ctx.fillStyle = rgbaStr(norm < 0.5 ? c1 : c2, Math.min(0.4, mag * 0.32 * val), [6, 182, 212]);
+          ctx.fillRect(bx - 2, py - bh - 2, barW + 4, bh + 4);
+
+          // Main spectrum column
+          ctx.fillStyle = barGrad;
+          ctx.beginPath();
+          ctx.roundRect(bx, py - bh, barW, bh, [Math.min(4, barW * 0.5), Math.min(4, barW * 0.5), 1, 1]);
+          ctx.fill();
+
+          // Floating peak cap
+          ctx.fillStyle = `rgba(255,255,255,${Math.min(0.95, (0.4 + mag * 0.6) * val).toFixed(3)})`;
+          ctx.fillRect(bx, py - bh - 5, barW, 2.2);
+
+          // Floor reflection
+          const rh = bh * 0.32;
+          ctx.fillStyle = reflGrad;
+          ctx.fillRect(bx, py + 2, barW, rh);
+        }
+        ctx.restore();
+        break;
+      }
+
+      case 'audio-ring': {
+        const c1 = layer.color || '#22d3ee';
+        const c2 = layer.color2 || '#a855f7';
+        const bars = Math.max(16, Math.min(128, Math.round(layer.count ?? 64)));
+        const baseR = minDim * 0.19 * scl * (1 + bassBoost * 0.24);
+        const maxBarLen = minDim * 0.18 * scl;
+
+        ctx.save();
+        ctx.globalCompositeOperation = blend;
+        ctx.translate(px, py);
+
+        // Ambient bass aura glow behind the ring
+        const auraR = baseR * 2.15 + bassBoost * minDim * 0.12;
+        const aura = ctx.createRadialGradient(0, 0, baseR * 0.55, 0, 0, auraR);
+        aura.addColorStop(0, rgbaStr(c1, 0.16 * val, [34, 211, 238]));
+        aura.addColorStop(0.45, rgbaStr(c2, (0.28 + bassBoost * 0.28) * val, [168, 85, 247]));
+        aura.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Concentric glowing base rings
+        ctx.strokeStyle = rgbaStr(c1, Math.min(0.95, (0.65 + bassBoost * 0.35) * val), [34, 211, 238]);
+        ctx.lineWidth = Math.max(2, 3.2 * scl);
+        ctx.beginPath();
+        ctx.arc(0, 0, baseR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = rgbaStr(c2, 0.5 * val, [168, 85, 247]);
+        ctx.lineWidth = Math.max(1, 1.5 * scl);
+        ctx.beginPath();
+        ctx.arc(0, 0, baseR * 0.88, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Radial mirrored frequency bars (Trap Nation / After Effects Polar Coordinates look)
+        ctx.rotate(rotRad + timeSec * 0.18 * spd);
+        const barThickness = Math.max(2, ((2 * Math.PI * baseR) / bars) * 0.54);
+        ctx.lineCap = 'round';
+
+        for (let i = 0; i < bars; i++) {
+          const angle = (i / bars) * Math.PI * 2 - Math.PI / 2;
+          // Mirror around vertical axis for symmetrical punch
+          const halfNorm = i <= bars / 2 ? i / (bars / 2) : (bars - i) / (bars / 2);
+          const rawSpec = sampleSpectrum(audio, halfNorm * 0.9, timeSec * spd);
+          const mag = Math.min(1.25, rawSpec * (layer.audioReactive === false ? 0.65 : sens));
+          const len = Math.max(4, mag * maxBarLen * val);
+          const innerIn = Math.min(baseR * 0.16, len * 0.22);
+
+          const x0 = Math.cos(angle) * (baseR - innerIn);
+          const y0 = Math.sin(angle) * (baseR - innerIn);
+          const x1 = Math.cos(angle) * (baseR + len);
+          const y1 = Math.sin(angle) * (baseR + len);
+
+          const g = ctx.createLinearGradient(x0, y0, x1, y1);
+          g.addColorStop(0, rgbaStr(c2, 0.72 * val, [168, 85, 247]));
+          g.addColorStop(0.5, rgbaStr(c1, 0.95 * val, [34, 211, 238]));
+          g.addColorStop(1, `rgba(255,255,255,${Math.min(1, (0.65 + mag * 0.35) * val).toFixed(3)})`);
+
+          ctx.strokeStyle = g;
+          ctx.lineWidth = barThickness;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+        }
+        ctx.restore();
+        break;
+      }
+
+      case 'audio-wave': {
+        const c1 = layer.color || '#34d399';
+        const c2 = layer.color2 || '#38bdf8';
+        const ptsCount = Math.max(24, Math.min(128, Math.round(layer.count ?? 64)));
+        const spanW = w * Math.min(1.0, 0.88 * scl);
+        const startX = px - spanW * 0.5;
+        const maxAmp = h * 0.22 * scl * val * (0.45 + levelBoost * 0.85 + bassBoost * 0.45);
+
+        ctx.save();
+        ctx.globalCompositeOperation = blend;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+
+        const drawWavePass = (
+          phaseShift: number,
+          ampScale: number,
+          strokeStyle: string | CanvasGradient,
+          lineWidth: number
+        ) => {
+          ctx.beginPath();
+          for (let i = 0; i <= ptsCount; i++) {
+            const norm = i / ptsCount;
+            const env = Math.sin(norm * Math.PI); // Smooth tapered ends
+            const spec = sampleSpectrum(audio, Math.abs(norm - 0.5) * 1.8, timeSec * spd);
+            const harmonic =
+              Math.sin(norm * Math.PI * 6 + timeSec * 5.2 * spd + phaseShift) * 0.55 +
+              Math.cos(norm * Math.PI * 13 - timeSec * 7.4 * spd + phaseShift * 1.6) * 0.45;
+            const y = py + env * harmonic * maxAmp * ampScale * (0.35 + spec * (layer.audioReactive === false ? 0.65 : sens));
+            const x = startX + norm * spanW;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = strokeStyle;
+          ctx.lineWidth = lineWidth;
+          ctx.stroke();
+        };
+
+        const grad = ctx.createLinearGradient(startX, py, startX + spanW, py);
+        grad.addColorStop(0, rgbaStr(c1, 0.2, [52, 211, 153]));
+        grad.addColorStop(0.25, rgbaStr(c1, 0.95 * val, [52, 211, 153]));
+        grad.addColorStop(0.75, rgbaStr(c2, 0.95 * val, [56, 189, 248]));
+        grad.addColorStop(1, rgbaStr(c2, 0.2, [56, 189, 248]));
+
+        // Wide neon glow halo
+        drawWavePass(0, 1.0, rgbaStr(c2, 0.28 * val, [56, 189, 248]), 12 * scl);
+        // Secondary harmonic echo wave
+        drawWavePass(1.8, 0.68, rgbaStr(c2, 0.55 * val, [56, 189, 248]), 2.6 * scl);
+        // Primary crisp gradient wave
+        drawWavePass(0, 1.0, grad, 3.8 * scl);
+        // White-hot core filament
+        drawWavePass(0, 0.96, `rgba(255,255,255,${Math.min(0.92, 0.8 * val).toFixed(3)})`, 1.4 * scl);
+
+        ctx.restore();
+        break;
+      }
+
+      /* =====================================================================
+         CLASSIC FILTER & MOTION LAYERS
+         ===================================================================== */
       case 'glow': {
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
-        ctx.globalAlpha = Math.min(0.85, val * 0.65);
+        ctx.globalAlpha = Math.min(0.85, val * 0.65 * (1 + bassBoost * 0.35));
         ctx.filter = `blur(${(10 + val * 18).toFixed(1)}px)`;
         ctx.drawImage(srcCanvas, 0, 0, w, h);
         if (layer.color && layer.color !== '#ffffff') {
@@ -1279,7 +2059,7 @@ export function applyCustomEffectsOverlay(
         break;
       }
       case 'chromatic': {
-        const shift = Math.max(1, val * 12);
+        const shift = Math.max(1, val * 12 * (1 + bassBoost * 0.65));
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
         ctx.globalAlpha = Math.min(0.45, val * 0.42);
@@ -1297,7 +2077,7 @@ export function applyCustomEffectsOverlay(
           const seed = Math.sin(timeSec * 14 * spd + i * 9.31);
           if (Math.abs(seed) < 0.35) continue;
           const y = ((Math.abs(Math.sin(timeSec * 6 * spd + i * 4.7)) * h) % Math.max(1, h - bandH));
-          const xOff = seed * val * w * 0.08;
+          const xOff = seed * val * w * 0.08 * (1 + bassBoost * 0.5);
           ctx.save();
           ctx.beginPath();
           ctx.rect(0, y, w, bandH);
@@ -1351,7 +2131,7 @@ export function applyCustomEffectsOverlay(
         break;
       }
       case 'shake': {
-        const amp = val * 18;
+        const amp = val * 18 * (1 + bassBoost * 0.7);
         const ox = Math.sin(timeSec * 29 * spd) * amp;
         const oy = Math.cos(timeSec * 23 * spd) * amp * 0.7;
         ctx.save();
@@ -1360,7 +2140,7 @@ export function applyCustomEffectsOverlay(
         break;
       }
       case 'pulse': {
-        const s = 1 + Math.abs(Math.sin(timeSec * 4.5 * spd)) * val * 0.14;
+        const s = 1 + (Math.abs(Math.sin(timeSec * 4.5 * spd)) * 0.14 + bassBoost * 0.12) * val;
         ctx.save();
         ctx.translate(w / 2, h / 2);
         ctx.scale(s, s);
@@ -1382,7 +2162,7 @@ export function applyCustomEffectsOverlay(
       case 'flash': {
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
-        ctx.globalAlpha = Math.min(0.95, val * 0.85);
+        ctx.globalAlpha = Math.min(0.95, val * 0.85 * (1 + bassBoost * 0.35));
         ctx.fillStyle = layer.color || '#ffffff';
         ctx.fillRect(0, 0, w, h);
         ctx.restore();
@@ -1459,4 +2239,5 @@ export function applyCustomEffectsOverlay(
     }
   }
 }
+
 

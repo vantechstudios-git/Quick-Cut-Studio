@@ -19,6 +19,7 @@ import type {
 } from '../types';
 import {
   applyCustomEffectsOverlay,
+  type AudioReactiveFrame,
   buildAutoKeyframePatch,
   buildCssFilter,
   computeClipAnimTransform,
@@ -26,6 +27,7 @@ import {
   evaluateClipKeyframes,
   evaluateCropZoom,
   evaluateVolumeKeyframes,
+  generateSyntheticAudioFrame,
   renderCustomTransitionFrame,
   renderTransitionFrame,
 } from '../utils/animations';
@@ -531,16 +533,32 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
 
       ctx.restore();
 
-      // Apply enabled modular Quick Effects stacked on this clip
+      // Apply enabled modular Quick Effects & After-Effects VFX stacked on this clip
       if (clip.appliedEffects && clip.appliedEffects.length > 0) {
         const fxDefs = customEffectsRef.current;
         const progress01 = clipDur > 0.01 ? Math.max(0, Math.min(1, localT / clipDur)) : 0;
+        const snap = meterRefHolder.current?.current;
+        let audioFrame: AudioReactiveFrame;
+        if (isPlayingRef.current && snap && (snap.left > 0.015 || snap.right > 0.015)) {
+          const bass = Math.min(
+            1,
+            ((snap.spectrum[0] ?? 0) + (snap.spectrum[1] ?? 0) + (snap.spectrum[2] ?? 0) + (snap.spectrum[3] ?? 0)) / 3.4
+          );
+          audioFrame = {
+            level: Math.max(snap.left, snap.right),
+            bass,
+            spectrum: snap.spectrum,
+          };
+        } else {
+          // Deterministic musical preview frame while paused/scrubbing so visualizers remain inspectable
+          audioFrame = generateSyntheticAudioFrame(playheadRef.current, 'cinematic');
+        }
         for (const inst of clip.appliedEffects) {
           if (!inst.enabled) continue;
           const def = fxDefs.find((d) => d.id === inst.effectId);
           if (!def || def.layers.length === 0) continue;
           ctx.save();
-          applyCustomEffectsOverlay(ctx, cw, ch, def.layers, progress01, inst.intensity ?? 1, localT);
+          applyCustomEffectsOverlay(ctx, cw, ch, def.layers, progress01, inst.intensity ?? 1, localT, audioFrame);
           ctx.restore();
         }
       }
@@ -931,15 +949,19 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         }
 
         if (activeSum > 0.01) {
-          const base = Math.min(0.95, activeSum);
+          const base = Math.min(1.0, activeSum * 1.15);
+          const beatPos = (t * 2) % 1; // 120 BPM rhythmic kick envelope
+          const kick = Math.exp(-beatPos * 5.2);
           const wobbleL = 0.72 + 0.28 * Math.abs(Math.sin(ph * 1.7 + t * 5.2));
           const wobbleR = 0.7 + 0.3 * Math.abs(Math.cos(ph * 1.4 + t * 4.7));
-          snap.left = Math.min(1, base * wobbleL);
-          snap.right = Math.min(1, base * wobbleR);
+          snap.left = Math.min(1, base * (0.68 + 0.32 * kick) * wobbleL);
+          snap.right = Math.min(1, base * (0.68 + 0.32 * kick) * wobbleR);
           for (let i = 0; i < snap.spectrum.length; i++) {
-            const rolloff = 1 - (i / snap.spectrum.length) * 0.65;
-            const wave = 0.45 + 0.55 * Math.abs(Math.sin(ph * (1 + i * 0.13) + i * 0.7));
-            snap.spectrum[i] = Math.min(1, base * rolloff * wave);
+            const norm = i / Math.max(1, snap.spectrum.length - 1);
+            const bassPunch = i < 6 ? 0.45 + 0.55 * kick : 1;
+            const rolloff = 1 - norm * 0.58;
+            const wave = 0.35 + 0.65 * Math.abs(Math.sin(ph * (1.1 + i * 0.17) + t * (2.5 + i * 0.22) + i * 0.8));
+            snap.spectrum[i] = Math.min(1, base * bassPunch * rolloff * wave);
           }
         } else {
           snap.left *= 0.78;

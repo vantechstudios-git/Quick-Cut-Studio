@@ -439,124 +439,258 @@ app.delete('/api/uploads/:uploadId', (req: Request, res: Response) => {
   res.json({ ok: true });
 });
 
-// ---- Demo-Projektgenerator (echte FFmpeg-Medien) ----
+// ---- Epic Showcase Demo-Projektgenerator (echte FFmpeg-Medien, parallel erzeugt) ----
 app.post('/api/demo/generate', async (_req: Request, res: Response) => {
   try {
-    const assets: MediaAsset[] = [];
-
     const specs = [
       {
-        file: 'demo_intro.mp4',
-        thumb: 'demo_intro.jpg',
-        name: 'Intro_Szene.mp4',
+        file: 'epic_v2_space.mp4',
+        thumb: 'epic_v2_space.jpg',
+        name: '01_Deep_Space_Intro.mp4',
         type: 'video' as const,
         args: [
           '-y', '-hide_banner', '-loglevel', 'error',
-          '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=6',
-          '-f', 'lavfi', '-i', 'aevalsrc=0.06*sin(2*PI*220*t)*exp(-0.35*t):s=48000:d=6',
+          '-f', 'lavfi', '-i', 'mandelbrot=size=480x270:rate=30:maxiter=44:start_x=-0.745:start_y=0.112',
+          '-f', 'lavfi', '-i', "aevalsrc='0.06*sin(2*PI*110*t)*exp(-0.25*t)':s=48000:d=7",
+          '-t', '7',
           '-vf',
-          'hue=h=25*t:s=0.32,eq=brightness=-0.16:contrast=1.18,gblur=sigma=6,drawbox=x=80:y=290:w=1120:h=140:color=black@0.48:t=fill,drawbox=x=80:y=290:w=1120:h=4:color=#dc2626@0.95:t=fill',
+          'scale=1280:720:flags=bilinear,hue=h=210+18*t:s=1.25,eq=brightness=-0.22:contrast=1.38,gblur=sigma=2.5,drawbox=x=0:y=0:w=1280:h=58:color=black@0.88:t=fill,drawbox=x=0:y=662:w=1280:h=58:color=black@0.88:t=fill',
           '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p',
           '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
         ],
       },
       {
-        file: 'demo_scene2.mp4',
-        thumb: 'demo_scene2.jpg',
-        name: 'Hauptszene.mp4',
+        file: 'epic_v2_solar.mp4',
+        thumb: 'epic_v2_solar.jpg',
+        name: '02_Solar_Horizon.mp4',
         type: 'video' as const,
         args: [
           '-y', '-hide_banner', '-loglevel', 'error',
-          '-f', 'lavfi', '-i', 'mandelbrot=size=640x360:rate=30',
-          '-f', 'lavfi', '-i', 'aevalsrc=0.05*sin(2*PI*293.66*t)*exp(-0.3*t):s=48000:d=6',
-          '-t', '6',
+          '-f', 'lavfi', '-i', 'mandelbrot=size=480x270:rate=30:maxiter=38:start_x=-0.16:start_y=1.035',
+          '-f', 'lavfi', '-i', "aevalsrc='0.05*sin(2*PI*146.83*t)*exp(-0.22*t)':s=48000:d=7.5",
+          '-t', '7.5',
           '-vf',
-          'scale=1280:720:flags=bilinear,eq=brightness=-0.08:contrast=1.25:saturation=0.55,drawbox=x=0:y=656:w=1280:h=64:color=black@0.45:t=fill',
+          'scale=1280:720:flags=bilinear,hue=h=-24+10*t:s=1.38,eq=brightness=-0.16:contrast=1.34,gblur=sigma=3,drawbox=x=0:y=520:w=1280:h=200:color=#140704@0.65:t=fill,drawbox=x=0:y=520:w=1280:h=3:color=#f97316@0.8:t=fill',
           '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p',
           '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
         ],
       },
       {
-        file: 'demo_pip.mp4',
-        thumb: 'demo_pip.jpg',
-        name: 'Overlay_PiP.mp4',
+        file: 'epic_v2_cyber.mp4',
+        thumb: 'epic_v2_cyber.jpg',
+        name: '03_Cyber_Beat_Stage.mp4',
         type: 'video' as const,
         args: [
           '-y', '-hide_banner', '-loglevel', 'error',
-          '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=7',
+          '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=7.5',
+          '-f', 'lavfi', '-i', "aevalsrc='0.04*sin(2*PI*130.81*t)*exp(-0.3*t)':s=48000:d=7.5",
+          '-t', '7.5',
           '-vf',
-          'hue=h=-30*t:s=0.45,eq=brightness=-0.12:contrast=1.2,drawbox=x=12:y=12:w=616:h=336:color=#09090b@0.6:t=6,drawbox=x=24:y=316:w=120:h=6:color=#dc2626@0.95:t=fill',
+          'scale=1280:720:flags=bilinear,hue=h=190+32*t:s=1.15,eq=brightness=-0.38:contrast=1.65,gblur=sigma=14,drawbox=x=0:y=560:w=1280:h=160:color=#05060c@0.78:t=fill,drawbox=x=0:y=560:w=1280:h=3:color=#22d3ee@0.85:t=fill',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
+        ],
+      },
+      {
+        file: 'epic_v2_city.mp4',
+        thumb: 'epic_v2_city.jpg',
+        name: '04_Neon_Backdrop.mp4',
+        type: 'video' as const,
+        args: [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi', '-i', 'mandelbrot=size=480x270:rate=30:maxiter=42:start_x=-0.7436:start_y=0.1318',
+          '-f', 'lavfi', '-i', "aevalsrc='0.04*sin(2*PI*164.81*t)*exp(-0.25*t)':s=48000:d=7",
+          '-t', '7',
+          '-vf',
+          'scale=1280:720:flags=bilinear,hue=h=135+16*t:s=0.95,eq=brightness=-0.22:contrast=1.35,gblur=sigma=3.5',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
+        ],
+      },
+      {
+        file: 'epic_v2_finale.mp4',
+        thumb: 'epic_v2_finale.jpg',
+        name: '05_Supernova_Finale.mp4',
+        type: 'video' as const,
+        args: [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi', '-i', 'mandelbrot=size=480x270:rate=30:maxiter=48:start_x=-1.25:start_y=0.02',
+          '-f', 'lavfi', '-i', "aevalsrc='0.05*sin(2*PI*98*t)*exp(-0.2*t)':s=48000:d=7",
+          '-t', '7',
+          '-vf',
+          'scale=1280:720:flags=bilinear,hue=h=-35+42*t:s=1.42,eq=brightness=-0.26:contrast=1.5,gblur=sigma=4,drawbox=x=0:y=0:w=1280:h=58:color=black@0.88:t=fill,drawbox=x=0:y=662:w=1280:h=58:color=black@0.88:t=fill',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
+        ],
+      },
+      {
+        file: 'epic_v2_chroma.mp4',
+        thumb: 'epic_v2_chroma.jpg',
+        name: '06_Greenscreen_Emblem.mp4',
+        type: 'video' as const,
+        args: [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi', '-i', 'color=c=#00c853:s=640x360:r=30:d=6',
+          '-vf',
+          'drawbox=x=120:y=72:w=400:h=216:color=#0f172a@1:t=fill,drawbox=x=120:y=72:w=400:h=216:color=#38bdf8@1:t=5,drawbox=x=140:y=92:w=360:h=10:color=#f43f5e@1:t=fill,drawbox=x=156:y=124:w=110:h=110:color=#1e293b@1:t=fill,drawbox=x=176:y=144:w=70:h=70:color=#f43f5e@1:t=fill,drawbox=x=196:y=164:w=30:h=30:color=#ffffff@1:t=fill,drawbox=x=290:y=132:w=192:h=22:color=#ffffff@1:t=fill,drawbox=x=290:y=170:w=150:h=14:color=#38bdf8@1:t=fill,drawbox=x=290:y=200:w=172:h=12:color=#94a3b8@1:t=fill,drawbox=x=290:y=226:w=120:h=10:color=#f97316@1:t=fill',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p',
+          '-an', '-movflags', '+faststart',
+        ],
+      },
+      {
+        file: 'epic_v2_pip.mp4',
+        thumb: 'epic_v2_pip.jpg',
+        name: '07_Studio_HUD_PiP.mp4',
+        type: 'video' as const,
+        args: [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=6.5',
+          '-vf',
+          'hue=h=-28*t:s=0.65,eq=brightness=-0.12:contrast=1.24,drawbox=x=0:y=0:w=640:h=360:color=#22d3ee@0.95:t=6,drawbox=x=22:y=22:w=20:h=20:color=#f43f5e@1:t=fill,drawbox=x=22:y=320:w=180:h=10:color=#22d3ee@0.9:t=fill',
           '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p',
           '-an', '-movflags', '+faststart',
         ],
       },
       {
-        file: 'demo_music.m4a',
+        file: 'epic_v2_soundtrack.m4a',
         thumb: '',
-        name: 'Hintergrundmusik.m4a',
+        name: '08_Epic_Synthwave_OST.m4a',
         type: 'audio' as const,
         args: [
           '-y', '-hide_banner', '-loglevel', 'error',
           '-f', 'lavfi',
           '-i',
-          "aevalsrc='0.12*(sin(2*PI*220*t)+0.5*sin(2*PI*261.63*t)+0.4*sin(2*PI*329.63*t))*(0.65+0.35*sin(2*PI*0.5*t))':s=48000:d=12",
-          '-c:a', 'aac', '-b:a', '128k',
+          "aevalsrc='0.24*sin(2*PI*56*t)*exp(-13*mod(t,0.5))+0.14*sin(2*PI*if(lt(mod(t,16),4),55,if(lt(mod(t,16),8),43.65,if(lt(mod(t,16),12),65.41,49)))*t)*(0.55+0.45*sin(2*PI*4*t))+0.09*(sin(2*PI*if(lt(mod(t,16),4),220,if(lt(mod(t,16),8),174.61,if(lt(mod(t,16),12),261.63,196)))*t)+0.55*sin(2*PI*if(lt(mod(t,16),4),329.63,if(lt(mod(t,16),8),261.63,if(lt(mod(t,16),12),392,293.66)))*t))+0.07*sin(2*PI*(440+110*floor(mod(t*8,4)))*t)*exp(-7*mod(t,0.125))|0.24*sin(2*PI*56*t)*exp(-13*mod(t,0.5))+0.14*sin(2*PI*if(lt(mod(t,16),4),55.2,if(lt(mod(t,16),8),43.8,if(lt(mod(t,16),12),65.6,49.2)))*t)*(0.55+0.45*cos(2*PI*4*t))+0.09*(sin(2*PI*if(lt(mod(t,16),4),220.6,if(lt(mod(t,16),8),175.1,if(lt(mod(t,16),12),262.3,196.6)))*t)+0.55*sin(2*PI*if(lt(mod(t,16),4),330.2,if(lt(mod(t,16),8),262.1,if(lt(mod(t,16),12),392.8,294.2)))*t))+0.07*sin(2*PI*(441+110*floor(mod(t*8+1,4)))*t)*exp(-7*mod(t,0.125))':s=48000:d=31",
+          '-c:a', 'aac', '-b:a', '192k',
+        ],
+      },
+      {
+        file: 'epic_v2_sfx.m4a',
+        thumb: '',
+        name: '09_Riser_Impact_SFX.m4a',
+        type: 'audio' as const,
+        args: [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi',
+          '-i',
+          "aevalsrc='if(lt(t,1.5),0.22*(t/1.5)*sin(2*PI*(90+260*t*t)*t),0.42*sin(2*PI*52*(t-1.5))*exp(-2.6*(t-1.5))+0.12*sin(2*PI*104*(t-1.5))*exp(-4*(t-1.5)))|if(lt(t,1.5),0.22*(t/1.5)*sin(2*PI*(92+262*t*t)*t),0.42*sin(2*PI*52.4*(t-1.5))*exp(-2.6*(t-1.5))+0.12*sin(2*PI*105*(t-1.5))*exp(-4*(t-1.5)))':s=48000:d=3.5",
+          '-c:a', 'aac', '-b:a', '160k',
+        ],
+      },
+      {
+        file: 'epic_v2_blackscreen.mp4',
+        thumb: 'epic_v2_blackscreen.jpg',
+        name: '10_Blackscreen_Teaser.mp4',
+        type: 'video' as const,
+        args: [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi', '-i', 'color=c=black:s=1280x720:r=30:d=3.6',
+          '-f', 'lavfi', '-i', "aevalsrc='0.14*sin(2*PI*46*t)*exp(-0.55*t)':s=48000:d=3.6",
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart',
+        ],
+      },
+      {
+        file: 'epic_v2_seal_beat.m4a',
+        thumb: '',
+        name: '11_Seehunde_Phonk_Beat.m4a',
+        type: 'audio' as const,
+        args: [
+          '-y', '-hide_banner', '-loglevel', 'error',
+          '-f', 'lavfi',
+          '-i',
+          "aevalsrc='0.34*tanh(2.4*sin(2*PI*(58+90*exp(-22*mod(t,0.444)))*t)*exp(-10*mod(t,0.444)))+0.18*tanh(1.8*sin(2*PI*if(lt(mod(t,3.555),1.777),55,if(lt(mod(t,3.555),2.666),65.41,49))*t))+0.14*sin(2*PI*if(lt(mod(t,0.888),0.222),587.33,if(lt(mod(t,0.888),0.444),698.46,if(lt(mod(t,0.888),0.666),880,659.25)))*t)*exp(-14*mod(t,0.222))+0.05*sin(2*PI*6200*t)*exp(-42*mod(t,0.111))|0.34*tanh(2.4*sin(2*PI*(58.3+90*exp(-22*mod(t,0.444)))*t)*exp(-10*mod(t,0.444)))+0.18*tanh(1.8*sin(2*PI*if(lt(mod(t,3.555),1.777),55.2,if(lt(mod(t,3.555),2.666),65.6,49.2))*t))+0.14*sin(2*PI*if(lt(mod(t,0.888),0.222),589,if(lt(mod(t,0.888),0.444),700,if(lt(mod(t,0.888),0.666),882,661)))*t)*exp(-14*mod(t,0.222))+0.05*sin(2*PI*6400*t)*exp(-42*mod(t,0.111))':s=48000:d=17",
+          '-c:a', 'aac', '-b:a', '192k',
         ],
       },
     ];
 
-    for (const spec of specs) {
-      const target = resolveInside(MEDIA_DIR, spec.file)!;
-      let needsGen = !fs.existsSync(target) || fs.statSync(target).size < 1024;
-      if (!needsGen) {
-        try {
-          await probeMedia(target);
-        } catch {
-          needsGen = true;
+    const assets: MediaAsset[] = await Promise.all(
+      specs.map(async (spec) => {
+        const target = resolveInside(MEDIA_DIR, spec.file)!;
+        let needsGen = !fs.existsSync(target) || fs.statSync(target).size < 1024;
+        if (!needsGen) {
+          try {
+            await probeMedia(target);
+          } catch {
+            needsGen = true;
+          }
         }
-      }
-      if (needsGen) {
-        try {
-          if (fs.existsSync(target)) fs.unlinkSync(target);
-        } catch {
-          // ignore
-        }
-        const result = await runProcess('ffmpeg', [...spec.args, target], 25000);
-        if (result.code !== 0 || !fs.existsSync(target) || fs.statSync(target).size < 1024) {
+        if (needsGen) {
           try {
             if (fs.existsSync(target)) fs.unlinkSync(target);
           } catch {
             // ignore
           }
-          throw new Error(`Demo-Medium ${spec.name} konnte nicht erstellt werden.`);
+          const result = await runProcess('ffmpeg', [...spec.args, target], 35000);
+          if (result.code !== 0 || !fs.existsSync(target) || fs.statSync(target).size < 1024) {
+            try {
+              if (fs.existsSync(target)) fs.unlinkSync(target);
+            } catch {
+              // ignore
+            }
+            throw new Error(`Demo-Medium ${spec.name} konnte nicht erstellt werden (${result.stderr.slice(0, 160)}).`);
+          }
         }
-      }
-      const probe = await probeMedia(target);
-      const stat = fs.statSync(target);
-      let thumbnailUrl: string | undefined;
-      if (spec.type === 'video' && spec.thumb) {
-        const tp = resolveInside(THUMBS_DIR, spec.thumb)!;
-        if (!fs.existsSync(tp)) {
-          await createThumbnail(target, tp, probe.duration);
+        const probe = await probeMedia(target);
+        const stat = fs.statSync(target);
+        let thumbnailUrl: string | undefined;
+        if (spec.type === 'video' && spec.thumb) {
+          const tp = resolveInside(THUMBS_DIR, spec.thumb)!;
+          if (!fs.existsSync(tp)) {
+            await createThumbnail(target, tp, probe.duration);
+          }
+          if (fs.existsSync(tp)) {
+            thumbnailUrl = `/api/thumbs/${spec.thumb}`;
+          }
         }
-        if (fs.existsSync(tp)) {
-          thumbnailUrl = `/api/thumbs/${spec.thumb}`;
-        }
-      }
 
+        return {
+          id: `demo_${spec.file.replace(/[^a-z0-9]/gi, '_')}`,
+          name: spec.name,
+          type: spec.type,
+          mimeType: spec.type === 'video' ? 'video/mp4' : 'audio/mp4',
+          size: stat.size,
+          duration: probe.duration,
+          width: probe.width,
+          height: probe.height,
+          hasAudio: probe.hasAudio,
+          url: `/api/media/${spec.file}`,
+          serverFile: spec.file,
+          thumbnailUrl,
+        };
+      })
+    );
+
+    // Copy bundled Seal / Seerobben clip into MEDIA_DIR so preview & FFmpeg export work seamlessly
+    const sealSrc = path.resolve(process.cwd(), 'public', 'assets', 'aistudio', 'schnittstudio_export_aacc5cde.mp4');
+    if (fs.existsSync(sealSrc)) {
+      const sealFile = 'epic_v2_seals.mp4';
+      const sealThumb = 'epic_v2_seals.jpg';
+      const sealTarget = resolveInside(MEDIA_DIR, sealFile)!;
+      const srcStat = fs.statSync(sealSrc);
+      if (!fs.existsSync(sealTarget) || fs.statSync(sealTarget).size !== srcStat.size) {
+        fs.copyFileSync(sealSrc, sealTarget);
+      }
+      const probe = await probeMedia(sealTarget);
+      const stat = fs.statSync(sealTarget);
+      const tp = resolveInside(THUMBS_DIR, sealThumb)!;
+      if (!fs.existsSync(tp)) {
+        await createThumbnail(sealTarget, tp, Math.min(2, probe.duration));
+      }
       assets.push({
-        id: `demo_${spec.file.replace(/[^a-z0-9]/gi, '_')}`,
-        name: spec.name,
-        type: spec.type,
-        mimeType: spec.type === 'video' ? 'video/mp4' : 'audio/mp4',
+        id: 'demo_epic_v2_seals_mp4',
+        name: '12_Seerobben_Base.mp4',
+        type: 'video',
+        mimeType: 'video/mp4',
         size: stat.size,
         duration: probe.duration,
         width: probe.width,
         height: probe.height,
         hasAudio: probe.hasAudio,
-        url: `/api/media/${spec.file}`,
-        serverFile: spec.file,
-        thumbnailUrl,
+        url: `/api/media/${sealFile}`,
+        serverFile: sealFile,
+        thumbnailUrl: fs.existsSync(tp) ? `/api/thumbs/${sealThumb}` : undefined,
       });
     }
 

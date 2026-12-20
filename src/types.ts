@@ -275,7 +275,18 @@ export interface TimelineMarker {
   label: string;
 }
 
+export type EffectBlendMode = 'screen' | 'lighter' | 'overlay' | 'normal';
+
 export type EffectLayerType =
+  | 'sun-flare'
+  | 'lens-flare'
+  | 'god-rays'
+  | 'shockwave'
+  | 'particles'
+  | 'lightning'
+  | 'audio-bars'
+  | 'audio-ring'
+  | 'audio-wave'
   | 'glow'
   | 'chromatic'
   | 'glitch'
@@ -309,14 +320,23 @@ export interface EffectLayer {
   enabled: boolean;
   intensity: number; // 0 .. 1
   color?: string;
+  color2?: string;
   speed?: number; // 0.1 .. 4
+  posX?: number; // 0 .. 100 (%)
+  posY?: number; // 0 .. 100 (%)
+  scale?: number; // 0.2 .. 3.0
+  count?: number; // bars / particles / rays / bolts
+  rotation?: number; // -180 .. 180 deg
+  blendMode?: EffectBlendMode;
+  audioReactive?: boolean;
+  audioSensitivity?: number; // 0 .. 2
   keyframes: EffectLayerKeyframe[];
 }
 
 export interface CustomEffectDef {
   id: string;
   name: string;
-  category: 'Kino' | 'Glow' | 'Glitch' | 'Retro' | 'Dynamik' | 'Farbe' | 'Eigenes';
+  category: 'VFX' | 'Audio' | 'Kino' | 'Glow' | 'Glitch' | 'Retro' | 'Dynamik' | 'Farbe' | 'Eigenes';
   description: string;
   accentHex: string;
   isBuiltIn?: boolean;

@@ -531,7 +531,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
               </button>
             )}
             <div className="flex flex-wrap gap-1">
-              {['Alle', 'Eigenes', 'Kino', 'Glow', 'Glitch', 'Retro', 'Dynamik', 'Farbe'].map((cat) => (
+              {['Alle', 'VFX', 'Audio', 'Eigenes', 'Kino', 'Glow', 'Glitch', 'Retro', 'Dynamik', 'Farbe'].map((cat) => (
                 <button
                   key={cat}
                   type="button"

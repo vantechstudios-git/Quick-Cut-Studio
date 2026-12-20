@@ -86,37 +86,218 @@ export interface EffectLayerCatalogItem {
   type: EffectLayerType;
   label: string;
   desc: string;
+  group: 'VFX & Licht' | 'Audio' | 'Filter';
   defaultColor?: string;
+  defaultColor2?: string;
   defaultIntensity: number;
   defaultSpeed?: number;
+  defaultPosX?: number;
+  defaultPosY?: number;
+  defaultScale?: number;
+  defaultCount?: number;
+  defaultRotation?: number;
+  defaultBlendMode?: EffectLayer['blendMode'];
+  defaultAudioReactive?: boolean;
+  defaultAudioSensitivity?: number;
 }
 
 export const EFFECT_LAYER_CATALOG: EffectLayerCatalogItem[] = [
-  { type: 'glow', label: 'Glow / Schein', desc: 'Weiches Kino-Leuchten', defaultColor: '#ffffff', defaultIntensity: 0.45 },
-  { type: 'chromatic', label: 'Chromatic Split', desc: 'RGB-Farbsäume an Kanten', defaultIntensity: 0.4 },
-  { type: 'glitch', label: 'Glitch-Störung', desc: 'Digitale Zeilenverschiebung', defaultIntensity: 0.45, defaultSpeed: 1.5 },
-  { type: 'vignette', label: 'Vignette', desc: 'Abgedunkelte Bildecken', defaultColor: '#000000', defaultIntensity: 0.55 },
-  { type: 'blur', label: 'Tiefen-Unschärfe', desc: 'Weicher Gauß-Fokus', defaultIntensity: 0.25 },
-  { type: 'sharpen', label: 'Mikro-Schärfe', desc: 'Knackige Detailkanten', defaultIntensity: 0.5 },
-  { type: 'hue-shift', label: 'Farbton-Drift', desc: 'Dynamische Farbrotation', defaultIntensity: 0.35, defaultSpeed: 1.0 },
-  { type: 'shake', label: 'Kamera-Shake', desc: 'Energiegeladene Bewegung', defaultIntensity: 0.35, defaultSpeed: 2.0 },
-  { type: 'pulse', label: 'Beat-Puls', desc: 'Rhythmisches Zoom-Pumpen', defaultIntensity: 0.35, defaultSpeed: 1.6 },
-  { type: 'zoom', label: 'Slow Zoom', desc: 'Konstanter Ken-Burns-Sog', defaultIntensity: 0.3 },
-  { type: 'flash', label: 'Lichtblitz', desc: 'Kurzer Weiß-Flash / Peak', defaultColor: '#ffffff', defaultIntensity: 0.55 },
-  { type: 'grain', label: 'Filmkorn', desc: 'Analoges 35mm-Korn', defaultIntensity: 0.35 },
-  { type: 'tint', label: 'Farb-Overlay', desc: 'Atmosphärischer Farbstich', defaultColor: '#f43f5e', defaultIntensity: 0.28 },
-  { type: 'pixelate', label: 'Pixel-Mosaik', desc: 'Stilisierte Rasterung', defaultIntensity: 0.4 },
-  { type: 'posterize', label: 'Posterize / Anime', desc: 'Reduzierte Farbstufen', defaultIntensity: 0.45 },
-  { type: 'scanlines', label: 'CRT-Scanlines', desc: 'Retro-Monitor-Linien', defaultIntensity: 0.4 },
-  { type: 'contrast-pop', label: 'Contrast Pop', desc: 'Satter Punch-Kontrast', defaultIntensity: 0.5 },
-  { type: 'mirror-h', label: 'Spiegelung H', desc: 'Horizontale Spiegel-Kopie', defaultIntensity: 1.0 },
+  // ---- After Effects Procedural VFX & Licht ----
+  {
+    type: 'sun-flare',
+    label: 'Knallende Sonne',
+    desc: 'Glühender Sonnenkern, Korona, Plasma-Flackern & Hitze-Bloom',
+    group: 'VFX & Licht',
+    defaultColor: '#fff4c2',
+    defaultColor2: '#ff5500',
+    defaultIntensity: 0.9,
+    defaultSpeed: 1.2,
+    defaultPosX: 72,
+    defaultPosY: 26,
+    defaultScale: 1.15,
+    defaultCount: 14,
+    defaultBlendMode: 'lighter',
+    defaultAudioReactive: true,
+    defaultAudioSensitivity: 0.8,
+  },
+  {
+    type: 'god-rays',
+    label: 'Lichtstrahlen',
+    desc: 'Volumetrische rotierende Sonnen- & Lichtstrahlen',
+    group: 'VFX & Licht',
+    defaultColor: '#ffd27d',
+    defaultColor2: '#ff7b00',
+    defaultIntensity: 0.7,
+    defaultSpeed: 0.8,
+    defaultPosX: 72,
+    defaultPosY: 26,
+    defaultScale: 1.2,
+    defaultCount: 16,
+    defaultRotation: 0,
+    defaultBlendMode: 'screen',
+  },
+  {
+    type: 'lens-flare',
+    label: 'Lens Flare',
+    desc: 'Anamorpher Lichtstreifen & optische Bokeh-Reflexe',
+    group: 'VFX & Licht',
+    defaultColor: '#7dd3fc',
+    defaultColor2: '#ff9e44',
+    defaultIntensity: 0.8,
+    defaultSpeed: 1.0,
+    defaultPosX: 72,
+    defaultPosY: 26,
+    defaultScale: 1.0,
+    defaultCount: 7,
+    defaultRotation: 0,
+    defaultBlendMode: 'lighter',
+  },
+  {
+    type: 'shockwave',
+    label: 'Schockwelle',
+    desc: 'Expandierender Energie- & Explosionsring mit Chromatik',
+    group: 'VFX & Licht',
+    defaultColor: '#ff9e2c',
+    defaultColor2: '#38bdf8',
+    defaultIntensity: 0.85,
+    defaultSpeed: 1.3,
+    defaultPosX: 50,
+    defaultPosY: 50,
+    defaultScale: 1.1,
+    defaultBlendMode: 'lighter',
+    defaultAudioReactive: true,
+    defaultAudioSensitivity: 1.0,
+  },
+  {
+    type: 'particles',
+    label: 'Funken / Partikel',
+    desc: 'Leuchtender Sternenstaub, Glut & Energie-Funken',
+    group: 'VFX & Licht',
+    defaultColor: '#ffb74d',
+    defaultColor2: '#ff3d00',
+    defaultIntensity: 0.78,
+    defaultSpeed: 1.1,
+    defaultPosX: 50,
+    defaultPosY: 50,
+    defaultScale: 1.0,
+    defaultCount: 56,
+    defaultBlendMode: 'lighter',
+    defaultAudioReactive: true,
+    defaultAudioSensitivity: 0.6,
+  },
+  {
+    type: 'lightning',
+    label: 'Plasma-Blitze',
+    desc: 'Elektrische Hochspannungs-Entladungen & Lichtbögen',
+    group: 'VFX & Licht',
+    defaultColor: '#e0f2fe',
+    defaultColor2: '#38bdf8',
+    defaultIntensity: 0.82,
+    defaultSpeed: 1.8,
+    defaultPosX: 50,
+    defaultPosY: 50,
+    defaultScale: 1.0,
+    defaultCount: 5,
+    defaultRotation: 0,
+    defaultBlendMode: 'lighter',
+    defaultAudioReactive: true,
+    defaultAudioSensitivity: 1.1,
+  },
+  // ---- Audio Visualizers ----
+  {
+    type: 'audio-bars',
+    label: 'Audio-Spektrum',
+    desc: 'Audio-reaktiver Neon-Equalizer mit Spiegelung & Glow',
+    group: 'Audio',
+    defaultColor: '#06b6d4',
+    defaultColor2: '#f43f5e',
+    defaultIntensity: 0.9,
+    defaultSpeed: 1.0,
+    defaultPosX: 50,
+    defaultPosY: 82,
+    defaultScale: 1.0,
+    defaultCount: 40,
+    defaultBlendMode: 'screen',
+    defaultAudioReactive: true,
+    defaultAudioSensitivity: 1.25,
+  },
+  {
+    type: 'audio-ring',
+    label: 'Audio-Ring (Halo)',
+    desc: 'Kreisförmiger Bass-Visualizer im Trap-Nation-Stil',
+    group: 'Audio',
+    defaultColor: '#22d3ee',
+    defaultColor2: '#a855f7',
+    defaultIntensity: 0.92,
+    defaultSpeed: 1.0,
+    defaultPosX: 50,
+    defaultPosY: 50,
+    defaultScale: 1.0,
+    defaultCount: 64,
+    defaultRotation: 0,
+    defaultBlendMode: 'lighter',
+    defaultAudioReactive: true,
+    defaultAudioSensitivity: 1.35,
+  },
+  {
+    type: 'audio-wave',
+    label: 'Audio-Welle',
+    desc: 'Leuchtende Oszilloskop-Wellenform im Takt zur Musik',
+    group: 'Audio',
+    defaultColor: '#34d399',
+    defaultColor2: '#38bdf8',
+    defaultIntensity: 0.88,
+    defaultSpeed: 1.2,
+    defaultPosX: 50,
+    defaultPosY: 55,
+    defaultScale: 1.0,
+    defaultCount: 64,
+    defaultBlendMode: 'lighter',
+    defaultAudioReactive: true,
+    defaultAudioSensitivity: 1.2,
+  },
+  // ---- Filter & Stil ----
+  { type: 'glow', label: 'Glow / Schein', desc: 'Weiches Kino-Leuchten', group: 'Filter', defaultColor: '#ffffff', defaultIntensity: 0.45 },
+  { type: 'chromatic', label: 'Chromatic Split', desc: 'RGB-Farbsäume an Kanten', group: 'Filter', defaultIntensity: 0.4 },
+  { type: 'glitch', label: 'Glitch-Störung', desc: 'Digitale Zeilenverschiebung', group: 'Filter', defaultIntensity: 0.45, defaultSpeed: 1.5 },
+  { type: 'vignette', label: 'Vignette', desc: 'Abgedunkelte Bildecken', group: 'Filter', defaultColor: '#000000', defaultIntensity: 0.55 },
+  { type: 'blur', label: 'Tiefen-Unschärfe', desc: 'Weicher Gauß-Fokus', group: 'Filter', defaultIntensity: 0.25 },
+  { type: 'sharpen', label: 'Mikro-Schärfe', desc: 'Knackige Detailkanten', group: 'Filter', defaultIntensity: 0.5 },
+  { type: 'hue-shift', label: 'Farbton-Drift', desc: 'Dynamische Farbrotation', group: 'Filter', defaultIntensity: 0.35, defaultSpeed: 1.0 },
+  { type: 'shake', label: 'Kamera-Shake', desc: 'Energiegeladene Bewegung', group: 'Filter', defaultIntensity: 0.35, defaultSpeed: 2.0 },
+  { type: 'pulse', label: 'Beat-Puls', desc: 'Rhythmisches Zoom-Pumpen', group: 'Filter', defaultIntensity: 0.35, defaultSpeed: 1.6 },
+  { type: 'zoom', label: 'Slow Zoom', desc: 'Konstanter Ken-Burns-Sog', group: 'Filter', defaultIntensity: 0.3 },
+  { type: 'flash', label: 'Lichtblitz', desc: 'Kurzer Weiß-Flash / Peak', group: 'Filter', defaultColor: '#ffffff', defaultIntensity: 0.55 },
+  { type: 'grain', label: 'Filmkorn', desc: 'Analoges 35mm-Korn', group: 'Filter', defaultIntensity: 0.35 },
+  { type: 'tint', label: 'Farb-Overlay', desc: 'Atmosphärischer Farbstich', group: 'Filter', defaultColor: '#f43f5e', defaultIntensity: 0.28 },
+  { type: 'pixelate', label: 'Pixel-Mosaik', desc: 'Stilisierte Rasterung', group: 'Filter', defaultIntensity: 0.4 },
+  { type: 'posterize', label: 'Posterize / Anime', desc: 'Reduzierte Farbstufen', group: 'Filter', defaultIntensity: 0.45 },
+  { type: 'scanlines', label: 'CRT-Scanlines', desc: 'Retro-Monitor-Linien', group: 'Filter', defaultIntensity: 0.4 },
+  { type: 'contrast-pop', label: 'Contrast Pop', desc: 'Satter Punch-Kontrast', group: 'Filter', defaultIntensity: 0.5 },
+  { type: 'mirror-h', label: 'Spiegelung H', desc: 'Horizontale Spiegel-Kopie', group: 'Filter', defaultIntensity: 1.0 },
 ];
 
 function mkLayer(
   id: string,
   type: EffectLayerType,
   intensity: number,
-  opts?: Partial<Pick<EffectLayer, 'color' | 'speed' | 'keyframes'>>
+  opts?: Partial<
+    Pick<
+      EffectLayer,
+      | 'color'
+      | 'color2'
+      | 'speed'
+      | 'posX'
+      | 'posY'
+      | 'scale'
+      | 'count'
+      | 'rotation'
+      | 'blendMode'
+      | 'audioReactive'
+      | 'audioSensitivity'
+      | 'keyframes'
+    >
+  >
 ): EffectLayer {
   const meta = EFFECT_LAYER_CATALOG.find((c) => c.type === type)!;
   return {
@@ -126,12 +307,170 @@ function mkLayer(
     enabled: true,
     intensity,
     color: opts?.color ?? meta.defaultColor,
+    color2: opts?.color2 ?? meta.defaultColor2,
     speed: opts?.speed ?? meta.defaultSpeed ?? 1,
+    posX: opts?.posX ?? meta.defaultPosX,
+    posY: opts?.posY ?? meta.defaultPosY,
+    scale: opts?.scale ?? meta.defaultScale,
+    count: opts?.count ?? meta.defaultCount,
+    rotation: opts?.rotation ?? meta.defaultRotation,
+    blendMode: opts?.blendMode ?? meta.defaultBlendMode,
+    audioReactive: opts?.audioReactive ?? meta.defaultAudioReactive,
+    audioSensitivity: opts?.audioSensitivity ?? meta.defaultAudioSensitivity,
     keyframes: opts?.keyframes ?? [],
   };
 }
 
 export const BUILTIN_EFFECTS: CustomEffectDef[] = [
+  // ---- After Effects Flagship VFX & Audio Visualizers ----
+  {
+    id: 'fx_solar_flare',
+    name: 'Knallende Sonne',
+    category: 'VFX',
+    description: 'Glühende Sonne mit rotierenden Lichtstrahlen, Lens-Flare & Funken — reagiert auf Bass.',
+    accentHex: '#ff7b00',
+    isBuiltIn: true,
+    layers: [
+      mkLayer('l1', 'god-rays', 0.72, { posX: 74, posY: 24, scale: 1.35, count: 18, speed: 0.75, color: '#ffd97d', color2: '#ff6a00' }),
+      mkLayer('l2', 'sun-flare', 0.95, { posX: 74, posY: 24, scale: 1.25, count: 16, speed: 1.3, color: '#fff9d6', color2: '#ff4d00', audioReactive: true, audioSensitivity: 1.0 }),
+      mkLayer('l3', 'lens-flare', 0.78, { posX: 74, posY: 24, scale: 1.1, count: 8, color: '#ffe5a3', color2: '#ff7b00' }),
+      mkLayer('l4', 'particles', 0.68, { posX: 74, posY: 24, scale: 1.15, count: 48, speed: 1.0, color: '#ffd27d', color2: '#ff5100', audioReactive: true, audioSensitivity: 0.6 }),
+      mkLayer('l5', 'glow', 0.36, { color: '#ffae42' }),
+    ],
+    createdAt: 101,
+  },
+  {
+    id: 'fx_supernova',
+    name: 'Supernova Explosion',
+    category: 'VFX',
+    description: 'Explodierende Schockwelle, knallender Sonnenkern, Glut-Funken & Impact-Shake.',
+    accentHex: '#f97316',
+    isBuiltIn: true,
+    layers: [
+      mkLayer('l1', 'god-rays', 0.78, { posX: 50, posY: 48, scale: 1.5, count: 22, speed: 1.3, color: '#fde047', color2: '#ef4444' }),
+      mkLayer('l2', 'sun-flare', 0.92, {
+        posX: 50,
+        posY: 48,
+        scale: 1.35,
+        speed: 1.8,
+        color: '#ffffff',
+        color2: '#f97316',
+        audioReactive: true,
+        audioSensitivity: 1.2,
+      }),
+      mkLayer('l3', 'shockwave', 0.95, { posX: 50, posY: 48, scale: 1.25, speed: 1.2, color: '#ff9e2c', color2: '#38bdf8', audioReactive: true, audioSensitivity: 1.1 }),
+      mkLayer('l4', 'particles', 0.88, { posX: 50, posY: 48, scale: 1.2, count: 72, speed: 1.6, color: '#fef08a', color2: '#f43f5e' }),
+      mkLayer('l5', 'flash', 0.52, {
+        color: '#fff4d6',
+        keyframes: [
+          { id: 'k1', timePct: 0, value: 1, easing: 'ease-out' },
+          { id: 'k2', timePct: 22, value: 0, easing: 'ease-out' },
+        ],
+      }),
+      mkLayer('l6', 'shake', 0.35, {
+        speed: 2.6,
+        keyframes: [
+          { id: 'k1', timePct: 0, value: 1, easing: 'ease-out' },
+          { id: 'k2', timePct: 35, value: 0.15, easing: 'ease-out' },
+        ],
+      }),
+    ],
+    createdAt: 102,
+  },
+  {
+    id: 'fx_audio_radial',
+    name: 'Radial Audio-Halo',
+    category: 'Audio',
+    description: 'Kreisförmiger Bass-Visualizer mit schwebenden Partikeln & Energie-Kern.',
+    accentHex: '#22d3ee',
+    isBuiltIn: true,
+    layers: [
+      mkLayer('l1', 'audio-ring', 0.95, { posX: 50, posY: 50, scale: 1.08, count: 72, speed: 1.0, color: '#22d3ee', color2: '#a855f7', audioReactive: true, audioSensitivity: 1.4 }),
+      mkLayer('l2', 'particles', 0.65, { posX: 50, posY: 50, scale: 1.0, count: 44, speed: 1.1, color: '#67e8f9', color2: '#c084fc', audioReactive: true, audioSensitivity: 0.9 }),
+      mkLayer('l3', 'vignette', 0.38),
+    ],
+    createdAt: 103,
+  },
+  {
+    id: 'fx_audio_spectrum',
+    name: 'Neon Audio-Spektrum',
+    category: 'Audio',
+    description: 'Leuchtende Equalizer-Balken am unteren Bildrand mit Spiegelung & Peak-Caps.',
+    accentHex: '#ec4899',
+    isBuiltIn: true,
+    layers: [
+      mkLayer('l1', 'audio-bars', 0.94, { posX: 50, posY: 84, scale: 1.05, count: 44, speed: 1.0, color: '#06b6d4', color2: '#f43f5e', audioReactive: true, audioSensitivity: 1.35 }),
+      mkLayer('l2', 'glow', 0.28, { color: '#ec4899' }),
+    ],
+    createdAt: 104,
+  },
+  {
+    id: 'fx_audio_wave',
+    name: 'Cyber Waveform',
+    category: 'Audio',
+    description: 'Doppelte Neon-Oszilloskop-Welle mit Chromatik & harmonischem Echo.',
+    accentHex: '#34d399',
+    isBuiltIn: true,
+    layers: [
+      mkLayer('l1', 'audio-wave', 0.94, { posX: 50, posY: 54, scale: 1.1, count: 72, speed: 1.3, color: '#34d399', color2: '#38bdf8', audioReactive: true, audioSensitivity: 1.3 }),
+      mkLayer('l2', 'chromatic', 0.24),
+    ],
+    createdAt: 105,
+  },
+  {
+    id: 'fx_plasma_lightning',
+    name: 'Plasma-Blitze',
+    category: 'VFX',
+    description: 'Zuckende Hochspannungs-Blitze mit blauem Plasma-Schein & RGB-Split.',
+    accentHex: '#38bdf8',
+    isBuiltIn: true,
+    layers: [
+      mkLayer('l1', 'lightning', 0.92, { posX: 50, posY: 50, scale: 1.15, count: 6, speed: 2.0, color: '#e0f2fe', color2: '#38bdf8', audioReactive: true, audioSensitivity: 1.25 }),
+      mkLayer('l2', 'chromatic', 0.38),
+      mkLayer('l3', 'glow', 0.34, { color: '#38bdf8' }),
+    ],
+    createdAt: 106,
+  },
+  {
+    id: 'fx_anamorphic_flare',
+    name: 'Anamorpher Lens Flare',
+    category: 'VFX',
+    description: 'Breiter Sci-Fi-Lichtstreifen mit optischen Iris-Reflexen im Kino-Stil.',
+    accentHex: '#60a5fa',
+    isBuiltIn: true,
+    layers: [
+      mkLayer('l1', 'lens-flare', 0.92, { posX: 28, posY: 36, scale: 1.2, count: 9, color: '#60a5fa', color2: '#f59e0b' }),
+      mkLayer('l2', 'god-rays', 0.34, { posX: 28, posY: 36, scale: 1.0, count: 10, speed: 0.5, color: '#93c5fd', color2: '#3b82f6' }),
+      mkLayer('l3', 'vignette', 0.36),
+    ],
+    createdAt: 107,
+  },
+  {
+    id: 'fx_stardust_embers',
+    name: 'Sternenstaub & Funken',
+    category: 'VFX',
+    description: 'Schwebende leuchtende Partikel & goldener Funkenflug für epische Szenen.',
+    accentHex: '#fbbf24',
+    isBuiltIn: true,
+    layers: [
+      mkLayer('l1', 'particles', 0.85, { posX: 50, posY: 50, scale: 1.15, count: 68, speed: 0.95, color: '#fde68a', color2: '#f97316', audioReactive: true, audioSensitivity: 0.7 }),
+      mkLayer('l2', 'glow', 0.24, { color: '#fcd34d' }),
+    ],
+    createdAt: 108,
+  },
+  {
+    id: 'fx_god_rays_epic',
+    name: 'Epische Lichtstrahlen',
+    category: 'VFX',
+    description: 'Himmlische volumetrische Lichtkegel mit sanftem Staub-Schimmer.',
+    accentHex: '#fde047',
+    isBuiltIn: true,
+    layers: [
+      mkLayer('l1', 'god-rays', 0.86, { posX: 50, posY: 12, scale: 1.5, count: 20, speed: 0.55, color: '#fef08a', color2: '#f59e0b' }),
+      mkLayer('l2', 'particles', 0.52, { posX: 50, posY: 20, scale: 0.95, count: 38, speed: 0.7, color: '#fef9c3', color2: '#fbbf24' }),
+    ],
+    createdAt: 109,
+  },
   {
     id: 'fx_cinema_halation',
     name: 'Kino Halation',
