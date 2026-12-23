@@ -12,6 +12,7 @@ export const THUMBS_DIR = path.join(DATA_DIR, 'thumbs');
 export const RENDERS_DIR = path.join(DATA_DIR, 'renders');
 export const TEMP_DIR = path.join(DATA_DIR, 'temp');
 export const PROXY_DIR = path.join(DATA_DIR, 'proxies');
+export const LUTS_DIR = path.join(DATA_DIR, 'luts');
 
 export const ALLOWED_MEDIA_EXTENSIONS = new Set([
   '.mp4',
@@ -42,7 +43,7 @@ export const SAFE_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
 export const SAFE_FILE_RE = /^[a-zA-Z0-9._-]{1,160}$/;
 
 export function ensureDataDirs(): void {
-  for (const dir of [DATA_DIR, MEDIA_DIR, UPLOADS_DIR, THUMBS_DIR, RENDERS_DIR, TEMP_DIR, PROXY_DIR]) {
+  for (const dir of [DATA_DIR, MEDIA_DIR, UPLOADS_DIR, THUMBS_DIR, RENDERS_DIR, TEMP_DIR, PROXY_DIR, LUTS_DIR]) {
     fs.mkdirSync(dir, { recursive: true });
   }
 }

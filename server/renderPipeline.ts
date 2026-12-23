@@ -14,6 +14,7 @@ import type {
 } from '../src/types';
 import {
   atempoChain,
+  LUTS_DIR,
   mapXfadeTransition,
   MEDIA_DIR,
   resolveAudioEncoderArgs,
@@ -374,7 +375,68 @@ function getColorFilterParts(clip: VideoClip): { pre: string[]; chroma: string[]
     filters.push(`vignette=angle=${angle.toFixed(3)}`);
   }
 
+  if (clip.lut?.serverFile && (clip.lut.intensity ?? 1) > 0.02) {
+    const lutPath = resolveInside(LUTS_DIR, clip.lut.serverFile);
+    if (lutPath && fs.existsSync(lutPath)) {
+      const escaped = lutPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+      filters.push(`lut3d=file='${escaped}':interp=trilinear`);
+    }
+  }
+
   return { pre, chroma, post };
+}
+
+function buildMaskAlphaFilter(clip: VideoClip): string | null {
+  const mk = clip.mask;
+  if (!mk?.enabled || mk.shape === 'none') return null;
+  const cx = Math.max(0, Math.min(1, (mk.xPct ?? 50) / 100));
+  const cy = Math.max(0, Math.min(1, (mk.yPct ?? 50) / 100));
+  const rx = Math.max(0.03, (mk.widthPct ?? 60) / 200);
+  const ry = Math.max(0.03, (mk.heightPct ?? 60) / 200);
+  const feather = Math.max(0.005, Math.min(0.8, (mk.feather ?? 0.08) * 0.5));
+  const rad = ((mk.rotation ?? 0) * Math.PI) / 180;
+  const cosR = Math.cos(rad).toFixed(4);
+  const sinR = Math.sin(rad).toFixed(4);
+  const dx = `((X/W-${cx.toFixed(3)})*${cosR}+(Y/H-${cy.toFixed(3)})*${sinR})`;
+  const dy = `(-(X/W-${cx.toFixed(3)})*${sinR}+(Y/H-${cy.toFixed(3)})*${cosR})`;
+
+  let distExpr: string;
+  if (mk.shape === 'circle') {
+    const r = Math.min(rx, ry);
+    distExpr = `hypot(${dx}*W/H,${dy})/${r.toFixed(3)}`;
+  } else if (mk.shape === 'ellipse') {
+    distExpr = `hypot(${dx}/${rx.toFixed(3)},${dy}/${ry.toFixed(3)})`;
+  } else if (mk.shape === 'linear') {
+    distExpr = `(0.5+${dy}/${Math.max(0.05, feather * 2).toFixed(3)})`;
+  } else {
+    distExpr = `max(abs(${dx})/${rx.toFixed(3)},abs(${dy})/${ry.toFixed(3)})`;
+  }
+
+  const f = Math.max(0.01, feather * 1.5);
+  const insideExpr = `clip((1-${distExpr})/${f.toFixed(3)}+0.5,0,1)`;
+  const alphaExpr = mk.invert ? `255*(1-${insideExpr})` : `255*${insideExpr}`;
+  return `geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='${alphaExpr}'`;
+}
+
+function mapFfmpegBlendMode(mode?: VideoClip['blendMode']): string | null {
+  switch (mode) {
+    case 'screen':
+      return 'screen';
+    case 'multiply':
+      return 'multiply';
+    case 'overlay':
+      return 'overlay';
+    case 'lighten':
+      return 'lighten';
+    case 'darken':
+      return 'darken';
+    case 'color-dodge':
+      return 'dodge';
+    case 'hard-light':
+      return 'hardlight';
+    default:
+      return null;
+  }
 }
 
 /**
@@ -413,6 +475,14 @@ function buildAudioFxFilters(fx?: AudioFxSettings): string[] {
 
   if (fx.highPass) {
     filters.push('highpass=f=90');
+  }
+  if ((fx.denoise ?? 0) > 0.04) {
+    const nf = Math.round(-40 + Math.min(1, fx.denoise!) * 22); // -40..-18 dB noise floor
+    filters.push(`afftdn=nr=${Math.round(6 + Math.min(1, fx.denoise!) * 24)}:nf=${nf}`);
+  }
+  if ((fx.deesser ?? 0) > 0.04) {
+    const intensity = Math.max(0.05, Math.min(1, fx.deesser!)).toFixed(2);
+    filters.push(`deesser=i=${intensity}:m=0.5:f=0.5`);
   }
   if (Math.abs(fx.bass || 0) >= 0.25) {
     filters.push(`bass=g=${Math.max(-12, Math.min(12, fx.bass)).toFixed(1)}:f=120`);
@@ -536,9 +606,13 @@ export function buildRenderCommand(
   const validVideoClips = project.clips.filter(
     (c): c is VideoClip =>
       c.kind === 'video' &&
+      !c.isAdjustmentLayer &&
       isTrackVideoVisible(c.trackId) &&
       Boolean(mediaMap.get(c.mediaId))
   );
+  const adjustmentClips = project.clips
+    .filter((c): c is VideoClip => c.kind === 'video' && Boolean(c.isAdjustmentLayer) && isTrackVideoVisible(c.trackId))
+    .sort((a, b) => a.start - b.start);
   const audioVideoClips = project.clips.filter(
     (c): c is VideoClip => {
       if (c.kind !== 'video' || c.audioDetached || c.muted || !isTrackAudioActive(c.trackId)) {
@@ -747,6 +821,10 @@ export function buildRenderCommand(
         const aDur = Math.min(dur * 0.45, Math.max(0.15, clip.animDuration || 0.4));
         chain.push(`fade=t=out:st=${Math.max(0, dur - aDur).toFixed(3)}:d=${aDur.toFixed(3)}:alpha=1`);
       }
+      const maskFilter = buildMaskAlphaFilter(clip);
+      if (maskFilter) {
+        chain.push(maskFilter);
+      }
       chain.push(`setpts=PTS+${start.toFixed(3)}/TB`);
 
       filterParts.push(`[${ovBaseLabel}]${chain.join(',')}[${ovLabel}]`);
@@ -754,11 +832,43 @@ export function buildRenderCommand(
       const cx = (clip.xPct / 100) * width;
       const cy = (clip.yPct / 100) * height;
       const nextVideo = `mix_${tIdx}_${i}`;
-      filterParts.push(
-        `[${currentVideo}][${ovLabel}]overlay=x=${cx.toFixed(1)}-w/2:y=${cy.toFixed(1)}-h/2:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})':eof_action=pass[${nextVideo}]`
-      );
+      const blendMode = mapFfmpegBlendMode(clip.blendMode);
+      if (blendMode) {
+        const bb = `bb_${tIdx}_${i}`;
+        const bo = `bo_${tIdx}_${i}`;
+        filterParts.push(`[${currentVideo}]split=2[${bb}_a][${bb}_b]`);
+        filterParts.push(
+          `[${bb}_b][${ovLabel}]overlay=x=${cx.toFixed(1)}-w/2:y=${cy.toFixed(1)}-h/2:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})':eof_action=pass[${bo}]`
+        );
+        filterParts.push(
+          `[${bb}_a][${bo}]blend=all_mode=${blendMode}:all_opacity=${opacity.toFixed(2)}:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})'[${nextVideo}]`
+        );
+      } else {
+        filterParts.push(
+          `[${currentVideo}][${ovLabel}]overlay=x=${cx.toFixed(1)}-w/2:y=${cy.toFixed(1)}-h/2:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})':eof_action=pass[${nextVideo}]`
+        );
+      }
       currentVideo = nextVideo;
     }
+  }
+
+  // Apply Adjustment Layers (color grade / LUT / blur / vignette affecting everything beneath)
+  for (let aIdx = 0; aIdx < adjustmentClips.length; aIdx++) {
+    const adj = adjustmentClips[aIdx];
+    const start = Math.max(0, adj.start);
+    const end = start + getClipDur(adj);
+    const { post } = getColorFilterParts(adj);
+    if (post.length === 0) continue;
+    const baseA = `adj_base_${aIdx}`;
+    const copyA = `adj_copy_${aIdx}`;
+    const fxA = `adj_fx_${aIdx}`;
+    const outA = `adj_out_${aIdx}`;
+    filterParts.push(`[${currentVideo}]split=2[${baseA}][${copyA}]`);
+    filterParts.push(`[${copyA}]${post.join(',')}[${fxA}]`);
+    filterParts.push(
+      `[${baseA}][${fxA}]overlay=0:0:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})':eof_action=pass[${outA}]`
+    );
+    currentVideo = outA;
   }
 
   // Resolve encoder early so we can attach any hwaccel preInputArgs or vfPost (e.g. VAAPI)
@@ -890,6 +1000,15 @@ export function buildRenderCommand(
     }
   }
 
+  const rangeEnabled =
+    Boolean(settings.rangeOnly) &&
+    Number.isFinite(settings.rangeStart) &&
+    Number.isFinite(settings.rangeEnd) &&
+    (settings.rangeEnd as number) > (settings.rangeStart as number) + 0.1;
+  const rangeStart = rangeEnabled ? Math.max(0, settings.rangeStart as number) : 0;
+  const rangeEnd = rangeEnabled ? Math.min(totalDuration, settings.rangeEnd as number) : totalDuration;
+  const exportDuration = Math.max(0.1, rangeEnd - rangeStart);
+
   args.push(
     '-filter_threads',
     '2',
@@ -900,8 +1019,9 @@ export function buildRenderCommand(
     '-map',
     `[${currentVideo}]`,
     ...(includeAudio ? ['-map', '[a_final]'] : []),
+    ...(rangeEnabled ? ['-ss', rangeStart.toFixed(3)] : []),
     '-t',
-    totalDuration.toFixed(3),
+    exportDuration.toFixed(3),
     '-threads',
     '0',
     ...encoderSpec.args,
@@ -914,7 +1034,7 @@ export function buildRenderCommand(
 
   return {
     args,
-    totalDuration,
+    totalDuration: exportDuration,
     encoderLabel: encoderSpec.encoderLabel,
     tempFiles,
     fallbackNote: encoderSpec.fallbackNote,

@@ -10,10 +10,12 @@ import {
 import type {
   AspectRatioId,
   AudioClip,
+  ClipMaskSettings,
   CustomEffectDef,
   CustomTransitionDef,
   MediaAsset,
   PopupItem,
+  PreviewQuality,
   ProjectState,
   VideoClip,
 } from '../types';
@@ -31,6 +33,7 @@ import {
   renderCustomTransitionFrame,
   renderTransitionFrame,
 } from '../utils/animations';
+import { applyLutToImageData, ensureLutLoaded, getCachedLut } from '../utils/lutParser';
 import { applyCanvas2DChromaKey, WebGLCompositor } from '../utils/webglCompositor';
 import type { AudioMeterSnapshot } from './AudioMixer';
 
@@ -74,6 +77,7 @@ interface PreviewCanvasProps {
   renderVersion: number;
   seekVersion: number;
   renderEngine?: 'webgl2' | 'canvas2d';
+  previewQuality?: PreviewQuality;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
   customEffects?: CustomEffectDef[];
@@ -141,6 +145,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
   renderVersion,
   seekVersion,
   renderEngine = 'webgl2',
+  previewQuality = 1,
   isFullscreen = false,
   onToggleFullscreen,
   customEffects = [],
@@ -173,9 +178,15 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
   const transFromCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const transToCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const chromaScratchRef = useRef<HTMLCanvasElement | null>(null);
+  const lutScratchRef = useRef<HTMLCanvasElement | null>(null);
+  const maskScratchRef = useRef<HTMLCanvasElement | null>(null);
+  const maskShapeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const adjScratchRef = useRef<HTMLCanvasElement | null>(null);
   const webglRef = useRef<WebGLCompositor | null>(null);
   const renderEngineRef = useRef<'webgl2' | 'canvas2d'>(renderEngine);
   renderEngineRef.current = renderEngine;
+  const previewQualityRef = useRef<PreviewQuality>(previewQuality);
+  previewQualityRef.current = previewQuality;
   const lastSeekTimeRef = useRef<Map<string, number>>(new Map());
   const lastDriftFixRef = useRef<Map<string, number>>(new Map());
   const pendingSeekRef = useRef<Map<string, { target: number; issuedAt: number }>>(new Map());
@@ -492,6 +503,44 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         shCrop = Math.max(1, Math.min(srcH - syCrop, cropEval.zoomRect.h * srcH));
       }
 
+      // Optional .cube 3D LUT processing (lazy loaded from /api/luts)
+      let lutAppliedSource: CanvasImageSource = activeSource;
+      let lutSx = sxCrop;
+      let lutSy = syCrop;
+      let lutSw = swCrop;
+      let lutSh = shCrop;
+      if (clip.lut?.serverFile && (clip.lut.intensity ?? 1) > 0.01) {
+        const cachedLut = getCachedLut(clip.lut.serverFile);
+        if (!cachedLut) {
+          void ensureLutLoaded(clip.lut.serverFile).then((loaded) => {
+            if (loaded) renderFrameRef.current?.();
+          });
+        } else {
+          const maxDim = 640;
+          const scaleFactor = Math.min(1, maxDim / Math.max(1, Math.max(swCrop, shCrop)));
+          const lw = Math.max(1, Math.round(swCrop * scaleFactor));
+          const lh = Math.max(1, Math.round(shCrop * scaleFactor));
+          const lCanvas = getOrCreateBuffer(lutScratchRef, lw, lh);
+          const lCtx = lCanvas.getContext('2d', { willReadFrequently: true });
+          if (lCtx) {
+            lCtx.clearRect(0, 0, lw, lh);
+            lCtx.drawImage(activeSource, sxCrop, syCrop, swCrop, shCrop, 0, 0, lw, lh);
+            const imgData = lCtx.getImageData(0, 0, lw, lh);
+            applyLutToImageData(imgData, cachedLut, clip.lut.intensity ?? 1);
+            lCtx.putImageData(imgData, 0, 0);
+            lutAppliedSource = lCanvas;
+            lutSx = 0;
+            lutSy = 0;
+            lutSw = lw;
+            lutSh = lh;
+          }
+        }
+      }
+
+      // Optional blend mode
+      const blendMode = clip.blendMode && clip.blendMode !== 'source-over' ? clip.blendMode : 'source-over';
+      ctx.globalCompositeOperation = blendMode as GlobalCompositeOperation;
+
       // Apply edge crop & corner radius clip path
       const hasEdgeCrop =
         cropEval.cropLeft > 0.001 ||
@@ -515,29 +564,94 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         ctx.clip();
       }
 
-      if (gpuGraded) {
-        ctx.filter = (kf.blur ?? 0) > 0.1 ? `blur(${(kf.blur ?? 0).toFixed(1)}px)` : 'none';
-        ctx.drawImage(activeSource, sxCrop, syCrop, swCrop, shCrop, -finalW / 2, -finalH / 2, finalW, finalH);
-        ctx.filter = 'none';
-      } else {
-        ctx.filter = cssFilter;
-        ctx.drawImage(activeSource, sxCrop, syCrop, swCrop, shCrop, -finalW / 2, -finalH / 2, finalW, finalH);
-        ctx.filter = 'none';
+      const mask: ClipMaskSettings | undefined = clip.mask;
+      const hasShapeMask = Boolean(mask?.enabled && mask.shape !== 'none');
 
-        if (kf.vignette > 0.04) {
-          const grad = ctx.createRadialGradient(
-            0,
-            0,
-            Math.min(finalW, finalH) * 0.25,
-            0,
-            0,
-            Math.max(finalW, finalH) * 0.72
-          );
-          grad.addColorStop(0, 'rgba(0,0,0,0)');
-          grad.addColorStop(1, `rgba(0,0,0,${Math.min(0.85, kf.vignette * 0.85).toFixed(3)})`);
-          ctx.fillStyle = grad;
-          ctx.fillRect(-finalW / 2, -finalH / 2, finalW, finalH);
+      const drawGradedInto = (targetCtx: CanvasRenderingContext2D, dx: number, dy: number, dw: number, dh: number) => {
+        if (gpuGraded) {
+          targetCtx.filter = (kf.blur ?? 0) > 0.1 ? `blur(${(kf.blur ?? 0).toFixed(1)}px)` : 'none';
+          targetCtx.drawImage(lutAppliedSource, lutSx, lutSy, lutSw, lutSh, dx, dy, dw, dh);
+          targetCtx.filter = 'none';
+        } else {
+          targetCtx.filter = cssFilter;
+          targetCtx.drawImage(lutAppliedSource, lutSx, lutSy, lutSw, lutSh, dx, dy, dw, dh);
+          targetCtx.filter = 'none';
+
+          if (kf.vignette > 0.04) {
+            const grad = targetCtx.createRadialGradient(
+              dx + dw / 2,
+              dy + dh / 2,
+              Math.min(dw, dh) * 0.25,
+              dx + dw / 2,
+              dy + dh / 2,
+              Math.max(dw, dh) * 0.72
+            );
+            grad.addColorStop(0, 'rgba(0,0,0,0)');
+            grad.addColorStop(1, `rgba(0,0,0,${Math.min(0.85, kf.vignette * 0.85).toFixed(3)})`);
+            targetCtx.fillStyle = grad;
+            targetCtx.fillRect(dx, dy, dw, dh);
+          }
         }
+      };
+
+      if (hasShapeMask && mask) {
+        const mw = Math.max(2, Math.round(finalW));
+        const mh = Math.max(2, Math.round(finalH));
+        const mBuf = getOrCreateBuffer(maskScratchRef, mw, mh);
+        const sBuf = getOrCreateBuffer(maskShapeCanvasRef, mw, mh);
+        const mCtx = mBuf.getContext('2d');
+        const sCtx = sBuf.getContext('2d');
+        if (mCtx && sCtx) {
+          mCtx.save();
+          mCtx.setTransform(1, 0, 0, 1, 0, 0);
+          mCtx.globalCompositeOperation = 'source-over';
+          mCtx.clearRect(0, 0, mw, mh);
+          drawGradedInto(mCtx, 0, 0, mw, mh);
+
+          sCtx.save();
+          sCtx.setTransform(1, 0, 0, 1, 0, 0);
+          sCtx.clearRect(0, 0, mw, mh);
+          const featherPx = Math.max(0, (mask.feather ?? 0) * Math.min(mw, mh) * 0.25);
+          sCtx.filter = featherPx > 0.5 ? `blur(${featherPx.toFixed(1)}px)` : 'none';
+          sCtx.fillStyle = '#ffffff';
+          const mcx = ((mask.xPct ?? 50) / 100) * mw;
+          const mcy = ((mask.yPct ?? 50) / 100) * mh;
+          const mrx = Math.max(2, ((mask.widthPct ?? 60) / 100) * mw * 0.5);
+          const mry = Math.max(2, ((mask.heightPct ?? 60) / 100) * mh * 0.5);
+          sCtx.translate(mcx, mcy);
+          if (mask.rotation) sCtx.rotate((mask.rotation * Math.PI) / 180);
+          if (mask.shape === 'rect') {
+            sCtx.fillRect(-mrx, -mry, mrx * 2, mry * 2);
+          } else if (mask.shape === 'circle') {
+            const rad = Math.min(mrx, mry);
+            sCtx.beginPath();
+            sCtx.arc(0, 0, rad, 0, Math.PI * 2);
+            sCtx.fill();
+          } else if (mask.shape === 'ellipse') {
+            sCtx.beginPath();
+            sCtx.ellipse(0, 0, mrx, mry, 0, 0, Math.PI * 2);
+            sCtx.fill();
+          } else if (mask.shape === 'linear') {
+            sCtx.filter = 'none';
+            const fade = Math.max(1, featherPx * 2);
+            const g = sCtx.createLinearGradient(-mw, -fade / 2, -mw, fade / 2);
+            g.addColorStop(0, 'rgba(255,255,255,1)');
+            g.addColorStop(1, 'rgba(255,255,255,0)');
+            sCtx.fillStyle = g;
+            sCtx.fillRect(-mw * 1.5, -mh * 1.5, mw * 3, mh * 1.5 + fade / 2);
+          }
+          sCtx.restore();
+
+          mCtx.globalCompositeOperation = mask.invert ? 'destination-out' : 'destination-in';
+          mCtx.drawImage(sBuf, 0, 0, mw, mh);
+          mCtx.restore();
+
+          ctx.drawImage(mBuf, -finalW / 2, -finalH / 2, finalW, finalH);
+        } else {
+          drawGradedInto(ctx, -finalW / 2, -finalH / 2, finalW, finalH);
+        }
+      } else {
+        drawGradedInto(ctx, -finalW / 2, -finalH / 2, finalW, finalH);
       }
 
       ctx.restore();
@@ -995,12 +1109,24 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
     if (!ctx) return;
 
     const proj = projectRef.current;
-    const cw = canvas.width;
-    const ch = canvas.height;
+    const q = previewQualityRef.current || 1;
+    const cw = spec.previewWidth;
+    const ch = spec.previewHeight;
+    const targetW = Math.max(160, Math.round(cw * q));
+    const targetH = Math.max(90, Math.round(ch * q));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
     const t = playheadRef.current;
 
     syncMediaAtTime(t, isPlayingRef.current);
 
+    ctx.save();
+    ctx.setTransform(q, 0, 0, q, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.filter = 'none';
     ctx.fillStyle = '#09090b';
     ctx.fillRect(0, 0, cw, ch);
 
@@ -1147,6 +1273,62 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       }
 
       for (const clip of active) {
+        if (clip.isAdjustmentLayer) {
+          const clipDur = getClipDuration(clip);
+          const localT = Math.max(0, Math.min(clipDur, t - clip.start));
+          const kf = evaluateClipKeyframes(clip, localT);
+          const cssFilter = buildCssFilter(clip, {
+            brightness: kf.brightness,
+            contrast: kf.contrast,
+            saturation: kf.saturation,
+            blur: kf.blur,
+          });
+          const adjBuf = getOrCreateBuffer(adjScratchRef, canvas.width, canvas.height);
+          const aCtx = adjBuf.getContext('2d', { willReadFrequently: Boolean(clip.lut?.serverFile) });
+          if (aCtx) {
+            aCtx.save();
+            aCtx.setTransform(1, 0, 0, 1, 0, 0);
+            aCtx.clearRect(0, 0, adjBuf.width, adjBuf.height);
+            aCtx.filter = cssFilter;
+            aCtx.drawImage(canvas, 0, 0);
+            aCtx.filter = 'none';
+            if (clip.lut?.serverFile && (clip.lut.intensity ?? 1) > 0.01) {
+              const lut = getCachedLut(clip.lut.serverFile);
+              if (!lut) {
+                void ensureLutLoaded(clip.lut.serverFile).then((loaded) => {
+                  if (loaded) renderFrameRef.current?.();
+                });
+              } else {
+                const imgData = aCtx.getImageData(0, 0, adjBuf.width, adjBuf.height);
+                applyLutToImageData(imgData, lut, clip.lut.intensity ?? 1);
+                aCtx.putImageData(imgData, 0, 0);
+              }
+            }
+            if ((kf.vignette ?? 0) > 0.04) {
+              const grad = aCtx.createRadialGradient(
+                adjBuf.width / 2,
+                adjBuf.height / 2,
+                Math.min(adjBuf.width, adjBuf.height) * 0.25,
+                adjBuf.width / 2,
+                adjBuf.height / 2,
+                Math.max(adjBuf.width, adjBuf.height) * 0.72
+              );
+              grad.addColorStop(0, 'rgba(0,0,0,0)');
+              grad.addColorStop(1, `rgba(0,0,0,${Math.min(0.85, kf.vignette * 0.85).toFixed(3)})`);
+              aCtx.fillStyle = grad;
+              aCtx.fillRect(0, 0, adjBuf.width, adjBuf.height);
+            }
+            aCtx.restore();
+
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.globalAlpha = Math.max(0, Math.min(1, kf.opacity ?? 1));
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.drawImage(adjBuf, 0, 0);
+            ctx.restore();
+          }
+          continue;
+        }
         drawSingleVideoClip(ctx, clip, t, cw, ch, isPrimary);
       }
     });
@@ -1283,6 +1465,8 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       ctx.restore();
     }
 
+    ctx.restore();
+
     const nextBoxes = Array.from(clipBoxesRef.current.values());
     const nextKey = nextBoxes
       .map((b) => `${b.clipId}:${b.cx.toFixed(1)},${b.cy.toFixed(1)},${b.w.toFixed(1)},${b.h.toFixed(1)},${b.rotation.toFixed(1)}`)
@@ -1291,7 +1475,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       lastBoxesKeyRef.current = nextKey;
       setActiveOverlayBoxes(nextBoxes);
     }
-  }, [drawSingleVideoClip, playheadRef, syncMediaAtTime]);
+  }, [drawSingleVideoClip, playheadRef, spec.previewHeight, spec.previewWidth, syncMediaAtTime]);
 
   renderFrameRef.current = renderFrame;
 
@@ -1393,7 +1577,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [isPlaying, renderVersion, seekVersion, project, renderFrame]);
+  }, [isPlaying, renderVersion, seekVersion, project, previewQuality, renderFrame]);
 
   // Reset fullscreen zoom & pan whenever exiting fullscreen
   useEffect(() => {
@@ -1816,8 +2000,8 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       >
         <canvas
           ref={canvasRef}
-          width={spec.previewWidth}
-          height={spec.previewHeight}
+          width={Math.max(160, Math.round(spec.previewWidth * previewQuality))}
+          height={Math.max(90, Math.round(spec.previewHeight * previewQuality))}
           className="block h-full w-full"
         />
 

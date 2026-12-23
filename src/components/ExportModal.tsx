@@ -301,6 +301,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     normalizeAudio: false,
     includeSubtitles: true,
     fastStart: true,
+    rangeOnly: false,
     filename: replaceExtension(
       (project.name || 'quick-cut').replace(/[^a-zA-Z0-9_-]/g, '_'),
       initialFormat
@@ -347,10 +348,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     return () => clearInterval(timer);
   }, [job]);
 
+  const hasInOutRange =
+    project.inPoint != null && project.outPoint != null && project.outPoint > project.inPoint;
   const projectDuration = useMemo(() => getProjectDuration(project), [project]);
+  const exportDuration = hasInOutRange && settings.rangeOnly
+    ? Math.max(0.1, project.outPoint! - project.inPoint!)
+    : projectDuration;
   const estimatedBytes = useMemo(
-    () => estimateOutputBytes(projectDuration, settings),
-    [projectDuration, settings]
+    () => estimateOutputBytes(exportDuration, settings),
+    [exportDuration, settings]
   );
 
   if (!open) return null;
@@ -393,10 +399,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     setError(null);
     setStarting(true);
     try {
+      const payloadSettings: ExportSettings = hasInOutRange && settings.rangeOnly
+        ? { ...settings, rangeOnly: true, rangeStart: project.inPoint!, rangeEnd: project.outPoint! }
+        : { ...settings, rangeOnly: false, rangeStart: undefined, rangeEnd: undefined };
       const res = await fetch('/api/render-jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project, settings }),
+        body: JSON.stringify({ project, settings: payloadSettings }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -971,6 +980,36 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     </button>
                   );
                 })}
+                {hasInOutRange && (
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => update({ rangeOnly: !settings.rangeOnly })}
+                    className={`studio-surface flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-left transition-all cursor-pointer disabled:opacity-45 sm:col-span-2 ${
+                      settings.rangeOnly ? 'ring-1 ring-sky-400/70' : ''
+                    }`}
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-sky-200">
+                        Nur In/Out-Bereich exportieren ({project.inPoint!.toFixed(1)}s – {project.outPoint!.toFixed(1)}s)
+                      </div>
+                      <div className="text-[10px] text-zinc-400">
+                        Rendert nur den markierten Abschnitt ({(project.outPoint! - project.inPoint!).toFixed(1)}s).
+                      </div>
+                    </div>
+                    <span
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+                        settings.rangeOnly ? 'bg-sky-500' : 'bg-[var(--qc-well-bg)]'
+                      }`}
+                    >
+                      <span
+                        className={`h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                          settings.rangeOnly ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           )}

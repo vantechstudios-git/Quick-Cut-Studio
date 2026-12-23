@@ -8,6 +8,8 @@ import {
   EyeOff,
   Film,
   Flag,
+  Group,
+  Keyboard,
   Lock,
   Magnet,
   Music,
@@ -15,13 +17,16 @@ import {
   Plus,
   RotateCcw,
   Scissors,
+  Snowflake,
   Sparkles,
   Subtitles,
   Trash2,
+  Ungroup,
   Unlock,
   Unlink,
   Volume2,
   VolumeX,
+  Wand2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -72,14 +77,18 @@ interface TimelineProps {
   setRazorMode: (v: boolean) => void;
   selectedClipIds: string[];
   selectedPopupId?: string | null;
+  selectedPopupIds?: string[];
   selectedSubtitleId: string | null;
+  selectedSubtitleIds?: string[];
   onSelectClip: (id: string, additive?: boolean) => void;
-  onSelectPopup: (id: string | null) => void;
-  onSelectSubtitle: (id: string | null) => void;
+  onSelectPopup: (id: string | null, additive?: boolean) => void;
+  onSelectSubtitle: (id: string | null, additive?: boolean) => void;
+  onSelectUnified?: (sel: { clipIds: string[]; popupIds: string[]; subtitleIds: string[] }) => void;
   onSeek: (time: number) => void;
   onSnapshotHistory: () => void;
   onUpdateClipsBatch: (patches: Array<{ id: string; patch: Partial<TimelineClip> }>) => void;
   onUpdatePopup?: (id: string, patch: Partial<PopupItem>, recordHistory?: boolean) => void;
+  onUpdatePopupsBatch?: (patches: Array<{ id: string; patch: Partial<PopupItem> }>) => void;
   onDeletePopup?: (id: string) => void;
   onUpdateTrack: (trackId: string, patch: Partial<Track>) => void;
   onReorderTrack: (trackId: string, direction: -1 | 1) => void;
@@ -89,9 +98,21 @@ interface TimelineProps {
   onDetachAudio: (clipId: string) => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
+  onRippleDelete?: () => void;
+  rippleMode?: boolean;
+  onToggleRippleMode?: () => void;
+  onGroupSelected?: () => void;
+  onUngroupSelected?: () => void;
+  onSetInOut?: (which: 'in' | 'out' | 'clear') => void;
+  onFreezeFrame?: (clipId: string) => void;
+  onReverseClip?: (clipId: string) => void;
+  onStabilizeClip?: (clipId: string) => void;
+  onOpenAutoCut?: () => void;
+  onOpenShortcuts?: () => void;
   onToggleFade: (clipId: string) => void;
   onResetTransform: (clipId: string) => void;
   onUpdateSubtitleItem: (id: string, patch: Partial<SubtitleItem>) => void;
+  onUpdateSubtitlesBatch?: (patches: Array<{ id: string; patch: Partial<SubtitleItem> }>) => void;
   onUpdateSubtitlesSettings: (patch: Partial<ProjectState['subtitles']>) => void;
   onDropMediaOnTrack: (mediaId: string, trackId: string, startTime: number) => void;
   onDropTemplateOnTimeline: (
@@ -173,14 +194,18 @@ export const Timeline: React.FC<TimelineProps> = ({
   setRazorMode,
   selectedClipIds,
   selectedPopupId = null,
+  selectedPopupIds,
   selectedSubtitleId,
+  selectedSubtitleIds,
   onSelectClip,
   onSelectPopup,
   onSelectSubtitle,
+  onSelectUnified,
   onSeek,
   onSnapshotHistory,
   onUpdateClipsBatch,
   onUpdatePopup,
+  onUpdatePopupsBatch,
   onDeletePopup,
   onUpdateTrack,
   onReorderTrack,
@@ -190,9 +215,21 @@ export const Timeline: React.FC<TimelineProps> = ({
   onDetachAudio,
   onDuplicateSelected,
   onDeleteSelected,
+  onRippleDelete,
+  rippleMode = false,
+  onToggleRippleMode,
+  onGroupSelected,
+  onUngroupSelected,
+  onSetInOut,
+  onFreezeFrame,
+  onReverseClip,
+  onStabilizeClip,
+  onOpenAutoCut,
+  onOpenShortcuts,
   onToggleFade,
   onResetTransform,
   onUpdateSubtitleItem,
+  onUpdateSubtitlesBatch,
   onUpdateSubtitlesSettings,
   onDropMediaOnTrack,
   onDropTemplateOnTimeline,
@@ -201,7 +238,17 @@ export const Timeline: React.FC<TimelineProps> = ({
   onDeleteMarker,
   onOpenCropZoom,
 }) => {
+  const effectivePopupIds = useMemo(
+    () => (selectedPopupIds ? selectedPopupIds : selectedPopupId ? [selectedPopupId] : []),
+    [selectedPopupIds, selectedPopupId]
+  );
+  const effectiveSubtitleIds = useMemo(
+    () => (selectedSubtitleIds ? selectedSubtitleIds : selectedSubtitleId ? [selectedSubtitleId] : []),
+    [selectedSubtitleIds, selectedSubtitleId]
+  );
+  const totalSelectedCount = selectedClipIds.length + effectivePopupIds.length + effectiveSubtitleIds.length;
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [markerMenu, setMarkerMenu] = useState<MarkerMenuState | null>(null);
   const [markerLabelDraft, setMarkerLabelDraft] = useState('');
@@ -234,7 +281,8 @@ export const Timeline: React.FC<TimelineProps> = ({
       | 'scrub'
       | 'kf-move'
       | 'vol-line'
-      | 'vol-kf';
+      | 'vol-kf'
+      | 'marquee';
     startX: number;
     startY?: number;
     targetId: string;
@@ -246,6 +294,12 @@ export const Timeline: React.FC<TimelineProps> = ({
     initialEnd: number;
     mediaDur: number;
     speed: number;
+    initialPopupStarts?: Map<string, { start: number; end: number; trackId?: string }>;
+    initialSubStarts?: Map<string, { start: number; end: number }>;
+    marqueeOriginClientX?: number;
+    marqueeOriginClientY?: number;
+    marqueeMoved?: boolean;
+    marqueeAdditive?: boolean;
     kfIds?: string[];
     kfInitTime?: number;
     kfClipDur?: number;
@@ -325,6 +379,74 @@ export const Timeline: React.FC<TimelineProps> = ({
       mediaDur: 0,
       speed: 1,
     };
+  };
+
+  const beginLanePointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 || razorMode) return;
+    dragRef.current = {
+      type: 'marquee',
+      startX: e.clientX,
+      startY: e.clientY,
+      targetId: '',
+      initialTrackIds: new Map(),
+      initialStarts: new Map(),
+      initialTrimStarts: new Map(),
+      initialTrimEnds: new Map(),
+      initialEnd: 0,
+      mediaDur: 0,
+      speed: 1,
+      marqueeOriginClientX: e.clientX,
+      marqueeOriginClientY: e.clientY,
+      marqueeMoved: false,
+      marqueeAdditive: e.shiftKey,
+    };
+  };
+
+  const expandWithGroups = (seedClips: string[], seedPopups: string[], seedSubs: string[]) => {
+    const p = projectRef.current;
+    const cSet = new Set(seedClips);
+    const popSet = new Set(seedPopups);
+    const subSet = new Set(seedSubs);
+    const groups = new Set<string>();
+    for (const c of p.clips) if (cSet.has(c.id) && c.groupId) groups.add(c.groupId);
+    for (const pop of p.popups) if (popSet.has(pop.id) && pop.groupId) groups.add(pop.groupId);
+    for (const sub of p.subtitles.items) if (subSet.has(sub.id) && sub.groupId) groups.add(sub.groupId);
+    if (groups.size > 0) {
+      for (const c of p.clips) if (c.groupId && groups.has(c.groupId)) cSet.add(c.id);
+      for (const pop of p.popups) if (pop.groupId && groups.has(pop.groupId)) popSet.add(pop.id);
+      for (const sub of p.subtitles.items) if (sub.groupId && groups.has(sub.groupId)) subSet.add(sub.id);
+    }
+    return { clipIds: Array.from(cSet), popupIds: Array.from(popSet), subtitleIds: Array.from(subSet) };
+  };
+
+  const buildMultiDragMaps = (clipIds: string[], popupIds: string[], subtitleIds: string[]) => {
+    const p = projectRef.current;
+    const initialTrackIds = new Map<string, string>();
+    const initialStarts = new Map<string, number>();
+    const initialTrimStarts = new Map<string, number>();
+    const initialTrimEnds = new Map<string, number>();
+    const initialPopupStarts = new Map<string, { start: number; end: number; trackId?: string }>();
+    const initialSubStarts = new Map<string, { start: number; end: number }>();
+
+    for (const id of clipIds) {
+      const c = p.clips.find((x) => x.id === id);
+      if (!c) continue;
+      initialTrackIds.set(id, c.trackId);
+      initialStarts.set(id, c.start);
+      initialTrimStarts.set(id, c.trimStart);
+      initialTrimEnds.set(id, c.trimEnd);
+    }
+    for (const id of popupIds) {
+      const pop = p.popups.find((x) => x.id === id);
+      if (!pop) continue;
+      initialPopupStarts.set(id, { start: pop.start, end: pop.end, trackId: pop.trackId });
+    }
+    for (const id of subtitleIds) {
+      const sub = p.subtitles.items.find((x) => x.id === id);
+      if (!sub) continue;
+      initialSubStarts.set(id, { start: sub.start, end: sub.end });
+    }
+    return { initialTrackIds, initialStarts, initialTrimStarts, initialTrimEnds, initialPopupStarts, initialSubStarts };
   };
 
   // Track visible horizontal scroll band (relative to lane area)
@@ -703,6 +825,61 @@ export const Timeline: React.FC<TimelineProps> = ({
         return;
       }
 
+      if (d.type === 'marquee') {
+        const ox = d.marqueeOriginClientX ?? d.startX;
+        const oy = d.marqueeOriginClientY ?? (d.startY ?? e.clientY);
+        const dist = Math.hypot(e.clientX - ox, e.clientY - oy);
+        if (!d.marqueeMoved && dist < 5) return;
+        d.marqueeMoved = true;
+
+        const scroller = scrollRef.current;
+        if (!scroller) return;
+        const sRect = scroller.getBoundingClientRect();
+        const x1 = Math.min(ox, e.clientX);
+        const x2 = Math.max(ox, e.clientX);
+        const y1 = Math.min(oy, e.clientY);
+        const y2 = Math.max(oy, e.clientY);
+
+        setMarqueeRect({
+          left: x1 - sRect.left + scroller.scrollLeft,
+          top: y1 - sRect.top + scroller.scrollTop,
+          width: Math.max(2, x2 - x1),
+          height: Math.max(2, y2 - y1),
+        });
+
+        const hits = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          return r.right >= x1 && r.left <= x2 && r.bottom >= y1 && r.top <= y2;
+        };
+
+        const hitClips: string[] = [];
+        const hitPopups: string[] = [];
+        const hitSubs: string[] = [];
+        scroller.querySelectorAll('[data-clip-id]').forEach((el) => {
+          const id = (el as HTMLElement).dataset.clipId;
+          if (id && hits(el)) hitClips.push(id);
+        });
+        scroller.querySelectorAll('[data-popup-id]').forEach((el) => {
+          const id = (el as HTMLElement).dataset.popupId;
+          if (id && hits(el)) hitPopups.push(id);
+        });
+        scroller.querySelectorAll('[data-subtitle-id]').forEach((el) => {
+          const id = (el as HTMLElement).dataset.subtitleId;
+          if (id && hits(el)) hitSubs.push(id);
+        });
+
+        const baseClips = d.marqueeAdditive ? [...selectedClipIds, ...hitClips] : hitClips;
+        const basePopups = d.marqueeAdditive ? [...effectivePopupIds, ...hitPopups] : hitPopups;
+        const baseSubs = d.marqueeAdditive ? [...effectiveSubtitleIds, ...hitSubs] : hitSubs;
+        const expanded = expandWithGroups(baseClips, basePopups, baseSubs);
+        if (onSelectUnified) {
+          onSelectUnified(expanded);
+        } else if (expanded.clipIds.length > 0) {
+          onSelectClip(expanded.clipIds[0], false);
+        }
+        return;
+      }
+
       const deltaSec = (e.clientX - d.startX) / pxPerSec;
 
       if (d.type === 'clip-move') {
@@ -710,24 +887,64 @@ export const Timeline: React.FC<TimelineProps> = ({
         const exclude = new Set(d.initialStarts.keys());
         const res = snapTime(primaryInit + deltaSec, exclude);
         setSnapLineTime(res.snapped ? res.value : null);
-        const appliedDelta = res.value - primaryInit;
+        // Clamp delta so no selected item goes below 0s
+        let minAllowedDelta = -Infinity;
+        for (const s of d.initialStarts.values()) minAllowedDelta = Math.max(minAllowedDelta, -s);
+        if (d.initialPopupStarts) {
+          for (const v of d.initialPopupStarts.values()) minAllowedDelta = Math.max(minAllowedDelta, -v.start);
+        }
+        if (d.initialSubStarts) {
+          for (const v of d.initialSubStarts.values()) minAllowedDelta = Math.max(minAllowedDelta, -v.start);
+        }
+        const appliedDelta = Math.max(minAllowedDelta === -Infinity ? -primaryInit : minAllowedDelta, res.value - primaryInit);
 
         const targetTrack = findTrackAtPointer(e.clientX, e.clientY, d.targetKind);
         const nextTrackId = targetTrack?.id ?? null;
         setDragOverTrackId(nextTrackId);
 
         const patches: Array<{ id: string; patch: Partial<TimelineClip> }> = [];
-        const isSingleOrSameKindMove = d.initialStarts.size === 1;
+        const totalMoved =
+          d.initialStarts.size + (d.initialPopupStarts?.size ?? 0) + (d.initialSubStarts?.size ?? 0);
+        const isSingleMove = totalMoved === 1;
         for (const [id, initStart] of d.initialStarts.entries()) {
           const patch: Partial<TimelineClip> = {
             start: Math.max(0, Math.round((initStart + appliedDelta) * 100) / 100),
           };
-          if (nextTrackId && (isSingleOrSameKindMove || id === d.targetId)) {
+          if (nextTrackId && (isSingleMove || id === d.targetId)) {
             patch.trackId = nextTrackId;
           }
           patches.push({ id, patch });
         }
-        onUpdateClipsBatch(patches);
+        if (patches.length > 0) onUpdateClipsBatch(patches);
+
+        if (d.initialPopupStarts && d.initialPopupStarts.size > 0) {
+          const pPatches = Array.from(d.initialPopupStarts.entries()).map(([id, init]) => ({
+            id,
+            patch: {
+              start: Math.max(0, Math.round((init.start + appliedDelta) * 100) / 100),
+              end: Math.max(0.3, Math.round((init.end + appliedDelta) * 100) / 100),
+            },
+          }));
+          if (onUpdatePopupsBatch) {
+            onUpdatePopupsBatch(pPatches);
+          } else if (onUpdatePopup) {
+            for (const pp of pPatches) onUpdatePopup(pp.id, pp.patch, false);
+          }
+        }
+        if (d.initialSubStarts && d.initialSubStarts.size > 0) {
+          const sPatches = Array.from(d.initialSubStarts.entries()).map(([id, init]) => ({
+            id,
+            patch: {
+              start: Math.max(0, Math.round((init.start + appliedDelta) * 100) / 100),
+              end: Math.max(0.3, Math.round((init.end + appliedDelta) * 100) / 100),
+            },
+          }));
+          if (onUpdateSubtitlesBatch) {
+            onUpdateSubtitlesBatch(sPatches);
+          } else {
+            for (const sp of sPatches) onUpdateSubtitleItem(sp.id, sp.patch);
+          }
+        }
       } else if (d.type === 'clip-trim-l') {
         const initStart = d.initialStarts.get(d.targetId) ?? 0;
         const initTS = d.initialTrimStarts.get(d.targetId) ?? 0;
@@ -750,23 +967,56 @@ export const Timeline: React.FC<TimelineProps> = ({
         const initTE = d.initialTrimEnds.get(d.targetId) ?? d.mediaDur;
         const nextTE = Math.max(initTS + 0.15, Math.min(d.mediaDur, initTE + deltaSec * d.speed));
         onUpdateClipsBatch([{ id: d.targetId, patch: { trimEnd: Math.round(nextTE * 100) / 100 } }]);
-      } else if (d.type === 'popup-move' && onUpdatePopup) {
-        const initStart = d.initialStarts.get(d.targetId) ?? 0;
-        const dur = Math.max(0.3, d.initialEnd - initStart);
-        const res = snapTime(initStart + deltaSec, new Set());
+      } else if (d.type === 'popup-move' && (onUpdatePopup || onUpdatePopupsBatch)) {
+        const initPopup = d.initialPopupStarts?.get(d.targetId);
+        const initStart = initPopup?.start ?? d.initialStarts.get(d.targetId) ?? 0;
+        const res = snapTime(initStart + deltaSec, new Set(d.initialStarts.keys()));
         setSnapLineTime(res.snapped ? res.value : null);
-        const nextStart = Math.max(0, Math.round(res.value * 100) / 100);
-        const targetTrack = findTrackAtPointer(e.clientX, e.clientY, 'video');
+        let minAllowedDelta = -initStart;
+        for (const s of d.initialStarts.values()) minAllowedDelta = Math.max(minAllowedDelta, -s);
+        if (d.initialPopupStarts) {
+          for (const v of d.initialPopupStarts.values()) minAllowedDelta = Math.max(minAllowedDelta, -v.start);
+        }
+        if (d.initialSubStarts) {
+          for (const v of d.initialSubStarts.values()) minAllowedDelta = Math.max(minAllowedDelta, -v.start);
+        }
+        const appliedDelta = Math.max(minAllowedDelta, res.value - initStart);
+        const totalMoved =
+          d.initialStarts.size + (d.initialPopupStarts?.size ?? 0) + (d.initialSubStarts?.size ?? 0);
+        const targetTrack = totalMoved === 1 ? findTrackAtPointer(e.clientX, e.clientY, 'video') : null;
         setDragOverTrackId(targetTrack?.id ?? null);
-        onUpdatePopup(
-          d.targetId,
-          {
-            start: nextStart,
-            end: Math.round((nextStart + dur) * 100) / 100,
-            ...(targetTrack ? { trackId: targetTrack.id } : {}),
-          },
-          false
-        );
+
+        if (d.initialPopupStarts && d.initialPopupStarts.size > 0) {
+          const pPatches = Array.from(d.initialPopupStarts.entries()).map(([id, init]) => ({
+            id,
+            patch: {
+              start: Math.max(0, Math.round((init.start + appliedDelta) * 100) / 100),
+              end: Math.max(0.3, Math.round((init.end + appliedDelta) * 100) / 100),
+              ...(id === d.targetId && targetTrack ? { trackId: targetTrack.id } : {}),
+            },
+          }));
+          if (onUpdatePopupsBatch) onUpdatePopupsBatch(pPatches);
+          else if (onUpdatePopup) for (const pp of pPatches) onUpdatePopup(pp.id, pp.patch, false);
+        }
+        if (d.initialStarts.size > 0) {
+          onUpdateClipsBatch(
+            Array.from(d.initialStarts.entries()).map(([id, s]) => ({
+              id,
+              patch: { start: Math.max(0, Math.round((s + appliedDelta) * 100) / 100) },
+            }))
+          );
+        }
+        if (d.initialSubStarts && d.initialSubStarts.size > 0) {
+          const sPatches = Array.from(d.initialSubStarts.entries()).map(([id, init]) => ({
+            id,
+            patch: {
+              start: Math.max(0, Math.round((init.start + appliedDelta) * 100) / 100),
+              end: Math.max(0.3, Math.round((init.end + appliedDelta) * 100) / 100),
+            },
+          }));
+          if (onUpdateSubtitlesBatch) onUpdateSubtitlesBatch(sPatches);
+          else for (const sp of sPatches) onUpdateSubtitleItem(sp.id, sp.patch);
+        }
       } else if (d.type === 'popup-trim-l' && onUpdatePopup) {
         const initStart = d.initialStarts.get(d.targetId) ?? 0;
         const nextStart = Math.max(0, Math.min(d.initialEnd - 0.3, Math.round((initStart + deltaSec) * 100) / 100));
@@ -776,10 +1026,54 @@ export const Timeline: React.FC<TimelineProps> = ({
         const nextEnd = Math.max(initStart + 0.3, Math.round((d.initialEnd + deltaSec) * 100) / 100);
         onUpdatePopup(d.targetId, { end: nextEnd }, false);
       } else if (d.type === 'sub-move') {
-        const initStart = d.initialStarts.get(d.targetId) ?? 0;
-        const dur = d.initialEnd - initStart;
-        const nextStart = Math.max(0, Math.round((initStart + deltaSec) * 100) / 100);
-        onUpdateSubtitleItem(d.targetId, { start: nextStart, end: Math.round((nextStart + dur) * 100) / 100 });
+        const initSub = d.initialSubStarts?.get(d.targetId);
+        const initStart = initSub?.start ?? d.initialStarts.get(d.targetId) ?? 0;
+        const res = snapTime(initStart + deltaSec, new Set(d.initialStarts.keys()));
+        setSnapLineTime(res.snapped ? res.value : null);
+        let minAllowedDelta = -initStart;
+        for (const s of d.initialStarts.values()) minAllowedDelta = Math.max(minAllowedDelta, -s);
+        if (d.initialPopupStarts) {
+          for (const v of d.initialPopupStarts.values()) minAllowedDelta = Math.max(minAllowedDelta, -v.start);
+        }
+        if (d.initialSubStarts) {
+          for (const v of d.initialSubStarts.values()) minAllowedDelta = Math.max(minAllowedDelta, -v.start);
+        }
+        const appliedDelta = Math.max(minAllowedDelta, res.value - initStart);
+
+        if (d.initialSubStarts && d.initialSubStarts.size > 0) {
+          const sPatches = Array.from(d.initialSubStarts.entries()).map(([id, init]) => ({
+            id,
+            patch: {
+              start: Math.max(0, Math.round((init.start + appliedDelta) * 100) / 100),
+              end: Math.max(0.3, Math.round((init.end + appliedDelta) * 100) / 100),
+            },
+          }));
+          if (onUpdateSubtitlesBatch) onUpdateSubtitlesBatch(sPatches);
+          else for (const sp of sPatches) onUpdateSubtitleItem(sp.id, sp.patch);
+        } else {
+          const dur = d.initialEnd - initStart;
+          const nextStart = Math.max(0, Math.round((initStart + appliedDelta) * 100) / 100);
+          onUpdateSubtitleItem(d.targetId, { start: nextStart, end: Math.round((nextStart + dur) * 100) / 100 });
+        }
+        if (d.initialStarts.size > 0) {
+          onUpdateClipsBatch(
+            Array.from(d.initialStarts.entries()).map(([id, s]) => ({
+              id,
+              patch: { start: Math.max(0, Math.round((s + appliedDelta) * 100) / 100) },
+            }))
+          );
+        }
+        if (d.initialPopupStarts && d.initialPopupStarts.size > 0) {
+          const pPatches = Array.from(d.initialPopupStarts.entries()).map(([id, init]) => ({
+            id,
+            patch: {
+              start: Math.max(0, Math.round((init.start + appliedDelta) * 100) / 100),
+              end: Math.max(0.3, Math.round((init.end + appliedDelta) * 100) / 100),
+            },
+          }));
+          if (onUpdatePopupsBatch) onUpdatePopupsBatch(pPatches);
+          else if (onUpdatePopup) for (const pp of pPatches) onUpdatePopup(pp.id, pp.patch, false);
+        }
       } else if (d.type === 'sub-trim-r') {
         const initStart = d.initialStarts.get(d.targetId) ?? 0;
         const nextEnd = Math.max(initStart + 0.3, Math.round((d.initialEnd + deltaSec) * 100) / 100);
@@ -811,23 +1105,55 @@ export const Timeline: React.FC<TimelineProps> = ({
       }
     };
 
-    const onUp = () => {
+    const onUp = (e: PointerEvent) => {
+      const d = dragRef.current;
+      if (d?.type === 'marquee' && !d.marqueeMoved) {
+        // Simple click on empty track lane -> seek playhead and clear selection (unless shift held)
+        const nextT = Math.min(totalDur, getTimeFromClientX(e.clientX));
+        onSeek(nextT);
+        if (!d.marqueeAdditive && onSelectUnified) {
+          onSelectUnified({ clipIds: [], popupIds: [], subtitleIds: [] });
+        }
+      }
       dragRef.current = null;
+      setMarqueeRect(null);
       setSnapLineTime(null);
       setDragOverTrackId(null);
     };
 
+    const onBlur = () => {
+      dragRef.current = null;
+      setMarqueeRect(null);
+      setSnapLineTime(null);
+      setDragOverTrackId(null);
+    };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
-    window.addEventListener('blur', onUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
-      window.removeEventListener('blur', onUp);
+      window.removeEventListener('blur', onBlur);
     };
-  }, [pxPerSec, totalDur, snapping, project.tracks, onSeek, onUpdateClipsBatch, onUpdatePopup, onUpdateSubtitleItem]);
+  }, [
+    pxPerSec,
+    totalDur,
+    snapping,
+    project.tracks,
+    selectedClipIds,
+    effectivePopupIds,
+    effectiveSubtitleIds,
+    onSeek,
+    onSelectClip,
+    onSelectUnified,
+    onUpdateClipsBatch,
+    onUpdatePopup,
+    onUpdatePopupsBatch,
+    onUpdateSubtitleItem,
+    onUpdateSubtitlesBatch,
+  ]);
 
   const startClipDrag = (
     e: React.PointerEvent,
@@ -848,28 +1174,29 @@ export const Timeline: React.FC<TimelineProps> = ({
     }
 
     const alreadySelected = selectedClipIds.includes(clip.id);
-    if (!alreadySelected || e.shiftKey) {
-      onSelectClip(clip.id, e.shiftKey);
+    if (e.shiftKey) {
+      const nextClips = alreadySelected
+        ? selectedClipIds.filter((x) => x !== clip.id)
+        : [...selectedClipIds, clip.id];
+      const expanded = expandWithGroups(nextClips, effectivePopupIds, effectiveSubtitleIds);
+      if (onSelectUnified) onSelectUnified(expanded);
+      else onSelectClip(clip.id, true);
+    } else if (!alreadySelected) {
+      const expanded = expandWithGroups([clip.id], [], []);
+      if (onSelectUnified) onSelectUnified(expanded);
+      else {
+        onSelectClip(clip.id, false);
+        onSelectPopup(null);
+        onSelectSubtitle(null);
+      }
     }
-    onSelectPopup(null);
-    onSelectSubtitle(null);
     onSnapshotHistory();
 
-    const activeIds =
-      mode === 'clip-move' && alreadySelected && !e.shiftKey ? selectedClipIds : [clip.id];
-    const initialTrackIds = new Map<string, string>();
-    const initialStarts = new Map<string, number>();
-    const initialTrimStarts = new Map<string, number>();
-    const initialTrimEnds = new Map<string, number>();
-
-    for (const id of activeIds) {
-      const c = project.clips.find((x) => x.id === id);
-      if (!c) continue;
-      initialTrackIds.set(id, c.trackId);
-      initialStarts.set(id, c.start);
-      initialTrimStarts.set(id, c.trimStart);
-      initialTrimEnds.set(id, c.trimEnd);
-    }
+    const activeSel =
+      mode === 'clip-move' && alreadySelected && !e.shiftKey
+        ? expandWithGroups(selectedClipIds, effectivePopupIds, effectiveSubtitleIds)
+        : expandWithGroups([clip.id], [], []);
+    const maps = buildMultiDragMaps(activeSel.clipIds, activeSel.popupIds, activeSel.subtitleIds);
 
     const mediaDur = mediaMap.get(clip.mediaId)?.duration ?? clip.trimEnd;
     dragRef.current = {
@@ -877,10 +1204,7 @@ export const Timeline: React.FC<TimelineProps> = ({
       startX: e.clientX,
       targetId: clip.id,
       targetKind: clip.kind,
-      initialTrackIds,
-      initialStarts,
-      initialTrimStarts,
-      initialTrimEnds,
+      ...maps,
       initialEnd: clip.start + getClipDuration(clip),
       mediaDur,
       speed: clip.speed || 1,
@@ -1141,7 +1465,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             isDropTarget ? 'bg-[var(--qc-accent-soft)] shadow-[inset_0_0_0_1.5px_var(--qc-accent)]' : ''
           }`}
           style={{ width: timelineWidth, height }}
-          onPointerDown={beginScrub}
+          onPointerDown={beginLanePointerDown}
           onDragOver={(e) => handleTrackLaneDragOver(e, track.id, track.locked)}
           onDragLeave={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node)) {
@@ -1202,12 +1526,16 @@ export const Timeline: React.FC<TimelineProps> = ({
                   data-clip-kind={clip.kind}
                   className={`group absolute top-1.5 bottom-1.5 flex items-center overflow-hidden rounded-lg select-none transition-shadow ${
                     isSelected
-                      ? isVideo
-                        ? 'z-20 bg-[#262b4d] shadow-[0_6px_18px_rgba(0,0,0,0.55),0_0_0_1.5px_var(--qc-accent)]'
-                        : 'z-20 bg-[#183b36] shadow-[0_6px_18px_rgba(0,0,0,0.55),0_0_0_1.5px_var(--qc-accent)]'
-                      : isVideo
-                        ? 'z-10 bg-[#1c2038] shadow-[0_4px_12px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(165,180,252,0.12)] hover:bg-[#222744]'
-                        : 'z-10 bg-[#132c29] shadow-[0_4px_12px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(94,234,212,0.12)] hover:bg-[#173531]'
+                      ? isVideo && clip.isAdjustmentLayer
+                        ? 'z-20 bg-[#3a2254] shadow-[0_6px_18px_rgba(0,0,0,0.55),0_0_0_1.5px_#c084fc]'
+                        : isVideo
+                          ? 'z-20 bg-[#262b4d] shadow-[0_6px_18px_rgba(0,0,0,0.55),0_0_0_1.5px_var(--qc-accent)]'
+                          : 'z-20 bg-[#183b36] shadow-[0_6px_18px_rgba(0,0,0,0.55),0_0_0_1.5px_var(--qc-accent)]'
+                      : isVideo && clip.isAdjustmentLayer
+                        ? 'z-10 bg-gradient-to-r from-[#2c1942] to-[#1e1a3a] shadow-[0_4px_12px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(192,132,252,0.3)] hover:brightness-110'
+                        : isVideo
+                          ? 'z-10 bg-[#1c2038] shadow-[0_4px_12px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(165,180,252,0.12)] hover:bg-[#222744]'
+                          : 'z-10 bg-[#132c29] shadow-[0_4px_12px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(94,234,212,0.12)] hover:bg-[#173531]'
                   } ${razorMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'}`}
                   style={{ left: leftPx, width: widthPx }}
                   onPointerDown={(e) => startClipDrag(e, clip, 'clip-move', track)}
@@ -1316,8 +1644,20 @@ export const Timeline: React.FC<TimelineProps> = ({
 
                   <div className="relative z-10 min-w-0 flex-1 px-2.5">
                     <div className="flex items-center gap-1.5">
+                      {clip.groupId && (
+                        <span
+                          className="inline-flex h-2 w-2 shrink-0 rounded-full bg-fuchsia-400 shadow-[0_0_6px_rgba(232,121,249,0.85)]"
+                          title="Teil einer Gruppe"
+                        />
+                      )}
+                      {isVideo && clip.isAdjustmentLayer && (
+                        <Sparkles className="h-3 w-3 shrink-0 text-purple-300" />
+                      )}
+                      {isVideo && clip.isFreezeFrame && (
+                        <Snowflake className="h-2.5 w-2.5 shrink-0 text-sky-300" />
+                      )}
                       <span className="truncate text-[11px] font-semibold text-zinc-50 drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]">
-                        {clip.name}
+                        {isVideo && clip.isAdjustmentLayer ? clip.name || 'Einstellungsebene' : clip.name}
                       </span>
                       {clip.muted && <VolumeX className="h-3 w-3 shrink-0 text-rose-300" />}
                       {isVideo && clip.audioDetached && <Unlink className="h-2.5 w-2.5 shrink-0 text-indigo-200/80" />}
@@ -1326,6 +1666,14 @@ export const Timeline: React.FC<TimelineProps> = ({
                       <span>{dur.toFixed(1)}s</span>
                       {Math.abs(clip.speed - 1) > 0.02 && <span>· {clip.speed.toFixed(2)}x</span>}
                       {hasCustomScale && <span>· {Math.round(clip.scale * 100)}%</span>}
+                      {isVideo && clip.isReversed && <span className="text-sky-300">· ◀</span>}
+                      {isVideo && clip.mask?.enabled && clip.mask.shape !== 'none' && (
+                        <span className="text-emerald-300">· Maske</span>
+                      )}
+                      {isVideo && clip.lut && <span className="text-amber-200">· LUT</span>}
+                      {isVideo && clip.blendMode && clip.blendMode !== 'source-over' && (
+                        <span className="text-violet-300">· {clip.blendMode}</span>
+                      )}
                       {hasKeyframes && <span className="text-amber-300">· ◆{clip.keyframes!.length}</span>}
                       {hasAnim && <span className="text-amber-300">· Anim</span>}
                       {hasTransition && (
@@ -1618,7 +1966,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             const pDur = Math.max(0.3, popup.end - popup.start);
             const leftPx = popup.start * pxPerSec;
             const widthPx = Math.max(28, pDur * pxPerSec);
-            const isSel = selectedPopupId === popup.id;
+            const isSel = effectivePopupIds.includes(popup.id);
             if (!isSel && !isRangeVisible(leftPx, widthPx)) return null;
             const accent = popup.accentColor || '#f43f5e';
             const overlapsClip = trackClips.some(
@@ -1628,6 +1976,7 @@ export const Timeline: React.FC<TimelineProps> = ({
             return (
               <div
                 key={`pop_${popup.id}`}
+                data-popup-id={popup.id}
                 className={`group absolute flex items-center overflow-hidden rounded-lg select-none transition-shadow ${
                   overlapsClip ? 'top-1 h-6 z-[25]' : 'top-1.5 bottom-1.5 z-[18]'
                 } ${
@@ -1641,21 +1990,35 @@ export const Timeline: React.FC<TimelineProps> = ({
                   background: `linear-gradient(90deg, color-mix(in srgb, ${accent} 78%, #18181b), color-mix(in srgb, ${accent} 52%, #18181b))`,
                   cursor: track.locked ? 'not-allowed' : 'grab',
                 }}
-                title={`Pop-up: ${popup.text || 'Hinweis'} (${popup.start.toFixed(1)}–${popup.end.toFixed(1)}s) · Ziehen zum Verschieben, Rechtsklick zum Löschen`}
+                title={`Pop-up: ${popup.text || 'Hinweis'} (${popup.start.toFixed(1)}–${popup.end.toFixed(1)}s) · Shift+Klick für Mehrfachauswahl · Ziehen zum Verschieben`}
                 onPointerDown={(e) => {
                   if (e.button !== 0 || track.locked) return;
                   e.stopPropagation();
-                  onSelectPopup(popup.id);
+                  const alreadySelected = effectivePopupIds.includes(popup.id);
+                  if (e.shiftKey) {
+                    const nextPopups = alreadySelected
+                      ? effectivePopupIds.filter((x) => x !== popup.id)
+                      : [...effectivePopupIds, popup.id];
+                    const expanded = expandWithGroups(selectedClipIds, nextPopups, effectiveSubtitleIds);
+                    if (onSelectUnified) onSelectUnified(expanded);
+                    else onSelectPopup(alreadySelected ? null : popup.id);
+                  } else if (!alreadySelected) {
+                    const expanded = expandWithGroups([], [popup.id], []);
+                    if (onSelectUnified) onSelectUnified(expanded);
+                    else onSelectPopup(popup.id);
+                  }
                   onSnapshotHistory();
+                  const activeSel =
+                    alreadySelected && !e.shiftKey
+                      ? expandWithGroups(selectedClipIds, effectivePopupIds, effectiveSubtitleIds)
+                      : expandWithGroups([], [popup.id], []);
+                  const maps = buildMultiDragMaps(activeSel.clipIds, activeSel.popupIds, activeSel.subtitleIds);
                   dragRef.current = {
                     type: 'popup-move',
                     startX: e.clientX,
                     targetId: popup.id,
                     targetKind: 'video',
-                    initialTrackIds: new Map([[popup.id, track.id]]),
-                    initialStarts: new Map([[popup.id, popup.start]]),
-                    initialTrimStarts: new Map(),
-                    initialTrimEnds: new Map(),
+                    ...maps,
                     initialEnd: popup.end,
                     mediaDur: pDur,
                     speed: 1,
@@ -1694,6 +2057,12 @@ export const Timeline: React.FC<TimelineProps> = ({
                   />
                 )}
                 <div className="flex min-w-0 flex-1 items-center gap-1 px-1 text-[10px] font-bold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.75)]">
+                  {popup.groupId && (
+                    <span
+                      className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full bg-fuchsia-300 shadow-[0_0_5px_rgba(232,121,249,0.9)]"
+                      title="Teil einer Gruppe"
+                    />
+                  )}
                   <Sparkles className="h-2.5 w-2.5 shrink-0 text-amber-200" />
                   <span className="truncate">{popup.text || 'Pop-up'}</span>
                 </div>
@@ -1771,21 +2140,94 @@ export const Timeline: React.FC<TimelineProps> = ({
           <button
             type="button"
             onClick={onDuplicateSelected}
-            disabled={selectedClipIds.length === 0}
+            disabled={totalSelectedCount === 0}
             className="studio-btn ml-1.5 flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-35 cursor-pointer"
-            title="Ausgewählte Clips duplizieren"
+            title="Auswahl duplizieren (Strg+D)"
           >
             <Copy className="h-3 w-3" />
           </button>
           <button
             type="button"
             onClick={onDeleteSelected}
-            disabled={selectedClipIds.length === 0 && !selectedSubtitleId}
+            disabled={totalSelectedCount === 0}
             className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg hover:text-rose-400 disabled:opacity-35 cursor-pointer"
-            title="Löschen (Entf)"
+            title="Löschen (Entf · Umschalt+Entf = Ripple)"
           >
             <Trash2 className="h-3 w-3" />
           </button>
+
+          {onToggleRippleMode && (
+            <button
+              type="button"
+              onClick={onToggleRippleMode}
+              className={`flex items-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-semibold whitespace-nowrap cursor-pointer ${
+                rippleMode ? 'studio-btn-active' : 'studio-btn text-zinc-400'
+              }`}
+              title="Ripple-Löschen: Lücken beim Löschen automatisch schließen"
+            >
+              Ripple
+            </button>
+          )}
+          {onGroupSelected && totalSelectedCount >= 2 && (
+            <button
+              type="button"
+              onClick={onGroupSelected}
+              className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg text-fuchsia-300 cursor-pointer"
+              title="Auswahl gruppieren (Strg+G)"
+            >
+              <Group className="h-3 w-3" />
+            </button>
+          )}
+          {onUngroupSelected && totalSelectedCount >= 1 && (
+            <button
+              type="button"
+              onClick={onUngroupSelected}
+              className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 cursor-pointer"
+              title="Gruppe lösen (Strg+Umschalt+G)"
+            >
+              <Ungroup className="h-3 w-3" />
+            </button>
+          )}
+          {onSetInOut && (
+            <div className="flex items-center gap-0.5 ml-0.5">
+              <button
+                type="button"
+                onClick={() => onSetInOut('in')}
+                className={`studio-btn flex h-7 items-center rounded-l-lg px-1.5 font-mono text-[10px] font-bold cursor-pointer ${
+                  project.inPoint != null ? 'text-sky-300' : 'text-zinc-400'
+                }`}
+                title="In-Punkt am Playhead setzen (I)"
+              >
+                I
+              </button>
+              <button
+                type="button"
+                onClick={() => onSetInOut('out')}
+                className={`studio-btn flex h-7 items-center px-1.5 font-mono text-[10px] font-bold cursor-pointer ${
+                  project.outPoint != null ? 'text-sky-300' : 'text-zinc-400'
+                }`}
+                title="Out-Punkt am Playhead setzen (O)"
+              >
+                O
+              </button>
+              {(project.inPoint != null || project.outPoint != null) && (
+                <button
+                  type="button"
+                  onClick={() => onSetInOut('clear')}
+                  className="studio-btn flex h-7 items-center rounded-r-lg px-1.5 font-mono text-[10px] font-bold text-rose-300 cursor-pointer"
+                  title="In/Out-Bereich löschen (Alt+X)"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )}
+
+          {totalSelectedCount > 1 && (
+            <span className="rounded-md bg-[var(--qc-accent)]/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--qc-accent)]">
+              {totalSelectedCount} gewählt
+            </span>
+          )}
 
           <button
             type="button"
@@ -1858,6 +2300,27 @@ export const Timeline: React.FC<TimelineProps> = ({
             >
               <Flag className="h-3 w-3 text-amber-400" />
               Marker
+            </button>
+          )}
+          {onOpenAutoCut && (
+            <button
+              type="button"
+              onClick={onOpenAutoCut}
+              className="studio-btn flex h-7 items-center gap-1 rounded-lg px-2 text-[10px] font-semibold text-amber-200 hover:text-amber-100 cursor-pointer"
+              title="Auto-Schnitt-Studio öffnen"
+            >
+              <Wand2 className="h-3 w-3" />
+              Auto
+            </button>
+          )}
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              onClick={onOpenShortcuts}
+              className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 cursor-pointer"
+              title="Tastenkürzel anzeigen (?)"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
@@ -1935,6 +2398,22 @@ export const Timeline: React.FC<TimelineProps> = ({
                     <span className="h-1.5 w-[1px] rounded-full bg-zinc-700/70" />
                   </div>
                 ))}
+                {/* In/Out range bar on ruler */}
+                {(project.inPoint != null || project.outPoint != null) && (() => {
+                  const rIn = project.inPoint ?? 0;
+                  const rOut = project.outPoint ?? totalDur;
+                  const left = Math.min(rIn, rOut) * pxPerSec;
+                  const w = Math.max(2, Math.abs(rOut - rIn) * pxPerSec);
+                  return (
+                    <div
+                      className="pointer-events-none absolute top-0 bottom-0 z-10 border-x-2 border-sky-400 bg-sky-400/20"
+                      style={{ left, width: w }}
+                    >
+                      <span className="absolute left-0.5 top-0 font-mono text-[8px] font-bold text-sky-200">I</span>
+                      <span className="absolute right-0.5 top-0 font-mono text-[8px] font-bold text-sky-200">O</span>
+                    </div>
+                  );
+                })()}
                 {/* Colored marker flags on ruler */}
                 {(project.markers ?? []).map((m) => (
                   <button
@@ -2051,7 +2530,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                       : ''
                   }`}
                   style={{ width: timelineWidth, height: SUB_ROW_H }}
-                  onPointerDown={beginScrub}
+                  onPointerDown={beginLanePointerDown}
                   onDragOver={(e) => {
                     const payload = getActiveDragPayload();
                     if (
@@ -2106,35 +2585,58 @@ export const Timeline: React.FC<TimelineProps> = ({
                   {project.subtitles.items.map((sub) => {
                     const leftPx = sub.start * pxPerSec;
                     const widthPx = Math.max(24, (sub.end - sub.start) * pxPerSec);
-                    const selected = selectedSubtitleId === sub.id;
+                    const selected = effectiveSubtitleIds.includes(sub.id);
                     if (!selected && !isRangeVisible(leftPx, widthPx)) return null;
                     return (
                       <div
                         key={sub.id}
-                        className={`group absolute top-1 bottom-1 flex cursor-grab items-center overflow-hidden rounded-lg px-2.5 text-[10px] font-semibold transition-shadow ${
+                        data-subtitle-id={sub.id}
+                        className={`group absolute top-1 bottom-1 flex cursor-grab items-center gap-1 overflow-hidden rounded-lg px-2.5 text-[10px] font-semibold transition-shadow ${
                           selected
-                            ? 'z-20 bg-[#403116] text-amber-50 shadow-[0_4px_14px_rgba(0,0,0,0.5),0_0_0_1.5px_rgba(251,191,36,0.8)]'
+                            ? 'z-20 bg-[#403116] text-amber-50 shadow-[0_4px_14px_rgba(0,0,0,0.5),0_0_0_1.5px_rgba(251,191,36,0.85)]'
                             : 'z-10 bg-[#2c2213] text-amber-200 shadow-[0_3px_10px_rgba(0,0,0,0.4)] hover:bg-[#352917]'
                         }`}
                         style={{ left: leftPx, width: widthPx }}
+                        title={`${sub.text || 'Untertitel'} · Shift+Klick für Mehrfachauswahl · Ziehen zum Verschieben`}
                         onPointerDown={(e) => {
+                          if (e.button !== 0) return;
                           e.stopPropagation();
-                          onSelectSubtitle(sub.id);
+                          const alreadySelected = effectiveSubtitleIds.includes(sub.id);
+                          if (e.shiftKey) {
+                            const nextSubs = alreadySelected
+                              ? effectiveSubtitleIds.filter((x) => x !== sub.id)
+                              : [...effectiveSubtitleIds, sub.id];
+                            const expanded = expandWithGroups(selectedClipIds, effectivePopupIds, nextSubs);
+                            if (onSelectUnified) onSelectUnified(expanded);
+                            else onSelectSubtitle(alreadySelected ? null : sub.id);
+                          } else if (!alreadySelected) {
+                            const expanded = expandWithGroups([], [], [sub.id]);
+                            if (onSelectUnified) onSelectUnified(expanded);
+                            else onSelectSubtitle(sub.id);
+                          }
                           onSnapshotHistory();
+                          const activeSel =
+                            alreadySelected && !e.shiftKey
+                              ? expandWithGroups(selectedClipIds, effectivePopupIds, effectiveSubtitleIds)
+                              : expandWithGroups([], [], [sub.id]);
+                          const maps = buildMultiDragMaps(activeSel.clipIds, activeSel.popupIds, activeSel.subtitleIds);
                           dragRef.current = {
                             type: 'sub-move',
                             startX: e.clientX,
                             targetId: sub.id,
-                            initialTrackIds: new Map(),
-                            initialStarts: new Map([[sub.id, sub.start]]),
-                            initialTrimStarts: new Map(),
-                            initialTrimEnds: new Map(),
+                            ...maps,
                             initialEnd: sub.end,
                             mediaDur: 0,
                             speed: 1,
                           };
                         }}
                       >
+                        {sub.groupId && (
+                          <span
+                            className="inline-flex h-1.5 w-1.5 shrink-0 rounded-full bg-fuchsia-400 shadow-[0_0_5px_rgba(232,121,249,0.85)]"
+                            title="Teil einer Gruppe"
+                          />
+                        )}
                         <span className="truncate">{sub.text || 'Untertitel'}</span>
                         <div
                           className="absolute inset-y-1 right-0.5 w-1.5 cursor-ew-resize rounded-full bg-white/0 group-hover:bg-white/25 hover:!bg-white/60"
@@ -2188,6 +2690,36 @@ export const Timeline: React.FC<TimelineProps> = ({
                 }}
               />
             ))}
+
+            {/* Dimmed regions outside In/Out range */}
+            {project.inPoint != null && project.inPoint > 0 && (
+              <div
+                className="pointer-events-none absolute top-0 bottom-0 z-10 bg-black/45"
+                style={{ left: TRACK_HEADER_W, width: Math.max(0, project.inPoint * pxPerSec) }}
+              />
+            )}
+            {project.outPoint != null && project.outPoint < totalDur && (
+              <div
+                className="pointer-events-none absolute top-0 bottom-0 z-10 bg-black/45"
+                style={{
+                  left: TRACK_HEADER_W + project.outPoint * pxPerSec,
+                  width: Math.max(0, (totalDur - project.outPoint) * pxPerSec),
+                }}
+              />
+            )}
+
+            {/* Marquee (rubber-band) selection box */}
+            {marqueeRect && (
+              <div
+                className="pointer-events-none absolute z-40 rounded border border-[var(--qc-accent)] bg-[var(--qc-accent)]/15 shadow-[0_0_12px_rgba(0,0,0,0.35)]"
+                style={{
+                  left: marqueeRect.left,
+                  top: marqueeRect.top,
+                  width: marqueeRect.width,
+                  height: marqueeRect.height,
+                }}
+              />
+            )}
 
             {/* 60fps DOM-controlled Playhead line anchored to lane origin */}
             <div
@@ -2282,6 +2814,45 @@ export const Timeline: React.FC<TimelineProps> = ({
               Zuschneiden &amp; Zoomen
             </button>
           )}
+          {contextClip.kind === 'video' && !contextClip.isAdjustmentLayer && onFreezeFrame && (
+            <button
+              type="button"
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-sky-200 hover:bg-[#222232] cursor-pointer"
+              onClick={() => {
+                onFreezeFrame(contextClip.id);
+                setContextMenu(null);
+              }}
+            >
+              <Snowflake className="h-3.5 w-3.5 text-sky-400" />
+              Standbild (Freeze Frame)
+            </button>
+          )}
+          {contextClip.kind === 'video' && !contextClip.isAdjustmentLayer && onReverseClip && (
+            <button
+              type="button"
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-200 hover:bg-[#222232] cursor-pointer"
+              onClick={() => {
+                onReverseClip(contextClip.id);
+                setContextMenu(null);
+              }}
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-sky-400" />
+              Rückwärts abspielen (Reverse)
+            </button>
+          )}
+          {contextClip.kind === 'video' && !contextClip.isAdjustmentLayer && onStabilizeClip && (
+            <button
+              type="button"
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-200 hover:bg-[#222232] cursor-pointer"
+              onClick={() => {
+                onStabilizeClip(contextClip.id);
+                setContextMenu(null);
+              }}
+            >
+              <Wand2 className="h-3.5 w-3.5 text-emerald-400" />
+              Video stabilisieren
+            </button>
+          )}
           {contextClip.kind === 'video' && (
             <button
               type="button"
@@ -2293,6 +2864,32 @@ export const Timeline: React.FC<TimelineProps> = ({
             >
               <RotateCcw className="h-3.5 w-3.5 text-zinc-400" />
               Position &amp; Größe zurücksetzen
+            </button>
+          )}
+          {onGroupSelected && totalSelectedCount >= 2 && (
+            <button
+              type="button"
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-fuchsia-200 hover:bg-[#222232] cursor-pointer"
+              onClick={() => {
+                onGroupSelected();
+                setContextMenu(null);
+              }}
+            >
+              <Group className="h-3.5 w-3.5 text-fuchsia-400" />
+              Auswahl gruppieren (Strg+G)
+            </button>
+          )}
+          {onUngroupSelected && (contextClip.groupId || totalSelectedCount >= 1) && (
+            <button
+              type="button"
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-200 hover:bg-[#222232] cursor-pointer"
+              onClick={() => {
+                onUngroupSelected();
+                setContextMenu(null);
+              }}
+            >
+              <Ungroup className="h-3.5 w-3.5 text-zinc-400" />
+              Gruppe lösen
             </button>
           )}
           {onAddMarker && (
@@ -2323,6 +2920,19 @@ export const Timeline: React.FC<TimelineProps> = ({
             <Copy className="h-3.5 w-3.5 text-zinc-400" />
             Duplizieren
           </button>
+          {onRippleDelete && (
+            <button
+              type="button"
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-amber-200 hover:bg-amber-500/15 cursor-pointer"
+              onClick={() => {
+                onRippleDelete();
+                setContextMenu(null);
+              }}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Ripple löschen (Lücke schließen)
+            </button>
+          )}
           <button
             type="button"
             className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-rose-300 hover:bg-rose-500/15 cursor-pointer"

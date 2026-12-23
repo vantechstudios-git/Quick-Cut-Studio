@@ -161,8 +161,45 @@ export interface AudioFxSettings {
   highPass: boolean;
   echo: number; // 0 .. 1
   reverb: number; // 0 .. 1
+  denoise?: number; // 0 .. 1 (FFmpeg afftdn)
+  deesser?: number; // 0 .. 1 (FFmpeg deesser)
   preset?: string;
 }
+
+export type ClipBlendMode =
+  | 'source-over'
+  | 'screen'
+  | 'multiply'
+  | 'overlay'
+  | 'lighten'
+  | 'darken'
+  | 'color-dodge'
+  | 'hard-light';
+
+export type MaskShape = 'none' | 'rect' | 'circle' | 'ellipse' | 'linear';
+
+export interface ClipMaskSettings {
+  enabled: boolean;
+  shape: MaskShape;
+  xPct: number; // 0 .. 100
+  yPct: number; // 0 .. 100
+  widthPct: number; // 5 .. 150
+  heightPct: number; // 5 .. 150
+  feather: number; // 0 .. 1
+  rotation: number; // -180 .. 180
+  invert: boolean;
+}
+
+export interface LutRef {
+  id: string;
+  name: string;
+  serverFile: string;
+  intensity: number; // 0 .. 1
+  size?: number;
+}
+
+export type WorkspacePreset = 'edit' | 'color' | 'audio' | 'effects';
+export type PreviewQuality = 1 | 0.5 | 0.25;
 
 export type ExportFormat = 'mp4' | 'mov' | 'mkv' | 'webm';
 export type ExportResolution = '480p' | '720p' | '1080p' | '1440p' | '2160p';
@@ -409,6 +446,7 @@ export interface MediaAsset {
   proxyStatus?: 'none' | 'generating' | 'ready' | 'error';
   proxyProgress?: number;
   proxySize?: number;
+  offline?: boolean;
 }
 
 export interface Track {
@@ -467,6 +505,14 @@ export interface VideoClip {
   proGrade?: ProColorGrade;
   cropZoom?: CropZoomSettings;
   appliedEffects?: AppliedEffectInstance[];
+  groupId?: string;
+  isAdjustmentLayer?: boolean;
+  blendMode?: ClipBlendMode;
+  mask?: ClipMaskSettings;
+  lut?: LutRef;
+  isReversed?: boolean;
+  isFreezeFrame?: boolean;
+  stabilizedFrom?: string;
 }
 
 export interface AudioClip {
@@ -485,6 +531,7 @@ export interface AudioClip {
   fadeOutSec: number;
   audioFx?: AudioFxSettings;
   volumeKeyframes?: VolumeKeyframe[];
+  groupId?: string;
 }
 
 export type TimelineClip = VideoClip | AudioClip;
@@ -494,6 +541,7 @@ export interface SubtitleItem {
   start: number;
   end: number;
   text: string;
+  groupId?: string;
 }
 
 export interface SubtitleSettings {
@@ -520,6 +568,7 @@ export interface PopupItem {
   animDuration: number;
   animation: PopupAnimationId;
   theme: PopupThemeId;
+  groupId?: string;
 }
 
 export interface ProjectState {
@@ -533,6 +582,9 @@ export interface ProjectState {
   popups: PopupItem[];
   media: MediaAsset[];
   markers?: TimelineMarker[];
+  inPoint?: number | null;
+  outPoint?: number | null;
+  luts?: LutRef[];
 }
 
 export interface ExportSettings {
@@ -557,6 +609,9 @@ export interface ExportSettings {
   normalizeAudio?: boolean;
   includeSubtitles?: boolean;
   fastStart?: boolean;
+  rangeOnly?: boolean;
+  rangeStart?: number;
+  rangeEnd?: number;
   filename: string;
 }
 

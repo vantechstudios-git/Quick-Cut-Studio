@@ -1,14 +1,17 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpDown,
   Film,
   GripVertical,
   Image as ImageIcon,
   Layers,
+  Link2,
   Loader2,
   Music,
   Palette,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Subtitles,
@@ -69,6 +72,9 @@ interface MediaBinProps {
   onDeleteProxy: (asset: MediaAsset) => void;
   onOpenEffectCreator?: () => void;
   onOpenTransitionCreator?: () => void;
+  onAddAdjustmentLayer?: () => void;
+  onRelinkMedia?: (asset: MediaAsset, file: File) => void;
+  onCheckAvailability?: () => void;
 }
 
 const TEMPLATE_CATEGORIES: Array<{ id: TemplateCategory; label: string }> = [
@@ -97,8 +103,13 @@ export const MediaBin: React.FC<MediaBinProps> = ({
   onDeleteProxy,
   onOpenEffectCreator,
   onOpenTransitionCreator,
+  onAddAdjustmentLayer,
+  onRelinkMedia,
+  onCheckAvailability,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const relinkInputRef = useRef<HTMLInputElement | null>(null);
+  const relinkTargetRef = useRef<MediaAsset | null>(null);
   const [activeTab, setActiveTab] = useState<BinTab>('media');
   const [tplCat, setTplCat] = useState<TemplateCategory>('popups');
   const [effectCat, setEffectCat] = useState<string>('Alle');
@@ -350,6 +361,21 @@ export const MediaBin: React.FC<MediaBinProps> = ({
             )}
 
             {/* Quick actions */}
+            <input
+              ref={relinkInputRef}
+              type="file"
+              accept="video/*,audio/*,image/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                const target = relinkTargetRef.current;
+                if (file && target && onRelinkMedia) {
+                  onRelinkMedia(target, file);
+                }
+                relinkTargetRef.current = null;
+                e.target.value = '';
+              }}
+            />
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -365,6 +391,28 @@ export const MediaBin: React.FC<MediaBinProps> = ({
               >
                 Untertitel
               </button>
+              {onAddAdjustmentLayer && (
+                <button
+                  type="button"
+                  onClick={onAddAdjustmentLayer}
+                  className="studio-btn flex items-center justify-center gap-1 rounded-xl px-2.5 py-2 text-[10px] font-semibold text-purple-200 whitespace-nowrap cursor-pointer"
+                  title="Einstellungsebene über den Clips einfügen"
+                >
+                  <Sparkles className="h-3 w-3 text-purple-300" />
+                  Einstellungsebene
+                </button>
+              )}
+              {onCheckAvailability && media.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onCheckAvailability}
+                  className="studio-btn flex items-center justify-center gap-1 rounded-xl px-2.5 py-2 text-[10px] font-semibold text-zinc-300 whitespace-nowrap cursor-pointer"
+                  title="Prüfen, ob alle Mediendateien noch auf dem Server vorhanden sind"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Prüfen
+                </button>
+              )}
             </div>
 
             {/* Media list */}
@@ -433,7 +481,30 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                           {formatBytes(asset.size)}
                         </p>
                       </div>
-                      {asset.type === 'video' && (
+                      {asset.offline && (
+                        <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold text-rose-300">
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                            Offline
+                          </span>
+                          {onRelinkMedia && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                relinkTargetRef.current = asset;
+                                relinkInputRef.current?.click();
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                              title="Fehlende Datei neu verknüpfen (alle Schnitte bleiben erhalten)"
+                            >
+                              <Link2 className="h-2.5 w-2.5" />
+                              Neu verknüpfen
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {!asset.offline && asset.type === 'video' && (
                         <div className="mt-1 flex items-center gap-1.5">
                           {asset.proxyStatus === 'generating' ? (
                             <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[9px] font-medium tabular-nums text-indigo-200">

@@ -12,12 +12,14 @@ import {
   Music,
   Plus,
   RotateCcw,
+  Snowflake,
   Sparkles,
   Subtitles,
   Trash2,
   Upload,
   Volume2,
   VolumeX,
+  Wand2,
 } from 'lucide-react';
 import {
   AUDIO_FX_PRESETS,
@@ -44,11 +46,15 @@ import type {
   ChromaKeyMode,
   ChromaKeySettings,
   ClipAnimationType,
+  ClipBlendMode,
   ClipKeyframe,
+  ClipMaskSettings,
   ColorWheelValues,
   CustomEffectDef,
   KeyframeEasing,
   KeyframeProperty,
+  LutRef,
+  MaskShape,
   PopupAnimationId,
   PopupItem,
   PopupThemeId,
@@ -115,6 +121,12 @@ interface InspectorProps {
   onSelectPopup: (id: string | null) => void;
   onSelectSubtitle: (id: string | null) => void;
   customEffects?: CustomEffectDef[];
+  luts?: LutRef[];
+  proBusy?: boolean;
+  onUploadLut?: (file: File) => void;
+  onFreezeFrame?: (clipId: string) => void;
+  onReverseClip?: (clipId: string) => void;
+  onStabilizeClip?: (clipId: string) => void;
   onOpenCropZoom?: (clipId: string) => void;
   onOpenEffectCreator?: () => void;
 }
@@ -257,6 +269,12 @@ export const Inspector: React.FC<InspectorProps> = ({
   onSelectPopup,
   onSelectSubtitle,
   customEffects = [],
+  luts = [],
+  proBusy = false,
+  onUploadLut,
+  onFreezeFrame,
+  onReverseClip,
+  onStabilizeClip,
   onOpenCropZoom,
   onOpenEffectCreator,
 }) => {
@@ -266,6 +284,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   const [showTemplates, setShowTemplates] = useState(true);
   const [colorSubTab, setColorSubTab] = useState<'basic' | 'chroma' | 'pro'>('basic');
   const srtInputRef = useRef<HTMLInputElement | null>(null);
+  const lutInputRef = useRef<HTMLInputElement | null>(null);
 
   const isVideo = selectedClip?.kind === 'video';
   const isAudio = selectedClip?.kind === 'audio';
@@ -316,6 +335,14 @@ export const Inspector: React.FC<InspectorProps> = ({
 
   const contextHeader = useMemo(() => {
     if (vClip) {
+      if (vClip.isAdjustmentLayer) {
+        return {
+          icon: <Sparkles className="h-3.5 w-3.5 text-purple-300" />,
+          title: vClip.name || 'Einstellungsebene',
+          subtitle: `Einstellungsebene${selectedClipCount > 1 ? ` · ${selectedClipCount} ausgewählt` : ''}`,
+          badge: 'bg-purple-500/20 text-purple-200',
+        };
+      }
       return {
         icon: <Film className="h-3.5 w-3.5 text-indigo-300" />,
         title: vClip.name,
@@ -706,7 +733,7 @@ export const Inspector: React.FC<InspectorProps> = ({
               />
             </div>
 
-            {onOpenCropZoom && (
+            {onOpenCropZoom && !vClip.isAdjustmentLayer && (
               <button
                 type="button"
                 onClick={() => onOpenCropZoom(vClip.id)}
@@ -715,6 +742,53 @@ export const Inspector: React.FC<InspectorProps> = ({
                 <Crop className="h-3.5 w-3.5 text-[var(--qc-accent)]" />
                 Zuschneiden &amp; Dynamischer Zoom
               </button>
+            )}
+
+            {!vClip.isAdjustmentLayer && (onFreezeFrame || onReverseClip || onStabilizeClip) && (
+              <div className="studio-surface space-y-2 rounded-xl p-3">
+                <span className="text-[11px] font-semibold text-zinc-300">Pro-Clip-Aktionen</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {onFreezeFrame && (
+                    <button
+                      type="button"
+                      disabled={proBusy}
+                      onClick={() => onFreezeFrame(vClip.id)}
+                      className="studio-btn flex flex-col items-center gap-1 rounded-lg py-2 px-1 text-[10px] font-semibold text-sky-200 disabled:opacity-45 cursor-pointer"
+                      title="Standbild am Playhead erzeugen"
+                    >
+                      <Snowflake className="h-3.5 w-3.5 text-sky-400" />
+                      Standbild
+                    </button>
+                  )}
+                  {onReverseClip && (
+                    <button
+                      type="button"
+                      disabled={proBusy}
+                      onClick={() => onReverseClip(vClip.id)}
+                      className="studio-btn flex flex-col items-center gap-1 rounded-lg py-2 px-1 text-[10px] font-semibold text-zinc-200 disabled:opacity-45 cursor-pointer"
+                      title="Clip rückwärts berechnen (FFmpeg)"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 text-sky-300" />
+                      Rückwärts
+                    </button>
+                  )}
+                  {onStabilizeClip && (
+                    <button
+                      type="button"
+                      disabled={proBusy}
+                      onClick={() => onStabilizeClip(vClip.id)}
+                      className="studio-btn flex flex-col items-center gap-1 rounded-lg py-2 px-1 text-[10px] font-semibold text-emerald-200 disabled:opacity-45 cursor-pointer"
+                      title="Verwackeltes Video stabilisieren (FFmpeg vidstab/deshake)"
+                    >
+                      <Wand2 className="h-3.5 w-3.5 text-emerald-400" />
+                      Stabilisieren
+                    </button>
+                  )}
+                </div>
+                {proBusy && (
+                  <p className="text-[10px] text-amber-300">FFmpeg berechnet den Clip…</p>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -1400,6 +1474,239 @@ export const Inspector: React.FC<InspectorProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* Mischmodus (Blend Mode) */}
+                <div className="studio-surface space-y-2 rounded-xl p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-100">Mischmodus (Blend)</span>
+                  </div>
+                  <select
+                    value={vClip.blendMode ?? 'source-over'}
+                    onChange={(e) => {
+                      onSnapshotHistory();
+                      onUpdateClip(vClip.id, { blendMode: e.target.value as ClipBlendMode }, true);
+                    }}
+                    className="studio-well w-full rounded-lg px-2.5 py-2 text-xs text-zinc-100 outline-none cursor-pointer"
+                  >
+                    <option value="source-over" className="bg-[var(--qc-popover-bg)]">Normal</option>
+                    <option value="screen" className="bg-[var(--qc-popover-bg)]">Negativ multiplizieren (Screen)</option>
+                    <option value="multiply" className="bg-[var(--qc-popover-bg)]">Multiplizieren (Multiply)</option>
+                    <option value="overlay" className="bg-[var(--qc-popover-bg)]">Ineinanderkopieren (Overlay)</option>
+                    <option value="lighten" className="bg-[var(--qc-popover-bg)]">Aufhellen (Lighten)</option>
+                    <option value="darken" className="bg-[var(--qc-popover-bg)]">Abdunkeln (Darken)</option>
+                    <option value="color-dodge" className="bg-[var(--qc-popover-bg)]">Farbig abwedeln (Dodge)</option>
+                    <option value="hard-light" className="bg-[var(--qc-popover-bg)]">Hartes Licht (Hard Light)</option>
+                  </select>
+                </div>
+
+                {/* 3D LUT (.cube) */}
+                <div className="studio-surface space-y-2.5 rounded-xl p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-100">3D LUT (.cube)</span>
+                    {onUploadLut && (
+                      <>
+                        <input
+                          ref={lutInputRef}
+                          type="file"
+                          accept=".cube"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) onUploadLut(f);
+                            e.target.value = '';
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => lutInputRef.current?.click()}
+                          className="studio-btn flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold text-amber-200 cursor-pointer"
+                        >
+                          <Upload className="h-3 w-3" />
+                          Importieren
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  <select
+                    value={vClip.lut?.serverFile ?? ''}
+                    onChange={(e) => {
+                      const sf = e.target.value;
+                      onSnapshotHistory();
+                      if (!sf) {
+                        onUpdateClip(vClip.id, { lut: undefined }, true);
+                      } else {
+                        const found = (project.luts ?? luts).find((l) => l.serverFile === sf)
+                          ?? luts.find((l) => l.serverFile === sf);
+                        if (found) {
+                          onUpdateClip(
+                            vClip.id,
+                            { lut: { ...found, intensity: vClip.lut?.intensity ?? 1 } },
+                            true
+                          );
+                        }
+                      }
+                    }}
+                    className="studio-well w-full rounded-lg px-2.5 py-2 text-xs text-zinc-100 outline-none cursor-pointer"
+                  >
+                    <option value="" className="bg-[var(--qc-popover-bg)]">Keine LUT</option>
+                    {[...(project.luts ?? []), ...luts.filter((l) => !(project.luts ?? []).some((p) => p.serverFile === l.serverFile))].map((l) => (
+                      <option key={l.serverFile} value={l.serverFile} className="bg-[var(--qc-popover-bg)]">
+                        {l.name}
+                      </option>
+                    ))}
+                  </select>
+                  {vClip.lut && (
+                    <SliderRow
+                      label="LUT-Intensität"
+                      valueLabel={`${Math.round((vClip.lut.intensity ?? 1) * 100)}%`}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={vClip.lut.intensity ?? 1}
+                      onStart={onSnapshotHistory}
+                      onChange={(intensity) =>
+                        onUpdateClip(vClip.id, { lut: { ...vClip.lut!, intensity } }, false)
+                      }
+                    />
+                  )}
+                </div>
+
+                {/* Form-Maske */}
+                {(() => {
+                  const mask: ClipMaskSettings = {
+                    enabled: false,
+                    shape: 'none',
+                    xPct: 50,
+                    yPct: 50,
+                    widthPct: 70,
+                    heightPct: 70,
+                    feather: 0.08,
+                    rotation: 0,
+                    invert: false,
+                    ...(vClip.mask ?? {}),
+                  };
+                  const updateMask = (patch: Partial<ClipMaskSettings>, record = false) =>
+                    onUpdateClip(vClip.id, { mask: { ...mask, ...patch } }, record);
+                  return (
+                    <div className="studio-surface space-y-2.5 rounded-xl p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-zinc-100">Form-Maske</span>
+                        <button
+                          type="button"
+                          onClick={() => updateMask({ enabled: !mask.enabled, shape: mask.shape === 'none' ? 'circle' : mask.shape }, true)}
+                          className={`rounded-md px-2.5 py-0.5 text-[10px] font-bold uppercase cursor-pointer ${
+                            mask.enabled && mask.shape !== 'none'
+                              ? 'bg-[var(--qc-accent)] text-white'
+                              : 'bg-zinc-800 text-zinc-400'
+                          }`}
+                        >
+                          {mask.enabled && mask.shape !== 'none' ? 'Aktiv' : 'Aus'}
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-5 gap-1">
+                        {([
+                          ['none', 'Aus'],
+                          ['rect', 'Recht.'],
+                          ['circle', 'Kreis'],
+                          ['ellipse', 'Oval'],
+                          ['linear', 'Linear'],
+                        ] as Array<[MaskShape, string]>).map(([shape, label]) => (
+                          <button
+                            key={shape}
+                            type="button"
+                            onClick={() =>
+                              updateMask({ shape, enabled: shape !== 'none' }, true)
+                            }
+                            className={`rounded-lg py-1.5 text-[9px] font-semibold cursor-pointer ${
+                              mask.shape === shape && (shape === 'none' || mask.enabled)
+                                ? 'studio-btn-active'
+                                : 'studio-btn'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      {mask.enabled && mask.shape !== 'none' && (
+                        <div className="space-y-2.5 pt-1">
+                          <SliderRow
+                            label="Position X"
+                            valueLabel={`${Math.round(mask.xPct)}%`}
+                            min={0}
+                            max={100}
+                            step={1}
+                            value={mask.xPct}
+                            onStart={onSnapshotHistory}
+                            onChange={(xPct) => updateMask({ xPct })}
+                          />
+                          <SliderRow
+                            label="Position Y"
+                            valueLabel={`${Math.round(mask.yPct)}%`}
+                            min={0}
+                            max={100}
+                            step={1}
+                            value={mask.yPct}
+                            onStart={onSnapshotHistory}
+                            onChange={(yPct) => updateMask({ yPct })}
+                          />
+                          {mask.shape !== 'linear' && (
+                            <>
+                              <SliderRow
+                                label="Breite"
+                                valueLabel={`${Math.round(mask.widthPct)}%`}
+                                min={5}
+                                max={160}
+                                step={1}
+                                value={mask.widthPct}
+                                onStart={onSnapshotHistory}
+                                onChange={(widthPct) => updateMask({ widthPct })}
+                              />
+                              <SliderRow
+                                label="Höhe"
+                                valueLabel={`${Math.round(mask.heightPct)}%`}
+                                min={5}
+                                max={160}
+                                step={1}
+                                value={mask.heightPct}
+                                onStart={onSnapshotHistory}
+                                onChange={(heightPct) => updateMask({ heightPct })}
+                              />
+                            </>
+                          )}
+                          <SliderRow
+                            label="Weiche Kante"
+                            valueLabel={`${Math.round(mask.feather * 100)}%`}
+                            min={0}
+                            max={0.5}
+                            step={0.01}
+                            value={mask.feather}
+                            onStart={onSnapshotHistory}
+                            onChange={(feather) => updateMask({ feather })}
+                          />
+                          <SliderRow
+                            label="Rotation"
+                            valueLabel={`${Math.round(mask.rotation)}°`}
+                            min={-180}
+                            max={180}
+                            step={1}
+                            value={mask.rotation}
+                            onStart={onSnapshotHistory}
+                            onChange={(rotation) => updateMask({ rotation })}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => updateMask({ invert: !mask.invert }, true)}
+                            className={`w-full rounded-lg py-1.5 text-[10px] font-semibold cursor-pointer ${
+                              mask.invert ? 'studio-btn-active' : 'studio-btn'
+                            }`}
+                          >
+                            {mask.invert ? 'Maske invertiert (Außen sichtbar)' : 'Maske invertieren'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </>
             )}
 
@@ -1960,8 +2267,30 @@ export const Inspector: React.FC<InspectorProps> = ({
                   </button>
                 ))}
               </div>
+              <div className="space-y-2.5 pt-2">
+                <SliderRow
+                  label="Rauschunterdrückung (Denoise)"
+                  valueLabel={`${Math.round((activeAudioFx.denoise ?? 0) * 100)}%`}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={activeAudioFx.denoise ?? 0}
+                  onStart={onSnapshotHistory}
+                  onChange={(denoise) => updateAudioFx({ denoise, preset: 'custom' })}
+                />
+                <SliderRow
+                  label="De-Esser (Zischlaute)"
+                  valueLabel={`${Math.round((activeAudioFx.deesser ?? 0) * 100)}%`}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={activeAudioFx.deesser ?? 0}
+                  onStart={onSnapshotHistory}
+                  onChange={(deesser) => updateAudioFx({ deesser, preset: 'custom' })}
+                />
+              </div>
               <p className="text-[10px] leading-snug text-zinc-500">
-                Alle Audio-Effekte werden beim Export sauber über FFmpeg eingerechnet.
+                Rauschunterdrückung (afftdn), De-Esser &amp; alle Audio-Effekte werden beim Export sauber über FFmpeg eingerechnet.
               </p>
             </div>
           </div>

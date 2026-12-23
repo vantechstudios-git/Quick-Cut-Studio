@@ -14,6 +14,7 @@ import {
   Film,
   FolderOpen,
   HardDrive,
+  Keyboard,
   Loader2,
   Maximize2,
   Mic,
@@ -29,6 +30,7 @@ import {
   Square,
   Undo2,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
@@ -44,6 +46,7 @@ import {
   type PopupTemplateDef,
 } from './catalog';
 import { AudioMixer, type AudioMeterSnapshot } from './components/AudioMixer';
+import { AutoCutModal } from './components/AutoCutModal';
 import { CropZoomModal } from './components/CropZoomModal';
 import { DragGhost } from './components/DragGhost';
 import { EffectCreator } from './components/EffectCreator';
@@ -53,6 +56,7 @@ import { MediaBin, type ActiveUpload } from './components/MediaBin';
 import { PreviewCanvas, type PreviewCanvasHandle } from './components/PreviewCanvas';
 import { ProjectImportModal } from './components/ProjectImportModal';
 import { SettingsView } from './components/SettingsView';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { SplashIntro } from './components/SplashIntro';
 import { StudioRecorder } from './components/StudioRecorder';
 import { Timeline } from './components/Timeline';
@@ -86,8 +90,10 @@ import type {
   CustomTransitionDef,
   EncoderAvailability,
   FitMode,
+  LutRef,
   MediaAsset,
   PopupItem,
+  PreviewQuality,
   ProjectState,
   StudioMode,
   SubtitleItem,
@@ -98,6 +104,7 @@ import type {
   Track,
   TransitionType,
   VideoClip,
+  WorkspacePreset,
 } from './types';
 import { isExternalFileDrag, type TemplateDragPayload } from './utils/dnd';
 import {
@@ -214,9 +221,19 @@ export default function App() {
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
 
   const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
+  const [selectedPopupIds, setSelectedPopupIds] = useState<string[]>([]);
+  const [selectedSubtitleIds, setSelectedSubtitleIds] = useState<string[]>([]);
   const [selectedPopupId, setSelectedPopupId] = useState<string | null>(null);
   const [selectedSubtitleId, setSelectedSubtitleId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('clip');
+  const [workspace, setWorkspace] = useState<WorkspacePreset>('edit');
+  const [previewQuality, setPreviewQuality] = useState<PreviewQuality>(1);
+  const [rippleMode, setRippleMode] = useState(false);
+  const [autoCutOpen, setAutoCutOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [luts, setLuts] = useState<LutRef[]>([]);
+  const [proBusy, setProBusy] = useState(false);
+  const shuttleRateRef = useRef(1);
 
   const [pxPerSec, setPxPerSec] = useState(() => settings.workflow.defaultPxPerSec);
   const [snapping, setSnapping] = useState(() => settings.workflow.defaultSnapping);
@@ -476,12 +493,18 @@ export default function App() {
     syncPlayheadDom(playheadRef.current);
   }, [pxPerSec, syncPlayheadDom]);
 
-  // Fetch FFmpeg encoder capabilities once on boot
+  // Fetch FFmpeg encoder capabilities & saved 3D LUTs once on boot
   useEffect(() => {
     fetch('/api/capabilities')
       .then((r) => (r.ok ? r.json() : null))
       .then((caps) => {
         if (caps) setCapabilities(caps);
+      })
+      .catch(() => {});
+    fetch('/api/luts')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.luts)) setLuts(data.luts);
       })
       .catch(() => {});
   }, []);
@@ -521,20 +544,67 @@ export default function App() {
     const step = (now: number) => {
       const dt = Math.min(0.1, (now - lastTs) / 1000);
       lastTs = now;
-      const total = getProjectDuration(projectRef.current);
+      const proj = projectRef.current;
+      const total = getProjectDuration(proj);
+      const hasRange = proj.inPoint != null && proj.outPoint != null && proj.outPoint > proj.inPoint;
+      const rangeStart = hasRange ? proj.inPoint! : 0;
+      const rangeEnd = hasRange ? proj.outPoint! : total;
+      const rate = shuttleRateRef.current || 1;
 
-      if (primaryPlaybackStateRef.current === 'idle') {
-        const next = playheadRef.current + dt;
-        if (total > 0 && next >= total) {
+      if (rate !== 1 || primaryPlaybackStateRef.current === 'idle') {
+        const next = playheadRef.current + dt * rate;
+        if (rate < 0 && next <= rangeStart) {
+          playheadRef.current = rangeStart;
+          syncPlayheadDom(rangeStart);
+          shuttleRateRef.current = 1;
+          setIsPlaying(false);
+          setSeekVersion((v) => v + 1);
+          setRenderVersion((v) => v + 1);
+          return;
+        }
+        if (rangeEnd > 0 && next >= rangeEnd) {
+          if (hasRange && settingsRef.current.workflow.playbackEndBehavior === 'loop') {
+            playheadRef.current = rangeStart;
+            syncPlayheadDom(rangeStart);
+            setSeekVersion((v) => v + 1);
+            setRenderVersion((v) => v + 1);
+            raf = requestAnimationFrame(step);
+            return;
+          }
+          if (hasRange) {
+            playheadRef.current = rangeEnd;
+            syncPlayheadDom(rangeEnd);
+            shuttleRateRef.current = 1;
+            setIsPlaying(false);
+            setSeekVersion((v) => v + 1);
+            setRenderVersion((v) => v + 1);
+            return;
+          }
           handleEndReached();
           if (settingsRef.current.workflow.playbackEndBehavior === 'loop') {
             raf = requestAnimationFrame(step);
           }
           return;
         }
-        playheadRef.current = next;
-        syncPlayheadDom(next);
-      } else if (total > 0 && playheadRef.current >= total) {
+        playheadRef.current = Math.max(0, next);
+        syncPlayheadDom(playheadRef.current);
+        if (rate !== 1) {
+          setRenderVersion((v) => v + 1);
+        }
+      } else if (rangeEnd > 0 && playheadRef.current >= rangeEnd) {
+        if (hasRange) {
+          playheadRef.current = settingsRef.current.workflow.playbackEndBehavior === 'loop' ? rangeStart : rangeEnd;
+          syncPlayheadDom(playheadRef.current);
+          if (settingsRef.current.workflow.playbackEndBehavior !== 'loop') {
+            setIsPlaying(false);
+          }
+          setSeekVersion((v) => v + 1);
+          setRenderVersion((v) => v + 1);
+          if (settingsRef.current.workflow.playbackEndBehavior === 'loop') {
+            raf = requestAnimationFrame(step);
+          }
+          return;
+        }
         handleEndReached();
         if (settingsRef.current.workflow.playbackEndBehavior === 'loop') {
           raf = requestAnimationFrame(step);
@@ -563,6 +633,26 @@ export default function App() {
     setRenderVersion((v) => v + 1);
   }, []);
 
+  const handleUnifiedSelect = useCallback(
+    (next: { clipIds: string[]; popupIds: string[]; subtitleIds: string[] }) => {
+      setSelectedClipIds(next.clipIds);
+      setSelectedPopupIds(next.popupIds);
+      setSelectedSubtitleIds(next.subtitleIds);
+      setSelectedPopupId(next.popupIds[0] ?? null);
+      setSelectedSubtitleId(next.subtitleIds[0] ?? null);
+      if (next.clipIds.length > 0) {
+        const first = projectRef.current.clips.find((c) => c.id === next.clipIds[0]);
+        if (first?.kind === 'audio') setInspectorTab('audio');
+        else if (first) setInspectorTab((prev) => (prev === 'popups' || prev === 'subtitles' ? 'clip' : prev));
+      } else if (next.popupIds.length > 0) {
+        setInspectorTab('popups');
+      } else if (next.subtitleIds.length > 0) {
+        setInspectorTab('subtitles');
+      }
+    },
+    []
+  );
+
   const selectClip = useCallback((id: string, additive = false) => {
     setSelectedClipIds((prev) => {
       if (additive) {
@@ -572,8 +662,12 @@ export default function App() {
     });
     const clicked = projectRef.current.clips.find((c) => c.id === id);
     if (clicked) {
-      setSelectedPopupId(null);
-      setSelectedSubtitleId(null);
+      if (!additive) {
+        setSelectedPopupIds([]);
+        setSelectedSubtitleIds([]);
+        setSelectedPopupId(null);
+        setSelectedSubtitleId(null);
+      }
       if (clicked.kind === 'audio') {
         setInspectorTab('audio');
       } else {
@@ -1780,60 +1874,549 @@ export default function App() {
     [showToast, snapshotHistory]
   );
 
-  const duplicateSelected = useCallback(() => {
-    if (selectedClipIds.length === 0) return;
-    snapshotHistory();
-    const newIds: string[] = [];
-    setProject((prev) => {
-      const copies: TimelineClip[] = [];
-      for (const id of selectedClipIds) {
-        const orig = prev.clips.find((c) => c.id === id);
-        if (!orig) continue;
-        const copyId = `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        newIds.push(copyId);
-        copies.push({
-          ...orig,
-          id: copyId,
-          start: Math.round((orig.start + getClipDuration(orig) + 0.1) * 100) / 100,
-        });
-      }
-      return { ...prev, clips: [...prev.clips, ...copies] };
-    });
-    if (newIds.length > 0) setSelectedClipIds(newIds);
-    setRenderVersion((v) => v + 1);
-  }, [selectedClipIds, snapshotHistory]);
+  const handleUpdatePopupsBatch = useCallback(
+    (updates: Array<{ id: string; patch: Partial<PopupItem> }>) => {
+      if (updates.length === 0) return;
+      const map = new Map(updates.map((u) => [u.id, u.patch]));
+      setProject((prev) => ({
+        ...prev,
+        popups: prev.popups.map((p) => {
+          const patch = map.get(p.id);
+          return patch ? { ...p, ...patch } : p;
+        }),
+      }));
+      setRenderVersion((v) => v + 1);
+    },
+    []
+  );
 
-  const deleteSelected = useCallback(() => {
-    if (selectedClipIds.length > 0) {
-      snapshotHistory();
-      const rm = new Set(selectedClipIds);
-      setProject((prev) => ({
-        ...prev,
-        clips: prev.clips.filter((c) => !rm.has(c.id)),
-      }));
-      setSelectedClipIds([]);
-      setRenderVersion((v) => v + 1);
-    } else if (selectedPopupId) {
-      snapshotHistory();
-      setProject((prev) => ({
-        ...prev,
-        popups: prev.popups.filter((p) => p.id !== selectedPopupId),
-      }));
-      setSelectedPopupId(null);
-      setRenderVersion((v) => v + 1);
-    } else if (selectedSubtitleId) {
-      snapshotHistory();
+  const handleUpdateSubtitlesBatch = useCallback(
+    (updates: Array<{ id: string; patch: Partial<SubtitleItem> }>) => {
+      if (updates.length === 0) return;
+      const map = new Map(updates.map((u) => [u.id, u.patch]));
       setProject((prev) => ({
         ...prev,
         subtitles: {
           ...prev.subtitles,
-          items: prev.subtitles.items.filter((s) => s.id !== selectedSubtitleId),
+          items: prev.subtitles.items.map((s) => {
+            const patch = map.get(s.id);
+            return patch ? { ...s, ...patch } : s;
+          }),
         },
       }));
+      setRenderVersion((v) => v + 1);
+    },
+    []
+  );
+
+  const duplicateSelected = useCallback(() => {
+    const hasPop = selectedPopupIds.length > 0 || Boolean(selectedPopupId);
+    const hasSub = selectedSubtitleIds.length > 0 || Boolean(selectedSubtitleId);
+    if (selectedClipIds.length === 0 && !hasPop && !hasSub) return;
+    snapshotHistory();
+    const popIds = selectedPopupIds.length > 0 ? selectedPopupIds : selectedPopupId ? [selectedPopupId] : [];
+    const subIds = selectedSubtitleIds.length > 0 ? selectedSubtitleIds : selectedSubtitleId ? [selectedSubtitleId] : [];
+    const newClipIds: string[] = [];
+    const newPopIds: string[] = [];
+    const newSubIds: string[] = [];
+    setProject((prev) => {
+      const clipCopies: TimelineClip[] = [];
+      for (const id of selectedClipIds) {
+        const orig = prev.clips.find((c) => c.id === id);
+        if (!orig) continue;
+        const copyId = `c_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        newClipIds.push(copyId);
+        clipCopies.push({
+          ...orig,
+          id: copyId,
+          groupId: undefined,
+          start: Math.round((orig.start + getClipDuration(orig) + 0.1) * 100) / 100,
+        });
+      }
+      const popCopies: PopupItem[] = [];
+      for (const id of popIds) {
+        const orig = prev.popups.find((p) => p.id === id);
+        if (!orig) continue;
+        const dur = Math.max(0.3, orig.end - orig.start);
+        const copyId = `pop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        newPopIds.push(copyId);
+        popCopies.push({
+          ...orig,
+          id: copyId,
+          groupId: undefined,
+          start: Math.round((orig.end + 0.1) * 100) / 100,
+          end: Math.round((orig.end + 0.1 + dur) * 100) / 100,
+        });
+      }
+      const subCopies: SubtitleItem[] = [];
+      for (const id of subIds) {
+        const orig = prev.subtitles.items.find((s) => s.id === id);
+        if (!orig) continue;
+        const dur = Math.max(0.3, orig.end - orig.start);
+        const copyId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        newSubIds.push(copyId);
+        subCopies.push({
+          ...orig,
+          id: copyId,
+          groupId: undefined,
+          start: Math.round((orig.end + 0.1) * 100) / 100,
+          end: Math.round((orig.end + 0.1 + dur) * 100) / 100,
+        });
+      }
+      return {
+        ...prev,
+        clips: [...prev.clips, ...clipCopies],
+        popups: [...prev.popups, ...popCopies],
+        subtitles: { ...prev.subtitles, items: [...prev.subtitles.items, ...subCopies] },
+      };
+    });
+    handleUnifiedSelect({ clipIds: newClipIds, popupIds: newPopIds, subtitleIds: newSubIds });
+    setRenderVersion((v) => v + 1);
+  }, [handleUnifiedSelect, selectedClipIds, selectedPopupId, selectedPopupIds, selectedSubtitleId, selectedSubtitleIds, snapshotHistory]);
+
+  const deleteSelected = useCallback(
+    (explicitRipple?: boolean) => {
+      const popIds = selectedPopupIds.length > 0 ? selectedPopupIds : selectedPopupId ? [selectedPopupId] : [];
+      const subIds = selectedSubtitleIds.length > 0 ? selectedSubtitleIds : selectedSubtitleId ? [selectedSubtitleId] : [];
+      if (selectedClipIds.length === 0 && popIds.length === 0 && subIds.length === 0) return;
+
+      const doRipple = explicitRipple ?? rippleMode;
+      snapshotHistory();
+      const rmClips = new Set(selectedClipIds);
+      const rmPops = new Set(popIds);
+      const rmSubs = new Set(subIds);
+
+      setProject((prev) => {
+        let nextClips = prev.clips.filter((c) => !rmClips.has(c.id));
+        if (doRipple && rmClips.size > 0) {
+          // Close gaps left by deleted clips per track
+          const removedByTrack = new Map<string, Array<{ start: number; dur: number }>>();
+          for (const c of prev.clips) {
+            if (!rmClips.has(c.id)) continue;
+            const list = removedByTrack.get(c.trackId) ?? [];
+            list.push({ start: c.start, dur: getClipDuration(c) });
+            removedByTrack.set(c.trackId, list);
+          }
+          nextClips = nextClips.map((c) => {
+            const gaps = removedByTrack.get(c.trackId);
+            if (!gaps) return c;
+            const shift = gaps
+              .filter((g) => g.start < c.start)
+              .reduce((acc, g) => acc + g.dur, 0);
+            if (shift <= 0) return c;
+            return { ...c, start: Math.max(0, Math.round((c.start - shift) * 100) / 100) };
+          });
+        }
+        return {
+          ...prev,
+          clips: nextClips,
+          popups: prev.popups.filter((p) => !rmPops.has(p.id)),
+          subtitles: {
+            ...prev.subtitles,
+            items: prev.subtitles.items.filter((s) => !rmSubs.has(s.id)),
+          },
+        };
+      });
+      setSelectedClipIds([]);
+      setSelectedPopupIds([]);
+      setSelectedSubtitleIds([]);
+      setSelectedPopupId(null);
       setSelectedSubtitleId(null);
       setRenderVersion((v) => v + 1);
+      if (doRipple && rmClips.size > 0) {
+        showToast('Ripple gelöscht – Lücke geschlossen.');
+      }
+    },
+    [rippleMode, selectedClipIds, selectedPopupId, selectedPopupIds, selectedSubtitleId, selectedSubtitleIds, showToast, snapshotHistory]
+  );
+
+  const handleGroupSelected = useCallback(() => {
+    const popIds = selectedPopupIds.length > 0 ? selectedPopupIds : selectedPopupId ? [selectedPopupId] : [];
+    const subIds = selectedSubtitleIds.length > 0 ? selectedSubtitleIds : selectedSubtitleId ? [selectedSubtitleId] : [];
+    const total = selectedClipIds.length + popIds.length + subIds.length;
+    if (total < 2) {
+      showToast('Mindestens 2 Elemente auswählen zum Gruppieren.', 'info');
+      return;
     }
-  }, [selectedClipIds, selectedPopupId, selectedSubtitleId, snapshotHistory]);
+    const gid = `grp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const cSet = new Set(selectedClipIds);
+    const pSet = new Set(popIds);
+    const sSet = new Set(subIds);
+    snapshotHistory();
+    setProject((prev) => ({
+      ...prev,
+      clips: prev.clips.map((c) => (cSet.has(c.id) ? { ...c, groupId: gid } : c)),
+      popups: prev.popups.map((p) => (pSet.has(p.id) ? { ...p, groupId: gid } : p)),
+      subtitles: {
+        ...prev.subtitles,
+        items: prev.subtitles.items.map((s) => (sSet.has(s.id) ? { ...s, groupId: gid } : s)),
+      },
+    }));
+    showToast(`${total} Elemente gruppiert.`);
+  }, [selectedClipIds, selectedPopupId, selectedPopupIds, selectedSubtitleId, selectedSubtitleIds, showToast, snapshotHistory]);
+
+  const handleUngroupSelected = useCallback(() => {
+    const popIds = selectedPopupIds.length > 0 ? selectedPopupIds : selectedPopupId ? [selectedPopupId] : [];
+    const subIds = selectedSubtitleIds.length > 0 ? selectedSubtitleIds : selectedSubtitleId ? [selectedSubtitleId] : [];
+    const cSet = new Set(selectedClipIds);
+    const pSet = new Set(popIds);
+    const sSet = new Set(subIds);
+    const gids = new Set<string>();
+    const proj = projectRef.current;
+    proj.clips.forEach((c) => { if (cSet.has(c.id) && c.groupId) gids.add(c.groupId); });
+    proj.popups.forEach((p) => { if (pSet.has(p.id) && p.groupId) gids.add(p.groupId); });
+    proj.subtitles.items.forEach((s) => { if (sSet.has(s.id) && s.groupId) gids.add(s.groupId); });
+    if (gids.size === 0) return;
+    snapshotHistory();
+    setProject((prev) => ({
+      ...prev,
+      clips: prev.clips.map((c) => (c.groupId && gids.has(c.groupId) ? { ...c, groupId: undefined } : c)),
+      popups: prev.popups.map((p) => (p.groupId && gids.has(p.groupId) ? { ...p, groupId: undefined } : p)),
+      subtitles: {
+        ...prev.subtitles,
+        items: prev.subtitles.items.map((s) => (s.groupId && gids.has(s.groupId) ? { ...s, groupId: undefined } : s)),
+      },
+    }));
+    showToast('Gruppe gelöst.');
+  }, [selectedClipIds, selectedPopupId, selectedPopupIds, selectedSubtitleId, selectedSubtitleIds, showToast, snapshotHistory]);
+
+  const handleSetInOut = useCallback(
+    (action: 'in' | 'out' | 'clear') => {
+      const t = Math.round(playheadRef.current * 100) / 100;
+      if (action === 'clear') {
+        setProject((prev) => ({ ...prev, inPoint: undefined, outPoint: undefined }));
+        showToast('In/Out-Bereich entfernt.');
+        return;
+      }
+      if (action === 'in') {
+        setProject((prev) => ({
+          ...prev,
+          inPoint: t,
+          outPoint: prev.outPoint != null && prev.outPoint <= t ? undefined : prev.outPoint,
+        }));
+        showToast(`In-Punkt bei ${formatTimecode(t)} gesetzt.`);
+      } else {
+        setProject((prev) => ({
+          ...prev,
+          outPoint: t,
+          inPoint: prev.inPoint != null && prev.inPoint >= t ? undefined : prev.inPoint,
+        }));
+        showToast(`Out-Punkt bei ${formatTimecode(t)} gesetzt.`);
+      }
+    },
+    [showToast]
+  );
+
+  const handleCheckAvailability = useCallback(async () => {
+    const mediaList = projectRef.current.media;
+    if (mediaList.length === 0) return;
+    try {
+      const res = await fetch('/api/media/check-availability', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          serverFiles: mediaList.map((m) => m.serverFile).filter(Boolean),
+        }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { status?: Record<string, boolean> };
+      const statusMap = data.status ?? {};
+      let missingCount = 0;
+      setProject((prev) => ({
+        ...prev,
+        media: prev.media.map((m) => {
+          const isMissing = Boolean(m.serverFile && statusMap[m.serverFile] === false);
+          if (isMissing) missingCount++;
+          return { ...m, offline: isMissing };
+        }),
+      }));
+      if (missingCount > 0) {
+        showToast(`${missingCount} Mediendatei(en) fehlen – bitte neu verknüpfen.`, 'error');
+      } else {
+        showToast('Alle Mediendateien sind verfügbar.');
+      }
+    } catch {
+      // silent
+    }
+  }, [showToast]);
+
+  const handleRelinkMedia = useCallback(
+    async (asset: MediaAsset, file: File) => {
+      try {
+        showToast(`Verknüpfe „${asset.name}“ neu…`);
+        const uploaded = await uploadFileInChunks(file, () => {});
+        setProject((prev) => ({
+          ...prev,
+          media: prev.media.map((m) =>
+            m.id === asset.id
+              ? {
+                  ...m,
+                  name: uploaded.name || m.name,
+                  url: uploaded.url,
+                  serverFile: uploaded.serverFile,
+                  thumbnailUrl: uploaded.thumbnailUrl ?? m.thumbnailUrl,
+                  width: uploaded.width || m.width,
+                  height: uploaded.height || m.height,
+                  duration: uploaded.duration || m.duration,
+                  size: uploaded.size || m.size,
+                  hasAudio: uploaded.hasAudio,
+                  offline: false,
+                }
+              : m
+          ),
+        }));
+        setRenderVersion((v) => v + 1);
+        showToast(`„${asset.name}“ erfolgreich neu verknüpft.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Neuverknüpfung fehlgeschlagen.', 'error');
+      }
+    },
+    [showToast]
+  );
+
+  const handleAddAdjustmentLayer = useCallback(() => {
+    snapshotHistory();
+    const start = Math.round(playheadRef.current * 100) / 100;
+    const videoTracks = projectRef.current.tracks
+      .filter((t) => t.kind === 'video')
+      .sort((a, b) => b.order - a.order);
+    const targetTrack = videoTracks.find((t) => !t.locked) ?? videoTracks[0];
+    if (!targetTrack) return;
+    const adj: VideoClip = {
+      id: `adj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      mediaId: '',
+      trackId: targetTrack.id,
+      name: 'Einstellungsebene',
+      kind: 'video',
+      isAdjustmentLayer: true,
+      start,
+      trimStart: 0,
+      trimEnd: 5,
+      speed: 1,
+      volume: 0,
+      muted: true,
+      fadeInSec: 0,
+      fadeOutSec: 0,
+      xPct: 50,
+      yPct: 50,
+      scale: 1,
+      rotation: 0,
+      opacity: 1,
+      transitionIn: 'none',
+      transitionDuration: 0.5,
+      animIn: 'none',
+      animOut: 'none',
+      animDuration: 0.4,
+      colorPreset: 'none',
+      brightness: 0,
+      contrast: 1,
+      saturation: 1,
+      sharpness: 0,
+      vignette: 0,
+      blur: 0,
+      hue: 0,
+      sepia: 0,
+      flipH: false,
+      flipV: false,
+      invert: false,
+    };
+    setProject((prev) => ({ ...prev, clips: [...prev.clips, adj] }));
+    handleUnifiedSelect({ clipIds: [adj.id], popupIds: [], subtitleIds: [] });
+    setInspectorTab('color');
+    setRenderVersion((v) => v + 1);
+    showToast('Einstellungsebene eingefügt – Farbe & LUTs gelten für alle Spuren darunter.');
+  }, [handleUnifiedSelect, showToast, snapshotHistory]);
+
+  const handleUploadLut = useCallback(
+    async (file: File) => {
+      try {
+        const content = await file.text();
+        const res = await fetch('/api/luts/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: file.name, content }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'LUT-Import fehlgeschlagen.');
+        const lut = data.lut as LutRef;
+        setLuts((prev) => [lut, ...prev.filter((l) => l.serverFile !== lut.serverFile)]);
+        setProject((prev) => ({
+          ...prev,
+          luts: [lut, ...(prev.luts ?? []).filter((l) => l.serverFile !== lut.serverFile)],
+        }));
+        const cid = selectedClipIds[0];
+        if (cid) {
+          updateClip(cid, { lut: { ...lut, intensity: 1 } } as Partial<TimelineClip>, true);
+        }
+        showToast(`3D LUT „${lut.name}“ importiert.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'LUT-Import fehlgeschlagen.', 'error');
+      }
+    },
+    [selectedClipIds, showToast, updateClip]
+  );
+
+  const handleFreezeFrame = useCallback(
+    async (clipId: string) => {
+      const clip = projectRef.current.clips.find((c): c is VideoClip => c.id === clipId && c.kind === 'video');
+      if (!clip || clip.isAdjustmentLayer) return;
+      const asset = projectRef.current.media.find((m) => m.id === clip.mediaId);
+      if (!asset?.serverFile) return;
+      const relT = Math.max(0, Math.min(getClipDuration(clip), playheadRef.current - clip.start));
+      const sourceTime = clip.trimStart + relT * (clip.speed || 1);
+      setProBusy(true);
+      try {
+        const res = await fetch('/api/media/freeze-frame', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serverFile: asset.serverFile, timeSec: sourceTime, name: `${clip.name} (Standbild)` }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Standbild fehlgeschlagen.');
+        const newAsset = (data.asset ?? data) as MediaAsset;
+        snapshotHistory();
+        const freezeClip = makeVideoClip(newAsset, clip.trackId, playheadRef.current, false);
+        freezeClip.isFreezeFrame = true;
+        freezeClip.trimEnd = 3;
+        freezeClip.xPct = clip.xPct;
+        freezeClip.yPct = clip.yPct;
+        freezeClip.scale = clip.scale;
+        freezeClip.rotation = clip.rotation;
+        setProject((prev) => ({
+          ...prev,
+          media: [...prev.media, newAsset],
+          clips: [...prev.clips, freezeClip],
+        }));
+        handleUnifiedSelect({ clipIds: [freezeClip.id], popupIds: [], subtitleIds: [] });
+        setRenderVersion((v) => v + 1);
+        showToast('Standbild (3s) am Playhead eingefügt.');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Standbild fehlgeschlagen.', 'error');
+      } finally {
+        setProBusy(false);
+      }
+    },
+    [handleUnifiedSelect, showToast, snapshotHistory]
+  );
+
+  const handleReverseClip = useCallback(
+    async (clipId: string) => {
+      const clip = projectRef.current.clips.find((c): c is VideoClip => c.id === clipId && c.kind === 'video');
+      if (!clip || clip.isAdjustmentLayer) return;
+      const asset = projectRef.current.media.find((m) => m.id === clip.mediaId);
+      if (!asset?.serverFile) return;
+      setProBusy(true);
+      showToast('Berechne Rückwärts-Video mit FFmpeg…');
+      try {
+        const res = await fetch(`/api/media/${encodeURIComponent(asset.serverFile)}/reverse`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            trimStart: clip.trimStart,
+            trimEnd: clip.trimEnd,
+            name: clip.name,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Reverse fehlgeschlagen.');
+        const newAsset = (data.asset ?? data) as MediaAsset;
+        snapshotHistory();
+        setProject((prev) => ({
+          ...prev,
+          media: [...prev.media, newAsset],
+          clips: prev.clips.map((c) =>
+            c.id === clip.id
+              ? ({
+                  ...c,
+                  mediaId: newAsset.id,
+                  trimStart: 0,
+                  trimEnd: Math.max(0.2, newAsset.duration),
+                  isReversed: true,
+                } as VideoClip)
+              : c
+          ),
+        }));
+        setRenderVersion((v) => v + 1);
+        showToast('Clip wird jetzt rückwärts abgespielt.');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Reverse fehlgeschlagen.', 'error');
+      } finally {
+        setProBusy(false);
+      }
+    },
+    [showToast, snapshotHistory]
+  );
+
+  const handleStabilizeClip = useCallback(
+    async (clipId: string) => {
+      const clip = projectRef.current.clips.find((c): c is VideoClip => c.id === clipId && c.kind === 'video');
+      if (!clip || clip.isAdjustmentLayer) return;
+      const asset = projectRef.current.media.find((m) => m.id === clip.mediaId);
+      if (!asset?.serverFile) return;
+      setProBusy(true);
+      showToast('Stabilisiere Video (kann einen Moment dauern)…');
+      try {
+        const res = await fetch(`/api/media/${encodeURIComponent(asset.serverFile)}/stabilize`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ smoothing: 18, name: clip.name }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Stabilisierung fehlgeschlagen.');
+        const newAsset = (data.asset ?? data) as MediaAsset;
+        snapshotHistory();
+        setProject((prev) => ({
+          ...prev,
+          media: [...prev.media, newAsset],
+          clips: prev.clips.map((c) =>
+            c.id === clip.id
+              ? ({ ...c, mediaId: newAsset.id, stabilizedFrom: asset.id } as VideoClip)
+              : c
+          ),
+        }));
+        setRenderVersion((v) => v + 1);
+        showToast('Video erfolgreich stabilisiert.');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Stabilisierung fehlgeschlagen.', 'error');
+      } finally {
+        setProBusy(false);
+      }
+    },
+    [showToast, snapshotHistory]
+  );
+
+  const handleApplyAutoCut = useCallback(
+    (result: { clips: TimelineClip[]; markers?: TimelineMarker[]; summary: string }) => {
+      snapshotHistory();
+      setProject((prev) => ({
+        ...prev,
+        clips: result.clips,
+        markers: result.markers ?? prev.markers,
+      }));
+      setRenderVersion((v) => v + 1);
+      showToast(result.summary);
+    },
+    [showToast, snapshotHistory]
+  );
+
+  const applyWorkspacePreset = useCallback((preset: WorkspacePreset) => {
+    setWorkspace(preset);
+    if (studioMode !== 'cut') setStudioMode('cut');
+    if (preset === 'edit') {
+      setSettings((prev) => ({ ...prev, layout: { ...prev.layout, showMedia: true, showInspector: true, showTimeline: true } }));
+      setInspectorTab('clip');
+    } else if (preset === 'color') {
+      setSettings((prev) => ({ ...prev, layout: { ...prev.layout, showMedia: false, showInspector: true, showTimeline: true } }));
+      setInspectorTab('color');
+    } else if (preset === 'audio') {
+      setSettings((prev) => ({ ...prev, layout: { ...prev.layout, showMedia: false, showInspector: true, showTimeline: true } }));
+      setInspectorTab('audio');
+      setMixerOpen(true);
+    } else if (preset === 'effects') {
+      setSettings((prev) => ({ ...prev, layout: { ...prev.layout, showMedia: true, showInspector: true, showTimeline: true } }));
+      setInspectorTab('fx');
+    }
+  }, [studioMode]);
 
   const toggleFade = useCallback(
     (clipId: string) => {
@@ -2429,9 +3012,67 @@ export default function App() {
         return under?.id ?? null;
       };
 
+      // Pro Shortcuts: ?, J/K/L Shuttle, I/O/Alt+X, Ctrl+G / Ctrl+Shift+G, Shift+Del
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setShortcutsOpen((o) => !o);
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'j' || e.key === 'J')) {
+        e.preventDefault();
+        const cur = shuttleRateRef.current;
+        const next = cur <= -4 ? -4 : cur <= -2 ? -4 : cur <= -1 ? -2 : -1;
+        shuttleRateRef.current = next;
+        setIsPlaying(true);
+        showToast(`Shuttle ${next}x`);
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'k' || e.key === 'K')) {
+        e.preventDefault();
+        shuttleRateRef.current = 1;
+        setIsPlaying(false);
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'l' || e.key === 'L')) {
+        e.preventDefault();
+        const cur = shuttleRateRef.current;
+        const next = !isPlaying ? 1 : cur >= 4 ? 4 : cur >= 2 ? 4 : 2;
+        shuttleRateRef.current = next;
+        setIsPlaying(true);
+        showToast(`Shuttle ${next}x`);
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'i' || e.key === 'I')) {
+        e.preventDefault();
+        handleSetInOut('in');
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'o' || e.key === 'O')) {
+        e.preventDefault();
+        handleSetInOut('out');
+        return;
+      }
+      if (e.altKey && (e.key === 'x' || e.key === 'X')) {
+        e.preventDefault();
+        handleSetInOut('clear');
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'g' || e.key === 'G')) {
+        e.preventDefault();
+        if (e.shiftKey) handleUngroupSelected();
+        else handleGroupSelected();
+        return;
+      }
+      if (e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault();
+        deleteSelected(true);
+        return;
+      }
+
       // Wiedergabe
       if (matchesHotkey(e, hk.playPause)) {
         e.preventDefault();
+        shuttleRateRef.current = 1;
         setIsPlaying((p) => !p);
       } else if (matchesHotkey(e, hk.stepBack)) {
         e.preventDefault();
@@ -2474,9 +3115,12 @@ export default function App() {
         undo();
       } else if (matchesHotkey(e, hk.selectAll)) {
         e.preventDefault();
-        const allIds = projectRef.current.clips.map((c) => c.id);
-        setSelectedClipIds(allIds);
-        if (allIds.length > 0) showToast(`${allIds.length} Clips ausgewählt.`);
+        const allClips = projectRef.current.clips.map((c) => c.id);
+        const allPops = projectRef.current.popups.map((p) => p.id);
+        const allSubs = projectRef.current.subtitles.items.map((s) => s.id);
+        handleUnifiedSelect({ clipIds: allClips, popupIds: allPops, subtitleIds: allSubs });
+        const n = allClips.length + allPops.length + allSubs.length;
+        if (n > 0) showToast(`${n} Elemente ausgewählt.`);
       } else if (matchesHotkey(e, hk.detachAudio)) {
         e.preventDefault();
         const cid = getActiveClipId('video');
@@ -2615,8 +3259,13 @@ export default function App() {
     duplicateSelected,
     handleAddMarker,
     handleCaptureScreenshot,
+    handleGroupSelected,
     handleQuickSaveLocal,
     handleSaveProjectArchive,
+    handleSetInOut,
+    handleUngroupSelected,
+    handleUnifiedSelect,
+    isPlaying,
     resetTransform,
     seekTo,
     selectedClipIds,
@@ -3025,6 +3674,29 @@ export default function App() {
           </button>
         ) : (
           <>
+            {/* Workspace Presets */}
+            <div className="hidden xl:flex items-center gap-0.5 rounded-lg bg-white/[0.03] p-0.5">
+              {([
+                ['edit', 'Schnitt'],
+                ['color', 'Farbe'],
+                ['audio', 'Audio'],
+                ['effects', 'Effekte'],
+              ] as Array<[WorkspacePreset, string]>).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => applyWorkspacePreset(id)}
+                  className={`rounded-md px-2 py-1 text-[10px] font-semibold transition-colors cursor-pointer ${
+                    workspace === id
+                      ? 'bg-[var(--qc-accent)]/25 text-[var(--qc-accent)]'
+                      : 'text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
             {/* Aspect Ratio */}
             <select
               value={project.aspectRatio}
@@ -3153,6 +3825,9 @@ export default function App() {
             onDeleteProxy={handleDeleteProxy}
             onOpenEffectCreator={() => switchStudioMode('effects')}
             onOpenTransitionCreator={() => switchStudioMode('transitions')}
+            onAddAdjustmentLayer={handleAddAdjustmentLayer}
+            onRelinkMedia={(asset, file) => void handleRelinkMedia(asset, file)}
+            onCheckAvailability={() => void handleCheckAvailability()}
           />
         </div>
       );
@@ -3238,6 +3913,12 @@ export default function App() {
             onSelectPopup={setSelectedPopupId}
             onSelectSubtitle={setSelectedSubtitleId}
             customEffects={allEffects}
+            luts={luts}
+            proBusy={proBusy}
+            onUploadLut={(f) => void handleUploadLut(f)}
+            onFreezeFrame={(id) => void handleFreezeFrame(id)}
+            onReverseClip={(id) => void handleReverseClip(id)}
+            onStabilizeClip={(id) => void handleStabilizeClip(id)}
             onOpenCropZoom={(id) => setCropZoomClipId(id)}
             onOpenEffectCreator={() => switchStudioMode('effects')}
           />
@@ -3277,6 +3958,7 @@ export default function App() {
             renderVersion={renderVersion}
             seekVersion={seekVersion}
             renderEngine={settings.workflow.renderEngine}
+            previewQuality={previewQuality}
             isFullscreen={isPreviewFullscreen}
             onToggleFullscreen={togglePreviewFullscreen}
             customEffects={allEffects}
@@ -3354,6 +4036,43 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <div className="hidden sm:flex items-center gap-0.5 rounded-lg bg-white/[0.04] p-0.5" title="Vorschau-Qualität">
+                {([
+                  [1, 'Voll'],
+                  [0.5, '1/2'],
+                  [0.25, '1/4'],
+                ] as Array<[PreviewQuality, string]>).map(([q, label]) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => setPreviewQuality(q)}
+                    className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold cursor-pointer ${
+                      previewQuality === q
+                        ? 'bg-[var(--qc-accent)]/25 text-[var(--qc-accent)]'
+                        : 'text-zinc-500 hover:text-zinc-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setAutoCutOpen(true)}
+                className="studio-btn flex h-8 items-center gap-1 rounded-lg px-2 text-[10px] font-semibold text-amber-200 cursor-pointer"
+                title="Auto-Schnitt-Studio öffnen"
+              >
+                <Wand2 className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Auto-Schnitt</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(true)}
+                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg text-zinc-300 cursor-pointer"
+                title="Tastenkürzel (?)"
+              >
+                <Keyboard className="h-3.5 w-3.5" />
+              </button>
               <button
                 type="button"
                 onClick={() => void handleCaptureScreenshot()}
@@ -3427,26 +4146,35 @@ export default function App() {
         selectedClipIds={selectedClipIds}
         selectedPopupId={selectedPopupId}
         selectedSubtitleId={selectedSubtitleId}
+        selectedPopupIds={selectedPopupIds}
+        selectedSubtitleIds={selectedSubtitleIds}
         onSelectClip={selectClip}
+        onSelectUnified={handleUnifiedSelect}
         onSelectPopup={(id) => {
           setSelectedPopupId(id);
+          setSelectedPopupIds(id ? [id] : []);
           if (id) {
             setSelectedClipIds([]);
             setSelectedSubtitleId(null);
+            setSelectedSubtitleIds([]);
             setInspectorTab('popups');
           }
         }}
         onSelectSubtitle={(id) => {
           setSelectedSubtitleId(id);
+          setSelectedSubtitleIds(id ? [id] : []);
           if (id) {
             setSelectedClipIds([]);
             setSelectedPopupId(null);
+            setSelectedPopupIds([]);
             setInspectorTab('subtitles');
           }
         }}
         onSeek={seekTo}
         onSnapshotHistory={snapshotHistory}
         onUpdateClipsBatch={updateClipsBatch}
+        onUpdatePopupsBatch={handleUpdatePopupsBatch}
+        onUpdateSubtitlesBatch={handleUpdateSubtitlesBatch}
         onUpdatePopup={(id, patch, rec) => {
           if (rec) snapshotHistory();
           setProject((prev) => ({
@@ -3462,6 +4190,7 @@ export default function App() {
             popups: prev.popups.filter((p) => p.id !== id),
           }));
           if (selectedPopupId === id) setSelectedPopupId(null);
+          setSelectedPopupIds((prev) => prev.filter((x) => x !== id));
           setRenderVersion((v) => v + 1);
         }}
         onUpdateTrack={updateTrack}
@@ -3471,7 +4200,7 @@ export default function App() {
         onSplitAtPlayhead={splitAtPlayhead}
         onDetachAudio={detachAudio}
         onDuplicateSelected={duplicateSelected}
-        onDeleteSelected={deleteSelected}
+        onDeleteSelected={() => deleteSelected()}
         onToggleFade={toggleFade}
         onResetTransform={resetTransform}
         onUpdateSubtitleItem={(id, patch) => {
@@ -3498,6 +4227,17 @@ export default function App() {
         onUpdateMarker={handleUpdateMarker}
         onDeleteMarker={handleDeleteMarker}
         onOpenCropZoom={(clipId) => setCropZoomClipId(clipId)}
+        rippleMode={rippleMode}
+        onToggleRippleMode={() => setRippleMode((r) => !r)}
+        onRippleDelete={() => deleteSelected(true)}
+        onGroupSelected={handleGroupSelected}
+        onUngroupSelected={handleUngroupSelected}
+        onSetInOut={handleSetInOut}
+        onFreezeFrame={(id) => void handleFreezeFrame(id)}
+        onReverseClip={(id) => void handleReverseClip(id)}
+        onStabilizeClip={(id) => void handleStabilizeClip(id)}
+        onOpenAutoCut={() => setAutoCutOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
       />
         {!mixerOpen && (
           <div className="pointer-events-none absolute bottom-2.5 right-2.5 z-40">
@@ -3735,6 +4475,19 @@ export default function App() {
             onClose={() => setRecorderOpen(false)}
           />
         )}
+
+        <AutoCutModal
+          open={autoCutOpen}
+          onClose={() => setAutoCutOpen(false)}
+          project={project}
+          selectedClipIds={selectedClipIds}
+          onApplyAutoCut={handleApplyAutoCut}
+        />
+
+        <ShortcutsModal
+          open={shortcutsOpen}
+          onClose={() => setShortcutsOpen(false)}
+        />
 
         {/* Soft Floating Toast */}
         {toast && (

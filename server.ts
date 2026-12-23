@@ -26,6 +26,7 @@ import {
 import { buildRenderCommand } from './server/renderPipeline';
 import { streamProjectArchive, unpackProjectArchive } from './server/projectArchive';
 import { importExternalProject } from './server/importers';
+import { registerProToolRoutes } from './server/proTools';
 
 ensureDataDirs();
 
@@ -142,6 +143,8 @@ app.use((req, res, next) => {
   }
   express.json({ limit: '36mb' })(req, res, next);
 });
+
+registerProToolRoutes(app);
 
 // ---- Capabilities & Health ----
 app.get('/api/capabilities', async (_req: Request, res: Response) => {
