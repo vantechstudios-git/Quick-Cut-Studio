@@ -31,8 +31,22 @@ ensureDataDirs();
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
-const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8 MiB
-const MAX_UPLOAD_BYTES = 16 * 1024 * 1024 * 1024; // 16 GiB
+const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8 MiB (proxy-safe for Web & Tauri)
+const MAX_UPLOAD_BYTES = Number.MAX_SAFE_INTEGER; // Praktisch unbegrenzt (nur freier Speicherplatz limitiert)
+
+function getFreeDiskBytes(targetDir: string): number | null {
+  try {
+    if (typeof fs.statfsSync !== 'function') return null;
+    const stats = fs.statfsSync(targetDir);
+    return Number(stats.bavail) * Number(stats.bsize);
+  } catch {
+    return null;
+  }
+}
+
+function formatGiB(bytes: number): string {
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
+}
 
 interface UploadSession {
   id: string;
@@ -139,18 +153,21 @@ app.get('/api/capabilities', async (_req: Request, res: Response) => {
   }
 });
 
-// ---- Chunked Uploads (bis 16 GiB in 8-MiB-Chunks) ----
+// ---- Chunked Uploads (unbegrenzte Dateigröße in 8-MiB-Chunks, begrenzt nur durch freien Speicherplatz) ----
 app.post('/api/uploads/init', (req: Request, res: Response) => {
   const { filename, size, mimeType } = req.body ?? {};
   const originalName = typeof filename === 'string' ? filename.trim() : '';
   const expectedSize = Number(size);
 
-  if (!originalName || !Number.isFinite(expectedSize) || expectedSize <= 0) {
+  if (!originalName || !Number.isSafeInteger(expectedSize) || expectedSize <= 0) {
     res.status(400).json({ error: 'Ungültige Dateidaten für Upload.' });
     return;
   }
-  if (expectedSize > MAX_UPLOAD_BYTES) {
-    res.status(413).json({ error: 'Datei überschreitet das Limit von 16 GiB.' });
+  const freeBytes = getFreeDiskBytes(UPLOADS_DIR);
+  if (freeBytes !== null && expectedSize > freeBytes) {
+    res.status(507).json({
+      error: `Nicht genügend freier Speicherplatz (${formatGiB(freeBytes)} frei, benötigt ${formatGiB(expectedSize)}).`,
+    });
     return;
   }
 
@@ -208,7 +225,7 @@ app.put('/api/uploads/:uploadId/chunk', (req: Request, res: Response) => {
   }
 
   const offset = chunkIndex * session.chunkSize;
-  if (offset > MAX_UPLOAD_BYTES) {
+  if (!Number.isSafeInteger(offset) || offset < 0) {
     res.status(413).json({ error: 'Chunk-Offset außerhalb des erlaubten Bereichs.' });
     return;
   }
@@ -663,15 +680,27 @@ app.post('/api/demo/generate', async (_req: Request, res: Response) => {
     );
 
     // Copy bundled Seal / Seerobben clip into MEDIA_DIR so preview & FFmpeg export work seamlessly
-    const sealSrc = path.resolve(process.cwd(), 'public', 'assets', 'aistudio', 'schnittstudio_export_aacc5cde.mp4');
-    if (fs.existsSync(sealSrc)) {
-      const sealFile = 'epic_v2_seals.mp4';
-      const sealThumb = 'epic_v2_seals.jpg';
-      const sealTarget = resolveInside(MEDIA_DIR, sealFile)!;
+    // Check dist/ and QUICKCUT_DIST_DIR too because exported Tauri/production builds don't ship public/.
+    const sealFile = 'epic_v2_seals.mp4';
+    const sealThumb = 'epic_v2_seals.jpg';
+    const sealTarget = resolveInside(MEDIA_DIR, sealFile)!;
+    const sealRelParts = ['assets', 'aistudio', 'schnittstudio_export_aacc5cde.mp4'] as const;
+    const sealCandidates = [
+      ...(process.env.QUICKCUT_DIST_DIR
+        ? [path.resolve(process.env.QUICKCUT_DIST_DIR, ...sealRelParts)]
+        : []),
+      path.resolve(process.cwd(), 'dist', ...sealRelParts),
+      path.resolve(process.cwd(), 'resources', 'dist', ...sealRelParts),
+      path.resolve(process.cwd(), 'public', ...sealRelParts),
+    ];
+    const sealSrc = sealCandidates.find((p) => fs.existsSync(p));
+    if (sealSrc) {
       const srcStat = fs.statSync(sealSrc);
       if (!fs.existsSync(sealTarget) || fs.statSync(sealTarget).size !== srcStat.size) {
         fs.copyFileSync(sealSrc, sealTarget);
       }
+    }
+    if (fs.existsSync(sealTarget)) {
       const probe = await probeMedia(sealTarget);
       const stat = fs.statSync(sealTarget);
       const tp = resolveInside(THUMBS_DIR, sealThumb)!;
@@ -692,6 +721,12 @@ app.post('/api/demo/generate', async (_req: Request, res: Response) => {
         serverFile: sealFile,
         thumbnailUrl: fs.existsSync(tp) ? `/api/thumbs/${sealThumb}` : undefined,
       });
+    } else {
+      console.warn(
+        '[Quick Cut] Seehund-Demo-Video nicht gefunden (gesucht in:',
+        sealCandidates.join(', '),
+        ').'
+      );
     }
 
     res.json({ assets });
@@ -1166,7 +1201,7 @@ app.put('/api/project/import', (req: Request, res: Response) => {
       ws.destroy();
       cleanup();
       if (!res.headersSent) {
-        res.status(413).json({ error: 'Projektarchiv überschreitet 16 GiB.' });
+        res.status(413).json({ error: 'Projektarchiv überschreitet den unterstützten Adressbereich.' });
       }
       return;
     }
@@ -1211,7 +1246,7 @@ app.put('/api/project/import', (req: Request, res: Response) => {
 
 // ---- Externer Projekt-Import: Filmora (.wfp, .wfpbundle, .wve, .xml, .json) & Camtasia (.tscproj, .camproj, .cmproj) ----
 app.put('/api/project/import-external', (req: Request, res: Response) => {
-  const MAX_EXTERNAL_IMPORT_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+  const MAX_EXTERNAL_IMPORT_BYTES = MAX_UPLOAD_BYTES;
   const rawName = typeof req.query.filename === 'string' ? req.query.filename : 'projekt';
   const safeOriginalName = sanitizeBaseName(rawName);
   const ext = path.extname(safeOriginalName).toLowerCase();
@@ -1267,7 +1302,7 @@ app.put('/api/project/import-external', (req: Request, res: Response) => {
       ws.destroy();
       cleanup();
       if (!res.headersSent) {
-        res.status(413).json({ error: 'Projektdatei überschreitet das Limit von 2 GiB.' });
+        res.status(413).json({ error: 'Projektdatei überschreitet den unterstützten Adressbereich.' });
       }
       return;
     }
@@ -1584,9 +1619,14 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Quick Cut Server läuft auf Port ${PORT}`);
   });
+  // Disable request timeout so huge multi-hour uploads/exports never abort midway
+  server.requestTimeout = 0;
+  server.timeout = 0;
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 70_000;
 }
 
 startServer().catch((err) => {

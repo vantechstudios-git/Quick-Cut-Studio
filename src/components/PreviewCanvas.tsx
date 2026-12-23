@@ -31,7 +31,7 @@ import {
   renderCustomTransitionFrame,
   renderTransitionFrame,
 } from '../utils/animations';
-import { WebGLCompositor } from '../utils/webglCompositor';
+import { applyCanvas2DChromaKey, WebGLCompositor } from '../utils/webglCompositor';
 import type { AudioMeterSnapshot } from './AudioMixer';
 
 const FS_MIN_ZOOM = 1;
@@ -172,6 +172,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
   const lastGoodFrameTimeRef = useRef<Map<string, number>>(new Map());
   const transFromCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const transToCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const chromaScratchRef = useRef<HTMLCanvasElement | null>(null);
   const webglRef = useRef<WebGLCompositor | null>(null);
   const renderEngineRef = useRef<'webgl2' | 'canvas2d'>(renderEngine);
   renderEngineRef.current = renderEngine;
@@ -397,7 +398,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         const mediaAspect = sw / sh;
         const canvasAspect = cw / ch;
 
-        if (fit === 'blur-bg' && Math.abs(mediaAspect - canvasAspect) > 0.03) {
+        if (fit === 'blur-bg' && !clip.chromaKey?.enabled && Math.abs(mediaAspect - canvasAspect) > 0.03) {
           ctx.save();
           ctx.filter = `${cssFilter === 'none' ? '' : cssFilter + ' '}blur(24px) brightness(0.75)`.trim();
           const bgScale = Math.max(cw / sw, ch / sh) * 1.12;
@@ -467,9 +468,17 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         }
       }
 
-      const activeSource: CanvasImageSource = gpuGraded ?? source;
-      const srcW = gpuGraded ? gpuGraded.width : sw;
-      const srcH = gpuGraded ? gpuGraded.height : sh;
+      let cpuKeyed: HTMLCanvasElement | null = null;
+      if (hasChromaKey && !gpuGraded && clip.chromaKey) {
+        if (!chromaScratchRef.current) {
+          chromaScratchRef.current = document.createElement('canvas');
+        }
+        cpuKeyed = applyCanvas2DChromaKey(source, sw, sh, clip.chromaKey, chromaScratchRef.current);
+      }
+
+      const activeSource: CanvasImageSource = gpuGraded ?? cpuKeyed ?? source;
+      const srcW = gpuGraded ? gpuGraded.width : cpuKeyed ? cpuKeyed.width : sw;
+      const srcH = gpuGraded ? gpuGraded.height : cpuKeyed ? cpuKeyed.height : sh;
 
       // Apply dynamic zoom rect as sub-rectangle crop on the source media
       let sxCrop = 0;

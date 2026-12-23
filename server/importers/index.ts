@@ -27,9 +27,9 @@ import {
 } from './featureMaps';
 import { parseFilmoraArchive, type FilmoraArchiveEntry } from './filmoraParser';
 
-const MAX_ZIP_ENTRIES = 4000;
-const MAX_SINGLE_TEXT_BYTES = 32 * 1024 * 1024; // 32 MiB
-const MAX_TOTAL_EXTRACT_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+const MAX_ZIP_ENTRIES = 50000;
+const MAX_SINGLE_TEXT_BYTES = 128 * 1024 * 1024; // 128 MiB
+const MAX_TOTAL_EXTRACT_BYTES = Number.MAX_SAFE_INTEGER; // Begrenzt nur durch freien Speicherplatz
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 const ZIP_EMPTY_MAGIC = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
 const TEXT_EXTENSIONS = new Set([
@@ -145,7 +145,7 @@ function extractZipEntryToFile(
         if (aborted) return;
         written += chunk.length;
         if (written > remainingBudget) {
-          fail(new Error('Entpacktes Archiv überschreitet das Sicherheitslimit von 2 GiB.'));
+          fail(new Error('Zu wenig freier Speicherplatz zum Entpacken des Archivs.'));
         }
       });
       stream.on('error', (e) => fail(e));

@@ -213,8 +213,55 @@ function buildVolumeExpr(baseVolume: number, kfs?: VolumeKeyframe[]): string {
   return `if(lt(t,${sorted[0].time.toFixed(3)}),${clampV(sorted[0].volume)},${expr})`;
 }
 
-function getColorFilterChain(clip: VideoClip): string[] {
-  const filters: string[] = [];
+function getChromaKeyFilterSteps(clip: VideoClip): string[] {
+  const ck = clip.chromaKey;
+  if (!ck?.enabled) return [];
+  const rawHex = (ck.mode === 'black' ? '000000' : ck.colorHex || '#00c853').replace(/[^0-9a-fA-F]/g, '');
+  const hexClean =
+    rawHex.length === 3
+      ? rawHex
+          .split('')
+          .map((c) => c + c)
+          .join('')
+          .toLowerCase()
+      : rawHex.length === 6
+        ? rawHex.toLowerCase()
+        : ck.mode === 'blue'
+          ? '1e5bff'
+          : '00c853';
+  // Match WebGL2 shader scaling so dark foreground tones (e.g. navy) are not eaten by RGB distance
+  const sim = Math.max(0.02, Math.min(0.85, (ck.similarity ?? 0.34) * 0.58)).toFixed(3);
+  const rawBlend = (ck.smoothness ?? 0.14) + (ck.edgeFeather ?? 0) * 0.5;
+  const blend = Math.max(0.0, Math.min(0.85, rawBlend * 0.55)).toFixed(3);
+  const steps: string[] = ['format=rgba'];
+  if (ck.mode === 'black') {
+    steps.push(`colorkey=0x000000:${sim}:${blend}`);
+  } else {
+    steps.push(`colorkey=0x${hexClean}:${sim}:${blend}`);
+    if ((ck.spillSuppression ?? 0) > 0.01) {
+      const kr = parseInt(hexClean.slice(0, 2), 16);
+      const kg = parseInt(hexClean.slice(2, 4), 16);
+      const kb = parseInt(hexClean.slice(4, 6), 16);
+      const despillType =
+        ck.mode === 'blue' || (ck.mode === 'custom' && kb > kr && kb > kg)
+          ? 'blue'
+          : ck.mode === 'green' || (ck.mode === 'custom' && kg > kr && kg > kb)
+            ? 'green'
+            : null;
+      if (despillType) {
+        steps.push(`despill=type=${despillType}:mix=${Math.min(1, Math.max(0, ck.spillSuppression)).toFixed(2)}`);
+      }
+    }
+  }
+  if (ck.invertMask) {
+    steps.push("lutrgb=a='negval'");
+  }
+  return steps;
+}
+
+function getColorFilterParts(clip: VideoClip): { pre: string[]; chroma: string[]; post: string[] } {
+  const pre: string[] = [];
+  const post: string[] = [];
   const brightness = Number.isFinite(clip.brightness) ? Math.max(-0.5, Math.min(0.5, clip.brightness)) : 0;
   const contrast = Number.isFinite(clip.contrast) ? Math.max(0.5, Math.min(2.0, clip.contrast)) : 1;
   const saturation = Number.isFinite(clip.saturation) ? Math.max(0, Math.min(2.5, clip.saturation)) : 1;
@@ -224,8 +271,8 @@ function getColorFilterChain(clip: VideoClip): string[] {
   const hue = Number.isFinite(clip.hue) ? Math.max(-180, Math.min(180, clip.hue ?? 0)) : 0;
   const sepia = Number.isFinite(clip.sepia) ? Math.max(0, Math.min(1, clip.sepia ?? 0)) : 0;
 
-  if (clip.flipH) filters.push('hflip');
-  if (clip.flipV) filters.push('vflip');
+  if (clip.flipH) pre.push('hflip');
+  if (clip.flipV) pre.push('vflip');
 
   // Crop (DaVinci-style Zuschneiden)
   if (clip.cropZoom?.enabled) {
@@ -237,29 +284,14 @@ function getColorFilterChain(clip: VideoClip): string[] {
     if (cL + cR + cT + cB > 0.005) {
       const keepW = Math.max(0.1, 1 - cL - cR);
       const keepH = Math.max(0.1, 1 - cT - cB);
-      filters.push(
+      pre.push(
         `crop=iw*${keepW.toFixed(4)}:ih*${keepH.toFixed(4)}:iw*${cL.toFixed(4)}:ih*${cT.toFixed(4)}`
       );
     }
   }
 
-  // Chroma Key (green / blue / black / custom)
-  if (clip.chromaKey?.enabled) {
-    const ck = clip.chromaKey;
-    const hexClean = (ck.mode === 'black' ? '000000' : ck.colorHex || '#00c853').replace('#', '');
-    const sim = Math.max(0.02, Math.min(0.95, ck.similarity ?? 0.34)).toFixed(3);
-    const blend = Math.max(0.0, Math.min(0.95, ck.smoothness ?? 0.14)).toFixed(3);
-    filters.push('format=yuva420p');
-    if (ck.mode === 'black') {
-      filters.push(`colorkey=0x000000:${sim}:${blend}`);
-    } else {
-      filters.push(`colorkey=0x${hexClean}:${sim}:${blend}`);
-      if ((ck.spillSuppression ?? 0) > 0.05) {
-        const despillType = ck.mode === 'blue' ? 'blue' : 'green';
-        filters.push(`despill=type=${despillType}:mix=${Math.min(1, ck.spillSuppression).toFixed(2)}`);
-      }
-    }
-  }
+  const chroma = getChromaKeyFilterSteps(clip);
+  const filters = post;
 
   // Basic + Pro exposure/contrast/saturation
   const pg = clip.proGrade?.enabled ? clip.proGrade : null;
@@ -342,7 +374,37 @@ function getColorFilterChain(clip: VideoClip): string[] {
     filters.push(`vignette=angle=${angle.toFixed(3)}`);
   }
 
-  return filters;
+  return { pre, chroma, post };
+}
+
+/**
+ * Emits filter-graph segments from `inLabel` to `outLabel` applying geometry,
+ * chroma keying, and color grading. When chroma key AND post-key filters (like
+ * `eq` which silently discards alpha in FFmpeg) are both active, alpha is
+ * extracted before color grading and re-merged afterward via `alphamerge`.
+ */
+function appendClipVisualStage(
+  filterParts: string[],
+  inLabel: string,
+  outLabel: string,
+  headFilters: string[],
+  clip: VideoClip,
+  uid: string
+): void {
+  const { pre, chroma, post } = getColorFilterParts(clip);
+  if (chroma.length === 0) {
+    filterParts.push(`[${inLabel}]${[...headFilters, ...pre, ...post].join(',')}[${outLabel}]`);
+    return;
+  }
+  const stageHead = [...headFilters, ...pre, ...chroma].join(',');
+  if (post.length === 0) {
+    filterParts.push(`[${inLabel}]${stageHead},format=yuva420p[${outLabel}]`);
+    return;
+  }
+  filterParts.push(`[${inLabel}]${stageHead},split[${uid}_rgb][${uid}_a]`);
+  filterParts.push(`[${uid}_a]alphaextract,format=gray[${uid}_mask]`);
+  filterParts.push(`[${uid}_rgb]format=yuv420p,${post.join(',')},format=yuva420p[${uid}_col]`);
+  filterParts.push(`[${uid}_col][${uid}_mask]alphamerge[${outLabel}]`);
 }
 
 function buildAudioFxFilters(fx?: AudioFxSettings): string[] {
@@ -392,11 +454,18 @@ function buildAudioFxFilters(fx?: AudioFxSettings): string[] {
   return filters;
 }
 
-function buildFitFilter(inputLabel: string, outLabel: string, width: number, height: number, fitMode: FitMode): string {
+function buildFitFilter(
+  inputLabel: string,
+  outLabel: string,
+  width: number,
+  height: number,
+  fitMode: FitMode,
+  transparentBg = false
+): string {
   if (fitMode === 'cover') {
     return `[${inputLabel}]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1[${outLabel}]`;
   }
-  if (fitMode === 'blur-bg') {
+  if (fitMode === 'blur-bg' && !transparentBg) {
     return [
       `[${inputLabel}]split=2[${inputLabel}_bg][${inputLabel}_fg]`,
       `[${inputLabel}_bg]scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},gblur=sigma=22,setsar=1[${inputLabel}_bgb]`,
@@ -404,7 +473,8 @@ function buildFitFilter(inputLabel: string, outLabel: string, width: number, hei
       `[${inputLabel}_bgb][${inputLabel}_fgs]overlay=(W-w)/2:(H-h)/2,setsar=1[${outLabel}]`,
     ].join(';');
   }
-  return `[${inputLabel}]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1[${outLabel}]`;
+  const padColor = transparentBg ? 'black@0' : 'black';
+  return `[${inputLabel}]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:${padColor},setsar=1[${outLabel}]`;
 }
 
 export function buildRenderCommand(
@@ -535,26 +605,32 @@ export function buildRenderCommand(
       const inIdx = inputIndexByClip.get(clip.id)!;
       const dur = getClipDur(clip);
       const speed = Math.max(0.25, Math.min(20, clip.speed || 1));
-      const colorFilters = getColorFilterChain(clip);
       const rawLabel = `p_raw_${i}`;
       const fitLabel = `p_fit_${i}`;
       const normLabel = `p_norm_${i}`;
 
-      const trimFilter = [
-        `trim=start=${Math.max(0, clip.trimStart).toFixed(3)}:end=${Math.max(clip.trimStart + 0.1, clip.trimEnd).toFixed(3)}`,
-        `setpts=(PTS-STARTPTS)/${speed.toFixed(4)}`,
-        `fps=${fps}`,
-        ...colorFilters,
-      ].join(',');
-
-      filterParts.push(`[${inIdx}:v]${trimFilter}[${rawLabel}]`);
-      filterParts.push(buildFitFilter(rawLabel, fitLabel, width, height, project.fitMode));
-      filterParts.push(`[${fitLabel}]format=yuv420p,setsar=1,settb=AVTB[${normLabel}]`);
+      const hasChroma = Boolean(clip.chromaKey?.enabled);
+      appendClipVisualStage(
+        filterParts,
+        `${inIdx}:v`,
+        rawLabel,
+        [
+          `trim=start=${Math.max(0, clip.trimStart).toFixed(3)}:end=${Math.max(clip.trimStart + 0.1, clip.trimEnd).toFixed(3)}`,
+          `setpts=(PTS-STARTPTS)/${speed.toFixed(4)}`,
+          `fps=${fps}`,
+        ],
+        clip,
+        `pck_${i}`
+      );
+      filterParts.push(buildFitFilter(rawLabel, fitLabel, width, height, project.fitMode, hasChroma));
+      filterParts.push(
+        `[${fitLabel}]format=${hasChroma ? 'yuva420p' : 'yuv420p'},setsar=1,settb=AVTB[${normLabel}]`
+      );
       prepared.push({ label: normLabel, clip, dur });
     }
 
-    // Check if clips can be chained cleanly via xfade (contiguous or overlapping)
-    const canChain = prepared.length >= 2;
+    // Check if clips can be chained cleanly via xfade (contiguous or overlapping, no chroma-keyed alpha clips)
+    const canChain = prepared.length >= 2 && prepared.every((p) => !p.clip.chromaKey?.enabled);
     if (canChain) {
       let accLabel = prepared[0].label;
       let accDur = prepared[0].dur;
@@ -639,17 +715,22 @@ export function buildRenderCommand(
       const targetW = Math.max(16, Math.round((width * scaleVal) / 2) * 2);
       const opacity = Math.max(0.1, Math.min(1.0, clip.opacity ?? 1));
       const rotDeg = Math.max(-180, Math.min(180, clip.rotation || 0));
-      const colorFilters = getColorFilterChain(clip);
 
+      const ovBaseLabel = `ov_base_${tIdx}_${i}`;
       const ovLabel = `ov_${tIdx}_${i}`;
-      const chain: string[] = [
-        `trim=start=${Math.max(0, clip.trimStart).toFixed(3)}:end=${Math.max(clip.trimStart + 0.1, clip.trimEnd).toFixed(3)}`,
-        `setpts=(PTS-STARTPTS)/${speed.toFixed(4)}`,
-        `fps=${fps}`,
-        ...colorFilters,
-        `scale=${targetW}:-2`,
-        'format=yuva420p',
-      ];
+      appendClipVisualStage(
+        filterParts,
+        `${inIdx}:v`,
+        ovBaseLabel,
+        [
+          `trim=start=${Math.max(0, clip.trimStart).toFixed(3)}:end=${Math.max(clip.trimStart + 0.1, clip.trimEnd).toFixed(3)}`,
+          `setpts=(PTS-STARTPTS)/${speed.toFixed(4)}`,
+          `fps=${fps}`,
+        ],
+        clip,
+        `sck_${tIdx}_${i}`
+      );
+      const chain: string[] = [`scale=${targetW}:-2`, 'format=yuva420p'];
 
       if (Math.abs(rotDeg) > 0.5) {
         const rad = (rotDeg * Math.PI) / 180;
@@ -668,7 +749,7 @@ export function buildRenderCommand(
       }
       chain.push(`setpts=PTS+${start.toFixed(3)}/TB`);
 
-      filterParts.push(`[${inIdx}:v]${chain.join(',')}[${ovLabel}]`);
+      filterParts.push(`[${ovBaseLabel}]${chain.join(',')}[${ovLabel}]`);
 
       const cx = (clip.xPct / 100) * width;
       const cy = (clip.yPct / 100) * height;

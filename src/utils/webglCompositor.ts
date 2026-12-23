@@ -1,7 +1,7 @@
 import type { TransitionType, VideoClip } from '../types';
 
 const VERT_SRC = `#version 300 es
-in vec2 a_pos;
+layout(location = 0) in vec2 a_pos;
 out vec2 v_uv;
 void main() {
   v_uv = a_pos * 0.5 + 0.5;
@@ -31,6 +31,8 @@ uniform vec3 u_ckColor;
 uniform float u_ckSimilarity;
 uniform float u_ckSmoothness;
 uniform float u_ckSpill;
+uniform float u_ckFeather;
+uniform vec2 u_texelSize;
 uniform int u_ckInvertMask;
 uniform int u_ckShowMask;
 
@@ -66,29 +68,43 @@ vec2 rgbToCbCr(vec3 c) {
   return vec2(cb, cr);
 }
 
+float computeChromaMask(vec3 c) {
+  if (u_ckMode == 2) {
+    // Luma / Black screen key
+    float lumaK = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float lo = max(0.0, u_ckSimilarity * 0.85);
+    float hi = lo + max(0.015, u_ckSmoothness * 0.65 + u_ckFeather * 0.2);
+    return smoothstep(lo, hi, lumaK);
+  }
+  vec2 pixC = rgbToCbCr(c);
+  vec2 keyC = rgbToCbCr(u_ckColor);
+  float distC = length(pixC - keyC);
+  float distRgb = length(c - u_ckColor) * 0.55;
+  // Prioritize chrominance so shadowed/unevenly lit screens key evenly
+  float dist = mix(distC, distRgb, 0.12);
+  float lo = max(0.008, u_ckSimilarity * 0.55);
+  float hi = lo + max(0.015, u_ckSmoothness * 0.45 + u_ckFeather * 0.18);
+  return smoothstep(lo, hi, dist);
+}
+
 void main() {
   vec4 src = texture(u_tex, v_uv);
   vec3 col = src.rgb;
   float alpha = src.a;
 
-  // Chroma Key stage (on original linear-ish camera colors before creative look)
+  // Chroma Key stage (on original camera colors before creative look)
   if (u_ckEnabled == 1) {
-    float maskVal = 1.0;
-    if (u_ckMode == 2) {
-      // Luma / Black screen key
-      float lumaK = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      float lo = max(0.0, u_ckSimilarity * 0.85);
-      float hi = lo + max(0.015, u_ckSmoothness * 0.65);
-      maskVal = smoothstep(lo, hi, lumaK);
-    } else {
-      vec2 pixC = rgbToCbCr(col);
-      vec2 keyC = rgbToCbCr(u_ckColor);
-      float distC = length(pixC - keyC);
-      float distRgb = length(col - u_ckColor) * 0.55;
-      float dist = mix(distC, distRgb, 0.25);
-      float lo = max(0.01, u_ckSimilarity * 0.55);
-      float hi = lo + max(0.015, u_ckSmoothness * 0.45);
-      maskVal = smoothstep(lo, hi, dist);
+    float maskVal = computeChromaMask(col);
+
+    // 4-tap edge feathering softens H.264 chroma-subsampled fringes
+    if (u_ckFeather > 0.01) {
+      vec2 stepUv = u_texelSize * (1.0 + u_ckFeather * 4.5);
+      float m1 = computeChromaMask(texture(u_tex, clamp(v_uv + vec2(stepUv.x, stepUv.y), 0.0, 1.0)).rgb);
+      float m2 = computeChromaMask(texture(u_tex, clamp(v_uv + vec2(-stepUv.x, stepUv.y), 0.0, 1.0)).rgb);
+      float m3 = computeChromaMask(texture(u_tex, clamp(v_uv + vec2(stepUv.x, -stepUv.y), 0.0, 1.0)).rgb);
+      float m4 = computeChromaMask(texture(u_tex, clamp(v_uv + vec2(-stepUv.x, -stepUv.y), 0.0, 1.0)).rgb);
+      float avgMask = (maskVal * 2.0 + m1 + m2 + m3 + m4) / 6.0;
+      maskVal = mix(maskVal, avgMask, clamp(u_ckFeather * 1.15, 0.0, 1.0));
     }
 
     if (u_ckInvertMask == 1) {
@@ -191,7 +207,10 @@ void main() {
   }
 
   col = clamp(col, 0.0, 1.0);
-  outColor = vec4(col, alpha * u_opacity);
+  // Context uses premultipliedAlpha: true — output RGB MUST be premultiplied by final alpha
+  // so keyed-out pixels become truly transparent instead of adding residual color onto dst.
+  float outAlpha = clamp(alpha * u_opacity, 0.0, 1.0);
+  outColor = vec4(col * outAlpha, outAlpha);
 }
 `;
 
@@ -410,6 +429,7 @@ function compileShader(gl: WebGL2RenderingContext, type: number, src: string): W
   gl.shaderSource(sh, src);
   gl.compileShader(sh);
   if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+    console.warn('[WebGLCompositor] Shader compile failed:', gl.getShaderInfoLog(sh));
     gl.deleteShader(sh);
     return null;
   }
@@ -428,6 +448,7 @@ function linkProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: strin
   gl.deleteShader(vs);
   gl.deleteShader(fs);
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    console.warn('[WebGLCompositor] Program link failed:', gl.getProgramInfoLog(prog));
     gl.deleteProgram(prog);
     return null;
   }
@@ -528,6 +549,7 @@ export class WebGLCompositor {
     }
 
     gl.viewport(0, 0, w, h);
+    gl.disable(gl.BLEND);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(this.gradeProg);
@@ -535,6 +557,7 @@ export class WebGLCompositor {
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texA);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
 
     gl.uniform1i(gl.getUniformLocation(this.gradeProg, 'u_tex'), 0);
@@ -552,12 +575,7 @@ export class WebGLCompositor {
 
     // Chroma Key uniforms
     const ck = clip.chromaKey;
-    const ckHex = (ck?.colorHex || '#00c853').replace('#', '');
-    const ckFull = ckHex.length === 3 ? ckHex.split('').map((c) => c + c).join('') : ckHex;
-    const ckNum = parseInt(ckFull, 16);
-    const ckR = Number.isFinite(ckNum) ? ((ckNum >> 16) & 255) / 255 : 0;
-    const ckG = Number.isFinite(ckNum) ? ((ckNum >> 8) & 255) / 255 : 0.78;
-    const ckB = Number.isFinite(ckNum) ? (ckNum & 255) / 255 : 0.32;
+    const { r: ckR, g: ckG, b: ckB } = parseChromaHex(ck?.colorHex);
     const ckMode = ck?.mode === 'blue' ? 1 : ck?.mode === 'black' ? 2 : ck?.mode === 'custom' ? 3 : 0;
 
     gl.uniform1i(gl.getUniformLocation(this.gradeProg, 'u_ckEnabled'), ck?.enabled ? 1 : 0);
@@ -566,6 +584,8 @@ export class WebGLCompositor {
     gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_ckSimilarity'), ck?.similarity ?? 0.34);
     gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_ckSmoothness'), ck?.smoothness ?? 0.14);
     gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_ckSpill'), ck?.spillSuppression ?? 0.55);
+    gl.uniform1f(gl.getUniformLocation(this.gradeProg, 'u_ckFeather'), Math.max(0, Math.min(1, ck?.edgeFeather ?? 0.06)));
+    gl.uniform2f(gl.getUniformLocation(this.gradeProg, 'u_texelSize'), 1 / Math.max(1, w), 1 / Math.max(1, h));
     gl.uniform1i(gl.getUniformLocation(this.gradeProg, 'u_ckInvertMask'), ck?.invertMask ? 1 : 0);
     gl.uniform1i(gl.getUniformLocation(this.gradeProg, 'u_ckShowMask'), ck?.showMask ? 1 : 0);
 
@@ -634,6 +654,7 @@ export class WebGLCompositor {
     }
 
     gl.viewport(0, 0, w, h);
+    gl.disable(gl.BLEND);
     gl.clearColor(0.035, 0.035, 0.043, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(this.transProg);
@@ -667,6 +688,159 @@ export class WebGLCompositor {
     if (this.vao) gl.deleteVertexArray(this.vao);
     this.gl = null;
     this.ready = false;
+  }
+}
+
+export function parseChromaHex(hex?: string): { r: number; g: number; b: number } {
+  const clean = (hex || '#00c853').replace(/[^0-9a-fA-F]/g, '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.length === 6 ? clean : '00c853';
+  const num = parseInt(full, 16);
+  if (!Number.isFinite(num)) return { r: 0, g: 0.784, b: 0.325 };
+  return { r: ((num >> 16) & 255) / 255, g: ((num >> 8) & 255) / 255, b: (num & 255) / 255 };
+}
+
+function smoothstepJS(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(1e-6, edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+export function computeChromaKeyMask(
+  r: number,
+  g: number,
+  b: number,
+  mode: 'green' | 'blue' | 'black' | 'custom',
+  keyR: number,
+  keyG: number,
+  keyB: number,
+  similarity: number,
+  smoothness: number,
+  edgeFeather: number
+): number {
+  if (mode === 'black') {
+    const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const lo = Math.max(0, similarity * 0.85);
+    const hi = lo + Math.max(0.015, smoothness * 0.65 + edgeFeather * 0.2);
+    return smoothstepJS(lo, hi, luma);
+  }
+  const pcb = -0.168736 * r - 0.331264 * g + 0.5 * b;
+  const pcr = 0.5 * r - 0.418688 * g - 0.081312 * b;
+  const kcb = -0.168736 * keyR - 0.331264 * keyG + 0.5 * keyB;
+  const kcr = 0.5 * keyR - 0.418688 * keyG - 0.081312 * keyB;
+  const distC = Math.hypot(pcb - kcb, pcr - kcr);
+  const distRgb = Math.hypot(r - keyR, g - keyG, b - keyB) * 0.55;
+  const dist = distC * 0.88 + distRgb * 0.12;
+  const lo = Math.max(0.008, similarity * 0.55);
+  const hi = lo + Math.max(0.015, smoothness * 0.45 + edgeFeather * 0.18);
+  return smoothstepJS(lo, hi, dist);
+}
+
+export function applyCanvas2DChromaKey(
+  source: CanvasImageSource,
+  w: number,
+  h: number,
+  ck: NonNullable<VideoClip['chromaKey']>,
+  scratchCanvas: HTMLCanvasElement
+): HTMLCanvasElement | null {
+  try {
+    const cw = Math.max(1, Math.round(w));
+    const ch = Math.max(1, Math.round(h));
+    if (scratchCanvas.width !== cw || scratchCanvas.height !== ch) {
+      scratchCanvas.width = cw;
+      scratchCanvas.height = ch;
+    }
+    const sctx = scratchCanvas.getContext('2d', { willReadFrequently: true });
+    if (!sctx) return null;
+    sctx.clearRect(0, 0, cw, ch);
+    sctx.drawImage(source, 0, 0, cw, ch);
+    const img = sctx.getImageData(0, 0, cw, ch);
+    const data = img.data;
+    const mode = ck.mode || 'green';
+    const { r: kr, g: kg, b: kb } = parseChromaHex(ck.colorHex);
+    const sim = ck.similarity ?? 0.34;
+    const smooth = ck.smoothness ?? 0.14;
+    const feather = Math.max(0, Math.min(1, ck.edgeFeather ?? 0.06));
+    const spill = ck.spillSuppression ?? 0.55;
+    const invert = Boolean(ck.invertMask);
+    const showMask = Boolean(ck.showMask);
+    const isGreenSpill = mode === 'green' || (mode === 'custom' && kg > kr && kg > kb);
+    const isBlueSpill = mode === 'blue' || (mode === 'custom' && kb > kr && kb > kg);
+
+    const maskBuf = feather > 0.01 ? new Float32Array(cw * ch) : null;
+    for (let p = 0; p < cw * ch; p++) {
+      const i = p * 4;
+      const r = data[i] / 255;
+      const g = data[i + 1] / 255;
+      const b = data[i + 2] / 255;
+      let m = computeChromaKeyMask(r, g, b, mode, kr, kg, kb, sim, smooth, feather);
+      if (maskBuf) {
+        maskBuf[p] = m;
+      } else {
+        if (invert) m = 1 - m;
+        if (spill > 0.01 && mode !== 'black') {
+          if (isGreenSpill) {
+            const excess = Math.max(0, g - 0.5 * (r + b));
+            data[i + 1] = Math.round(Math.max(0, Math.min(1, g - excess * spill * 0.88)) * 255);
+          } else if (isBlueSpill) {
+            const excess = Math.max(0, b - 0.5 * (r + g));
+            data[i + 2] = Math.round(Math.max(0, Math.min(1, b - excess * spill * 0.88)) * 255);
+          }
+        }
+        if (showMask) {
+          const v = Math.round(m * 255);
+          data[i] = v;
+          data[i + 1] = v;
+          data[i + 2] = v;
+          data[i + 3] = 255;
+        } else {
+          data[i + 3] = Math.round(data[i + 3] * m);
+        }
+      }
+    }
+
+    if (maskBuf) {
+      const step = Math.max(1, Math.round(1 + feather * 4.5));
+      const mixAmt = Math.min(1, feather * 1.15);
+      for (let y = 0; y < ch; y++) {
+        const y0 = Math.max(0, y - step) * cw;
+        const y1 = Math.min(ch - 1, y + step) * cw;
+        for (let x = 0; x < cw; x++) {
+          const p = y * cw + x;
+          const x0 = Math.max(0, x - step);
+          const x1 = Math.min(cw - 1, x + step);
+          const center = maskBuf[p];
+          const avg = (center * 2 + maskBuf[y0 + x0] + maskBuf[y0 + x1] + maskBuf[y1 + x0] + maskBuf[y1 + x1]) / 6;
+          let m = center + (avg - center) * mixAmt;
+          if (invert) m = 1 - m;
+          const i = p * 4;
+          const r = data[i] / 255;
+          const g = data[i + 1] / 255;
+          const b = data[i + 2] / 255;
+          if (spill > 0.01 && mode !== 'black') {
+            if (isGreenSpill) {
+              const excess = Math.max(0, g - 0.5 * (r + b));
+              data[i + 1] = Math.round(Math.max(0, Math.min(1, g - excess * spill * 0.88)) * 255);
+            } else if (isBlueSpill) {
+              const excess = Math.max(0, b - 0.5 * (r + g));
+              data[i + 2] = Math.round(Math.max(0, Math.min(1, b - excess * spill * 0.88)) * 255);
+            }
+          }
+          if (showMask) {
+            const v = Math.round(m * 255);
+            data[i] = v;
+            data[i + 1] = v;
+            data[i + 2] = v;
+            data[i + 3] = 255;
+          } else {
+            data[i + 3] = Math.round(data[i + 3] * m);
+          }
+        }
+      }
+    }
+
+    sctx.putImageData(img, 0, 0);
+    return scratchCanvas;
+  } catch {
+    return null;
   }
 }
 

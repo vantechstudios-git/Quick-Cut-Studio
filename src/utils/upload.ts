@@ -8,6 +8,9 @@ export interface UploadProgress {
   totalChunks: number;
 }
 
+const UPLOAD_CONCURRENCY = 3;
+const CHUNK_MAX_RETRIES = 3;
+
 export async function uploadFileInChunks(
   file: File,
   onProgress: (p: UploadProgress) => void,
@@ -36,37 +39,71 @@ export async function uploadFileInChunks(
 
   const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
   let loaded = 0;
+  let completedChunks = 0;
+  let nextChunk = 0;
+  let firstError: unknown = null;
 
-  try {
-    for (let i = 0; i < totalChunks; i++) {
-      if (signal?.aborted) {
+  const uploadChunkWithRetry = async (index: number): Promise<number> => {
+    const start = index * chunkSize;
+    const end = Math.min(file.size, start + chunkSize);
+    const blob = file.slice(start, end);
+    const size = end - start;
+
+    for (let attempt = 1; attempt <= CHUNK_MAX_RETRIES; attempt++) {
+      if (signal?.aborted || firstError) {
         throw new DOMException('Upload abgebrochen', 'AbortError');
       }
-      const start = i * chunkSize;
-      const end = Math.min(file.size, start + chunkSize);
-      const blob = file.slice(start, end);
-
-      const chunkRes = await fetch(`/api/uploads/${encodeURIComponent(uploadId)}/chunk?index=${i}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: blob,
-        signal,
-      });
-
-      if (!chunkRes.ok) {
-        const data = await chunkRes.json().catch(() => ({}));
-        throw new Error(data.error || `Chunk ${i + 1}/${totalChunks} fehlgeschlagen.`);
+      try {
+        const chunkRes = await fetch(`/api/uploads/${encodeURIComponent(uploadId)}/chunk?index=${index}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: blob,
+          signal,
+        });
+        if (!chunkRes.ok) {
+          const data = await chunkRes.json().catch(() => ({}));
+          if (chunkRes.status >= 400 && chunkRes.status < 500 && chunkRes.status !== 408 && chunkRes.status !== 429) {
+            throw new Error(data.error || `Chunk ${index + 1}/${totalChunks} fehlgeschlagen.`);
+          }
+          throw new Error(data.error || `Chunk ${index + 1}/${totalChunks} fehlgeschlagen (HTTP ${chunkRes.status}).`);
+        }
+        return size;
+      } catch (err) {
+        if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          throw err;
+        }
+        if (attempt >= CHUNK_MAX_RETRIES) throw err;
+        await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
       }
-
-      loaded = end;
-      onProgress({
-        loaded,
-        total: file.size,
-        pct: Math.round((loaded / Math.max(1, file.size)) * 100),
-        chunkIndex: i + 1,
-        totalChunks,
-      });
     }
+    return size;
+  };
+
+  try {
+    const workerCount = Math.min(UPLOAD_CONCURRENCY, totalChunks);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (!firstError) {
+        const idx = nextChunk++;
+        if (idx >= totalChunks) return;
+        try {
+          const bytes = await uploadChunkWithRetry(idx);
+          loaded += bytes;
+          completedChunks += 1;
+          onProgress({
+            loaded: Math.min(loaded, file.size),
+            total: file.size,
+            pct: Math.round((Math.min(loaded, file.size) / Math.max(1, file.size)) * 100),
+            chunkIndex: completedChunks,
+            totalChunks,
+          });
+        } catch (err) {
+          if (!firstError) firstError = err;
+          return;
+        }
+      }
+    });
+    await Promise.all(workers);
+    if (firstError) throw firstError;
 
     const completeRes = await fetch(`/api/uploads/${encodeURIComponent(uploadId)}/complete`, {
       method: 'POST',

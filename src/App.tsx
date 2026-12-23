@@ -1100,7 +1100,8 @@ export default function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Demo-Projekt konnte nicht erstellt werden.');
       const assets = data.assets as MediaAsset[];
-      const [space, solar, cyber, city, finale, chroma, pip, soundtrack, sfx, blackScreen, sealBeat, seals] = assets;
+      const [space, solar, cyber, city, finale, chroma, pip, soundtrack, sfx, blackScreen, sealBeat] = assets;
+      const seals = assets.find((a) => a.id === 'demo_epic_v2_seals_mp4') ?? assets[11];
 
       snapshotHistory();
       const ts = Date.now();
@@ -1655,7 +1656,7 @@ export default function App() {
 
       setProject({
         id: 'proj_epic_showcase',
-        name: 'Quick Cut Epic Showcase + Seehunde Edit',
+        name: seals ? 'Quick Cut Epic Showcase + Seehunde Edit' : 'Quick Cut Epic Showcase',
         aspectRatio: '16:9',
         fitMode: 'cover',
         tracks: [
@@ -1680,7 +1681,14 @@ export default function App() {
       setSelectedClipIds([cSolar.id]);
       setSelectedPopupId(null);
       seekTo(30.8);
-      showToast('Epic Showcase + Seehunde-Edit (~49s · 7 Akte) erstellt — Leertaste zum Abspielen!');
+      if (seals) {
+        showToast('Epic Showcase + Seehunde-Edit (~49s · 7 Akte) erstellt — Leertaste zum Abspielen!');
+      } else {
+        showToast(
+          'Epic Showcase erstellt — Seehunde-Edit fehlt (schnittstudio_export_aacc5cde.mp4 nicht vorhanden).',
+          'info'
+        );
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Fehler beim Demo-Projekt.', 'error');
     } finally {

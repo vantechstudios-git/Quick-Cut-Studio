@@ -316,7 +316,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                 {media.length === 0 ? 'Video oder Audio hier ablegen' : 'Weitere Dateien ablegen'}
               </span>
               {media.length === 0 && (
-                <span className="text-[10px] text-zinc-500">Bis 16 GB · MP4, MOV, MKV, MP3, WAV</span>
+                <span className="text-[10px] text-zinc-500">Unbegrenzt (Chunk-Upload) · MP4, MOV, MKV, MP3, WAV</span>
               )}
             </button>
 
