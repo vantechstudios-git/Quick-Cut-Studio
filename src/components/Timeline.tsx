@@ -12,6 +12,7 @@ import {
   Keyboard,
   Lock,
   Magnet,
+  Maximize2,
   Music,
   Pencil,
   Plus,
@@ -130,8 +131,26 @@ const RULER_H = 28;
 const VIDEO_ROW_H = 68;
 const AUDIO_ROW_H = 58;
 const SUB_ROW_H = 38;
-const MIN_PX_PER_SEC = 2;
+const MIN_PX_PER_SEC = 0.2;
 const MAX_PX_PER_SEC = 600;
+const ZOOM_SLIDER_MAX = 1000;
+
+function zoomToSlider(z: number): number {
+  const clamped = Math.max(MIN_PX_PER_SEC, Math.min(MAX_PX_PER_SEC, z));
+  const ratio = Math.log(clamped / MIN_PX_PER_SEC) / Math.log(MAX_PX_PER_SEC / MIN_PX_PER_SEC);
+  return Math.round(ratio * ZOOM_SLIDER_MAX);
+}
+
+function sliderToZoom(val: number): number {
+  const norm = Math.max(0, Math.min(1, val / ZOOM_SLIDER_MAX));
+  const raw = MIN_PX_PER_SEC * Math.pow(MAX_PX_PER_SEC / MIN_PX_PER_SEC, norm);
+  return raw < 10 ? Math.round(raw * 100) / 100 : Math.round(raw * 10) / 10;
+}
+
+function roundZoom(val: number): number {
+  const clamped = Math.max(MIN_PX_PER_SEC, Math.min(MAX_PX_PER_SEC, val));
+  return clamped < 10 ? Math.round(clamped * 100) / 100 : Math.round(clamped * 10) / 10;
+}
 
 interface ContextMenuState {
   x: number;
@@ -498,9 +517,60 @@ export const Timeline: React.FC<TimelineProps> = ({
     };
   }, []);
 
-  // Ctrl/Cmd + Mouse Wheel zoom anchored smoothly on cursor position
+  // Zoom anchored smoothly around the playhead (Zeitstrahl) position
   const pxPerSecRef = useRef(pxPerSec);
   pxPerSecRef.current = pxPerSec;
+
+  const zoomAroundPlayhead = useMemo(() => {
+    return (rawNextZoom: number, preferCenterIfOutside = true) => {
+      const oldZoom = Math.max(MIN_PX_PER_SEC, pxPerSecRef.current);
+      const nextZoom = roundZoom(rawNextZoom);
+      if (Math.abs(nextZoom - oldZoom) < 0.005) return;
+
+      const el = scrollRef.current;
+      if (!el) {
+        setPxPerSec(nextZoom);
+        return;
+      }
+
+      const visibleLaneW = Math.max(80, el.clientWidth - TRACK_HEADER_W);
+      const playheadSec = Math.max(0, playheadRef.current);
+      const playheadOldX = playheadSec * oldZoom;
+      const playheadViewportX = playheadOldX - el.scrollLeft;
+
+      let anchorX: number;
+      if (playheadViewportX >= 0 && playheadViewportX <= visibleLaneW) {
+        // Playhead is visible: keep it pinned at the exact same screen X while zooming
+        anchorX = playheadViewportX;
+      } else if (preferCenterIfOutside) {
+        // Playhead is outside the viewport: bring it smoothly into the center
+        anchorX = visibleLaneW * 0.5;
+      } else {
+        anchorX = visibleLaneW * 0.5;
+      }
+
+      setPxPerSec(nextZoom);
+      requestAnimationFrame(() => {
+        if (scrollRef.current) {
+          scrollRef.current.scrollLeft = Math.max(0, playheadSec * nextZoom - anchorX);
+        }
+      });
+    };
+  }, [playheadRef, setPxPerSec]);
+
+  const handleFitTimeline = () => {
+    const el = scrollRef.current;
+    const laneW = Math.max(240, (el ? el.clientWidth : 900) - TRACK_HEADER_W - 40);
+    const contentDur = Math.max(5, getProjectDuration(project));
+    const fitZoom = roundZoom(laneW / (contentDur * 1.06));
+    setPxPerSec(fitZoom);
+    requestAnimationFrame(() => {
+      if (scrollRef.current) {
+        scrollRef.current.scrollLeft = 0;
+      }
+    });
+  };
+
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -509,23 +579,12 @@ export const Timeline: React.FC<TimelineProps> = ({
       e.preventDefault();
       e.stopPropagation();
       const oldZoom = pxPerSecRef.current;
-      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-      const nextZoom = Math.max(MIN_PX_PER_SEC, Math.min(MAX_PX_PER_SEC, Math.round(oldZoom * factor * 10) / 10));
-      if (Math.abs(nextZoom - oldZoom) < 0.05) return;
-
-      const rect = el.getBoundingClientRect();
-      const cursorX = Math.max(0, e.clientX - rect.left - TRACK_HEADER_W);
-      const timeAtCursor = (el.scrollLeft + cursorX) / oldZoom;
-      setPxPerSec(nextZoom);
-      requestAnimationFrame(() => {
-        if (scrollRef.current) {
-          scrollRef.current.scrollLeft = Math.max(0, timeAtCursor * nextZoom - cursorX);
-        }
-      });
+      const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+      zoomAroundPlayhead(oldZoom * factor, true);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [setPxPerSec]);
+  }, [zoomAroundPlayhead]);
 
   const clearDropState = () => {
     setDragOverTrackId(null);
@@ -1235,7 +1294,27 @@ export const Timeline: React.FC<TimelineProps> = ({
     leftPx + widthPx >= cullMinPx && leftPx <= cullMaxPx;
 
   const majorStep =
-    pxPerSec >= 180 ? 0.5 : pxPerSec >= 90 ? 1 : pxPerSec >= 45 ? 2 : pxPerSec >= 20 ? 5 : pxPerSec >= 9 ? 10 : pxPerSec >= 4 ? 20 : 30;
+    pxPerSec >= 180
+      ? 0.5
+      : pxPerSec >= 90
+        ? 1
+        : pxPerSec >= 45
+          ? 2
+          : pxPerSec >= 20
+            ? 5
+            : pxPerSec >= 9
+              ? 10
+              : pxPerSec >= 4
+                ? 20
+                : pxPerSec >= 1.8
+                  ? 30
+                  : pxPerSec >= 0.9
+                    ? 60
+                    : pxPerSec >= 0.45
+                      ? 120
+                      : pxPerSec >= 0.25
+                        ? 300
+                        : 600;
   const ticks: number[] = [];
   for (let s = 0; s <= totalDur; s += majorStep) {
     const rounded = Math.round(s * 10) / 10;
@@ -2263,28 +2342,36 @@ export const Timeline: React.FC<TimelineProps> = ({
           </span>
           <button
             type="button"
-            onClick={() => setPxPerSec(Math.max(MIN_PX_PER_SEC, Math.round(pxPerSec / 1.35)))}
+            onClick={() => zoomAroundPlayhead(pxPerSec / 1.4)}
             className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
-            title="Herauszoomen (Strg + Mausrad)"
+            title="Herauszoomen um den Zeitstrahl (Strg + Mausrad)"
           >
             <ZoomOut className="h-3 w-3" />
           </button>
           <input
             type="range"
-            min={MIN_PX_PER_SEC}
-            max={MAX_PX_PER_SEC}
-            value={pxPerSec}
-            onChange={(e) => setPxPerSec(Number(e.target.value))}
+            min={0}
+            max={ZOOM_SLIDER_MAX}
+            value={zoomToSlider(pxPerSec)}
+            onChange={(e) => zoomAroundPlayhead(sliderToZoom(Number(e.target.value)))}
             className="studio-range w-24"
-            title={`Zoom: ${Math.round(pxPerSec)} px/s (Strg + Mausrad)`}
+            title={`Zoom: ${pxPerSec < 10 ? pxPerSec.toFixed(1) : Math.round(pxPerSec)} px/s (um Zeitstrahl zentriert)`}
           />
           <button
             type="button"
-            onClick={() => setPxPerSec(Math.min(MAX_PX_PER_SEC, Math.round(pxPerSec * 1.35)))}
+            onClick={() => zoomAroundPlayhead(pxPerSec * 1.4)}
             className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
-            title="Hineinzoomen (Strg + Mausrad)"
+            title="Hineinzoomen um den Zeitstrahl (Strg + Mausrad)"
           >
             <ZoomIn className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onClick={handleFitTimeline}
+            className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
+            title="Gesamte Timeline einpassen"
+          >
+            <Maximize2 className="h-3 w-3" />
           </button>
           {onAddMarker && (
             <button

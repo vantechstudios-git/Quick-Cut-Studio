@@ -473,6 +473,13 @@ export class WebGLCompositor {
 
   private init(): void {
     try {
+      this.canvas.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        this.ready = false;
+      });
+      this.canvas.addEventListener('webglcontextrestored', () => {
+        this.init();
+      });
       const gl = this.canvas.getContext('webgl2', {
         alpha: true,
         premultipliedAlpha: true,

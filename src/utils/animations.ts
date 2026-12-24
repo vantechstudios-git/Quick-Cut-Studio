@@ -5,9 +5,11 @@ import type {
   CropZoomSettings,
   CustomTransitionDef,
   EffectLayer,
+  EffectLayerKeyframeProperty,
   KeyframeEasing,
   KeyframeProperty,
   PopupItem,
+  TransitionKeyframeProperty,
   TransitionType,
   VideoClip,
   VolumeKeyframe,
@@ -1062,25 +1064,60 @@ export function evaluateCropZoom(
   };
 }
 
-export function evaluateEffectLayerIntensity(layer: EffectLayer, progress01: number): number {
-  if (!layer.enabled) return 0;
-  const base = Math.max(0, Math.min(1, layer.intensity));
-  const kfs = layer.keyframes;
-  if (!kfs || kfs.length === 0) return base;
-  const pct = Math.max(0, Math.min(100, progress01 * 100));
+function interpolatePctKeyframes<T extends { timePct: number; value: number; easing: KeyframeEasing }>(
+  kfs: T[],
+  pct: number
+): number | null {
+  if (!kfs || kfs.length === 0) return null;
   const sorted = [...kfs].sort((a, b) => a.timePct - b.timePct);
-  if (pct <= sorted[0].timePct) return base * sorted[0].value;
-  if (pct >= sorted[sorted.length - 1].timePct) return base * sorted[sorted.length - 1].value;
+  if (pct <= sorted[0].timePct) return sorted[0].value;
+  if (pct >= sorted[sorted.length - 1].timePct) return sorted[sorted.length - 1].value;
   for (let i = 0; i < sorted.length - 1; i++) {
     const a = sorted[i];
     const b = sorted[i + 1];
     if (pct >= a.timePct && pct <= b.timePct) {
       const span = Math.max(0.001, b.timePct - a.timePct);
       const t = applyKfEasing((pct - a.timePct) / span, b.easing || 'ease-in-out');
-      return base * (a.value + (b.value - a.value) * t);
+      return a.value + (b.value - a.value) * t;
     }
   }
-  return base;
+  return null;
+}
+
+export function evaluateEffectLayerIntensity(layer: EffectLayer, progress01: number): number {
+  if (!layer.enabled) return 0;
+  const base = Math.max(0, Math.min(1, layer.intensity));
+  const kfs = (layer.keyframes || []).filter((k) => (k.property ?? 'intensity') === 'intensity');
+  if (kfs.length === 0) return base;
+  const pct = Math.max(0, Math.min(100, progress01 * 100));
+  const interpolated = interpolatePctKeyframes(kfs, pct);
+  return interpolated === null ? base : base * interpolated;
+}
+
+export function evaluateEffectLayerProp(
+  layer: EffectLayer,
+  property: Exclude<EffectLayerKeyframeProperty, 'intensity'>,
+  progress01: number,
+  fallback: number
+): number {
+  const kfs = (layer.keyframes || []).filter((k) => k.property === property);
+  if (kfs.length === 0) return fallback;
+  const pct = Math.max(0, Math.min(100, progress01 * 100));
+  const interpolated = interpolatePctKeyframes(kfs, pct);
+  return interpolated === null ? fallback : interpolated;
+}
+
+export function evaluateTransitionProp(
+  def: CustomTransitionDef,
+  property: TransitionKeyframeProperty,
+  progress01: number
+): number {
+  const fallback = def[property];
+  const kfs = (def.keyframes || []).filter((k) => k.property === property);
+  if (kfs.length === 0) return fallback;
+  const pct = Math.max(0, Math.min(100, progress01 * 100));
+  const interpolated = interpolatePctKeyframes(kfs, pct);
+  return interpolated === null ? fallback : interpolated;
 }
 
 export function renderCustomTransitionFrame(
@@ -1096,12 +1133,18 @@ export function renderCustomTransitionFrame(
   const e = applyKfEasing(p, def.easing || 'ease-in-out');
   const peak = Math.sin(p * Math.PI);
   const dir = def.direction || 'left';
-  const blurPx = peak * (def.blur || 0) * 22;
-  const shakeAmp = peak * (def.shake || 0) * 24;
+  const softnessVal = Math.max(0, Math.min(1, evaluateTransitionProp(def, 'softness', p)));
+  const blurVal = Math.max(0, Math.min(1, evaluateTransitionProp(def, 'blur', p)));
+  const glowVal = Math.max(0, Math.min(1, evaluateTransitionProp(def, 'glow', p)));
+  const zoomVal = Math.max(0, Math.min(1, evaluateTransitionProp(def, 'zoom', p)));
+  const rotateVal = Math.max(-1, Math.min(1, evaluateTransitionProp(def, 'rotate', p)));
+  const shakeVal = Math.max(0, Math.min(1, evaluateTransitionProp(def, 'shake', p)));
+  const blurPx = peak * blurVal * 22;
+  const shakeAmp = peak * shakeVal * 24;
   const shakeX = shakeAmp > 0.2 ? Math.sin(p * 62.8) * shakeAmp : 0;
   const shakeY = shakeAmp > 0.2 ? Math.cos(p * 47.1) * shakeAmp * 0.65 : 0;
-  const zoomBoost = peak * (def.zoom || 0) * 0.65;
-  const rotRad = (def.rotate || 0) * Math.PI * (p < 0.5 ? e * 2 : (1 - e) * -2) * 0.5;
+  const zoomBoost = peak * zoomVal * 0.65;
+  const rotRad = rotateVal * Math.PI * (p < 0.5 ? e * 2 : (1 - e) * -2) * 0.5;
 
   const drawWithFx = (target: CanvasRenderingContext2D, fn: (c: CanvasRenderingContext2D) => void, extraX = 0, extraY = 0, extraScale = 1, extraRot = 0, alpha = 1) => {
     target.save();
@@ -1133,23 +1176,23 @@ export function renderCustomTransitionFrame(
       else if (dir === 'down') ctx.rect(0, 0, w, h * e);
       else ctx.rect(w * (1 - e), 0, w * e, h);
       ctx.clip();
-      drawWithFx(ctx, drawTo, 0, 0, 1, 0, def.softness > 0.3 ? Math.min(1, e * 1.4) : 1);
+      drawWithFx(ctx, drawTo, 0, 0, 1, 0, softnessVal > 0.3 ? Math.min(1, e * 1.4) : 1);
       ctx.restore();
       break;
     }
     case 'zoom': {
-      drawWithFx(ctx, drawFrom, 0, 0, 1 + e * (0.4 + def.zoom * 0.9), 0, 1 - e);
+      drawWithFx(ctx, drawFrom, 0, 0, 1 + e * (0.4 + zoomVal * 0.9), 0, 1 - e);
       drawWithFx(ctx, drawTo, 0, 0, 0.72 + e * 0.28, 0, e);
       break;
     }
     case 'spin': {
-      const spinAngle = (def.rotate || 0.7) * Math.PI * 1.4;
+      const spinAngle = (rotateVal || 0.7) * Math.PI * 1.4;
       drawWithFx(ctx, drawFrom, 0, 0, 1 + e * 0.3, e * spinAngle, 1 - e);
       drawWithFx(ctx, drawTo, 0, 0, 0.8 + e * 0.2, -(1 - e) * spinAngle, e);
       break;
     }
     case 'swirl': {
-      const ang = (def.rotate || 0.8) * Math.PI * 2;
+      const ang = (rotateVal || 0.8) * Math.PI * 2;
       drawWithFx(ctx, drawFrom, 0, 0, Math.max(0.15, 1 - e * 0.65), e * ang, 1 - e);
       drawWithFx(ctx, drawTo, 0, 0, 0.35 + e * 0.65, -(1 - e) * ang, e);
       break;
@@ -1163,11 +1206,11 @@ export function renderCustomTransitionFrame(
       ctx.clip();
       drawWithFx(ctx, drawTo);
       ctx.restore();
-      if (def.glow > 0.05) {
+      if (glowVal > 0.05) {
         ctx.save();
         ctx.strokeStyle = def.glowColor || '#ffffff';
-        ctx.globalAlpha = peak * def.glow * 0.85;
-        ctx.lineWidth = Math.max(2, 18 * def.softness);
+        ctx.globalAlpha = peak * glowVal * 0.85;
+        ctx.lineWidth = Math.max(2, 18 * softnessVal);
         ctx.beginPath();
         ctx.arc(w / 2, h / 2, Math.max(1, e * maxR), 0, Math.PI * 2);
         ctx.stroke();
@@ -1197,7 +1240,7 @@ export function renderCustomTransitionFrame(
       const slices = 10;
       const sh = h / slices;
       for (let i = 0; i < slices; i++) {
-        const offset = Math.sin(p * 40 + i * 7.1) * peak * (w * 0.09) * (0.4 + def.shake);
+        const offset = Math.sin(p * 40 + i * 7.1) * peak * (w * 0.09) * (0.4 + shakeVal);
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, i * sh, w, sh + 1);
@@ -1228,8 +1271,8 @@ export function renderCustomTransitionFrame(
   }
 
   // Luminous accent glow overlay
-  if (def.glow > 0.02 || def.base === 'flash') {
-    const glowAmt = def.base === 'flash' ? peak * Math.max(0.55, def.glow) : peak * def.glow * 0.7;
+  if (glowVal > 0.02 || def.base === 'flash') {
+    const glowAmt = def.base === 'flash' ? peak * Math.max(0.55, glowVal) : peak * glowVal * 0.7;
     ctx.save();
     ctx.globalCompositeOperation = 'screen';
     ctx.globalAlpha = Math.max(0, Math.min(1, glowAmt));
@@ -1412,13 +1455,14 @@ export function applyCustomEffectsOverlay(
     if (!layer.enabled) continue;
     const val = evaluateEffectLayerIntensity(layer, progress01) * globalIntensity;
     if (val <= 0.01) continue;
-    const spd = layer.speed ?? 1;
-    const px = ((layer.posX ?? 50) / 100) * w;
-    const py = ((layer.posY ?? 50) / 100) * h;
-    const scl = Math.max(0.15, layer.scale ?? 1);
-    const rotRad = ((layer.rotation ?? 0) * Math.PI) / 180;
+    const spd = evaluateEffectLayerProp(layer, 'speed', progress01, layer.speed ?? 1);
+    const px = (evaluateEffectLayerProp(layer, 'posX', progress01, layer.posX ?? 50) / 100) * w;
+    const py = (evaluateEffectLayerProp(layer, 'posY', progress01, layer.posY ?? 50) / 100) * h;
+    const scl = Math.max(0.15, evaluateEffectLayerProp(layer, 'scale', progress01, layer.scale ?? 1));
+    const rotRad = (evaluateEffectLayerProp(layer, 'rotation', progress01, layer.rotation ?? 0) * Math.PI) / 180;
     const blend = (layer.blendMode ?? 'lighter') as GlobalCompositeOperation;
-    const sens = layer.audioSensitivity ?? 1;
+    const sens = Math.max(0, evaluateEffectLayerProp(layer, 'audioSensitivity', progress01, layer.audioSensitivity ?? 1));
+    const countOverride = (fallback: number) => evaluateEffectLayerProp(layer, 'count', progress01, layer.count ?? fallback);
     const bassBoost = layer.audioReactive ? audioBass * sens : 0;
     const levelBoost = layer.audioReactive ? audioLevel * sens : 0;
 
@@ -1431,7 +1475,7 @@ export function applyCustomEffectsOverlay(
         const cOuter = layer.color2 || '#ff4d00';
         const pulse = 1 + Math.sin(timeSec * 3.6 * spd) * 0.055 + bassBoost * 0.32;
         const baseR = minDim * 0.135 * scl * pulse;
-        const rays = Math.max(6, Math.min(48, Math.round(layer.count ?? 14)));
+        const rays = Math.max(6, Math.min(48, Math.round(countOverride(14))));
 
         ctx.save();
         ctx.globalCompositeOperation = blend;
@@ -1530,7 +1574,7 @@ export function applyCustomEffectsOverlay(
       case 'god-rays': {
         const c1 = layer.color || '#ffd27d';
         const c2 = layer.color2 || '#ff7b00';
-        const rayCount = Math.max(4, Math.min(48, Math.round(layer.count ?? 16)));
+        const rayCount = Math.max(4, Math.min(48, Math.round(countOverride(16))));
         const reach = diag * 0.92 * scl * (1 + bassBoost * 0.22);
 
         ctx.save();
@@ -1567,7 +1611,7 @@ export function applyCustomEffectsOverlay(
       case 'lens-flare': {
         const c1 = layer.color || '#7dd3fc';
         const c2 = layer.color2 || '#ff9e44';
-        const ghosts = Math.max(2, Math.min(18, Math.round(layer.count ?? 7)));
+        const ghosts = Math.max(2, Math.min(18, Math.round(countOverride(7))));
         const boost = 1 + bassBoost * 0.3;
 
         ctx.save();
@@ -1721,7 +1765,7 @@ export function applyCustomEffectsOverlay(
       case 'particles': {
         const c1 = layer.color || '#ffb74d';
         const c2 = layer.color2 || '#ff3d00';
-        const count = Math.max(8, Math.min(180, Math.round(layer.count ?? 56)));
+        const count = Math.max(8, Math.min(180, Math.round(countOverride(56))));
 
         ctx.save();
         ctx.globalCompositeOperation = blend;
@@ -1770,7 +1814,7 @@ export function applyCustomEffectsOverlay(
       case 'lightning': {
         const c1 = layer.color || '#e0f2fe';
         const c2 = layer.color2 || '#38bdf8';
-        const bolts = Math.max(1, Math.min(16, Math.round(layer.count ?? 5)));
+        const bolts = Math.max(1, Math.min(16, Math.round(countOverride(5))));
         const step = Math.floor(timeSec * 14 * spd);
         const radius = diag * 0.46 * scl * (0.88 + bassBoost * 0.35);
 
@@ -1854,7 +1898,7 @@ export function applyCustomEffectsOverlay(
       case 'audio-bars': {
         const c1 = layer.color || '#06b6d4';
         const c2 = layer.color2 || '#f43f5e';
-        const barCount = Math.max(8, Math.min(96, Math.round(layer.count ?? 40)));
+        const barCount = Math.max(8, Math.min(96, Math.round(countOverride(40))));
         const spanW = w * Math.min(0.94, 0.78 * scl);
         const maxBarH = h * 0.34 * scl;
         const startX = px - spanW * 0.5;
@@ -1917,7 +1961,7 @@ export function applyCustomEffectsOverlay(
       case 'audio-ring': {
         const c1 = layer.color || '#22d3ee';
         const c2 = layer.color2 || '#a855f7';
-        const bars = Math.max(16, Math.min(128, Math.round(layer.count ?? 64)));
+        const bars = Math.max(16, Math.min(128, Math.round(countOverride(64))));
         const baseR = minDim * 0.19 * scl * (1 + bassBoost * 0.24);
         const maxBarLen = minDim * 0.18 * scl;
 
@@ -1987,7 +2031,7 @@ export function applyCustomEffectsOverlay(
       case 'audio-wave': {
         const c1 = layer.color || '#34d399';
         const c2 = layer.color2 || '#38bdf8';
-        const ptsCount = Math.max(24, Math.min(128, Math.round(layer.count ?? 64)));
+        const ptsCount = Math.max(24, Math.min(128, Math.round(countOverride(64))));
         const spanW = w * Math.min(1.0, 0.88 * scl);
         const startX = px - spanW * 0.5;
         const maxAmp = h * 0.22 * scl * val * (0.45 + levelBoost * 0.85 + bassBoost * 0.45);

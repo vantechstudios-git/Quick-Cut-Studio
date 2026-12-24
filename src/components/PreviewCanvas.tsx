@@ -34,6 +34,7 @@ import {
   renderTransitionFrame,
 } from '../utils/animations';
 import { applyLutToImageData, ensureLutLoaded, getCachedLut } from '../utils/lutParser';
+import { LiveAudioFxManager } from '../utils/liveAudioFx';
 import { applyCanvas2DChromaKey, WebGLCompositor } from '../utils/webglCompositor';
 import type { AudioMeterSnapshot } from './AudioMixer';
 
@@ -182,6 +183,12 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
   const maskScratchRef = useRef<HTMLCanvasElement | null>(null);
   const maskShapeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const adjScratchRef = useRef<HTMLCanvasElement | null>(null);
+  const lastGoodCompositeRef = useRef<HTMLCanvasElement | null>(null);
+  const lastGoodCompositeHasContentRef = useRef<boolean>(false);
+  const audioFxRef = useRef<LiveAudioFxManager | null>(null);
+  if (!audioFxRef.current && typeof window !== 'undefined') {
+    audioFxRef.current = new LiveAudioFxManager();
+  }
   const webglRef = useRef<WebGLCompositor | null>(null);
   const renderEngineRef = useRef<'webgl2' | 'canvas2d'>(renderEngine);
   renderEngineRef.current = renderEngine;
@@ -290,16 +297,26 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
     }
   }, [isPlaying, primaryPlaybackStateRef]);
 
-  // Cleanup pending proxy reload timers and WebGL2 resources on unmount
+  // Cleanup pending proxy reload timers, WebGL2 and Web Audio resources on unmount
   useEffect(() => {
+    const unlockAudio = () => {
+      audioFxRef.current?.unlock();
+    };
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+
     const timers = proxyReloadTimerRef.current;
     return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
       for (const id of timers.values()) {
         window.clearTimeout(id);
       }
       timers.clear();
       webglRef.current?.dispose();
       webglRef.current = null;
+      audioFxRef.current?.dispose();
+      audioFxRef.current = null;
     };
   }, []);
 
@@ -350,12 +367,18 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           }
           const fctx = frameCanvas.getContext('2d');
           if (fctx) {
-            fctx.drawImage(el, 0, 0, frameCanvas.width, frameCanvas.height);
-            lastGoodFrameTimeRef.current.set(clip.id, el.currentTime);
+            try {
+              fctx.drawImage(el, 0, 0, frameCanvas.width, frameCanvas.height);
+              lastGoodFrameTimeRef.current.set(clip.id, el.currentTime);
+            } catch {
+              // Keep previously cached valid frame on transient decode error
+            }
           }
-          source = frameCanvas;
-          sw = frameCanvas.width;
-          sh = frameCanvas.height;
+          if (frameCanvas.width > 0 && frameCanvas.height > 0) {
+            source = frameCanvas;
+            sw = frameCanvas.width;
+            sh = frameCanvas.height;
+          }
         } else if (cache && cache.width > 0 && cache.height > 0) {
           source = cache;
           sw = cache.width;
@@ -468,14 +491,18 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           webglRef.current = new WebGLCompositor();
         }
         if (webglRef.current.isAvailable()) {
-          gpuGraded = webglRef.current.gradeSource(source as TexImageSource, sw, sh, {
-            ...clip,
-            brightness: kf.brightness,
-            contrast: kf.contrast,
-            saturation: kf.saturation,
-            vignette: kf.vignette,
-            blur: kf.blur,
-          });
+          try {
+            gpuGraded = webglRef.current.gradeSource(source as TexImageSource, sw, sh, {
+              ...clip,
+              brightness: kf.brightness,
+              contrast: kf.contrast,
+              saturation: kf.saturation,
+              vignette: kf.vignette,
+              blur: kf.blur,
+            });
+          } catch {
+            gpuGraded = null;
+          }
         }
       }
 
@@ -681,8 +708,14 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           const def = fxDefs.find((d) => d.id === inst.effectId);
           if (!def || def.layers.length === 0) continue;
           ctx.save();
-          applyCustomEffectsOverlay(ctx, cw, ch, def.layers, progress01, inst.intensity ?? 1, localT, audioFrame);
-          ctx.restore();
+          try {
+            applyCustomEffectsOverlay(ctx, cw, ch, def.layers, progress01, inst.intensity ?? 1, localT, audioFrame);
+          } catch {
+            // Never let a single VFX layer crash playback rendering into blackscreen
+          } finally {
+            ctx.filter = 'none';
+            ctx.restore();
+          }
         }
       }
 
@@ -879,12 +912,19 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         const localT = t - start;
         const evalGain = evaluateVolumeKeyframes(clip, localT, dur);
         const masterGain = masterMutedRef.current ? 0 : Math.max(0, Math.min(2, masterVolumeRef.current));
-        const vol = Math.max(0, Math.min(1, evalGain * masterGain));
+        const linearVol = Math.max(0, Math.min(3, evalGain * masterGain));
+        const vol = Math.max(0, Math.min(1, linearVol));
         const detached = clip.kind === 'video' && clip.audioDetached;
         const shouldMute = !isTrackActive(clip.trackId) || clip.muted || detached || !playing || masterMutedRef.current;
+
+        const fxMgr = audioFxRef.current;
+        if (playing && !shouldMute) {
+          fxMgr?.unlock();
+        }
+        const routedViaWebAudio = fxMgr ? fxMgr.apply(el, clip.audioFx, linearVol, shouldMute) : false;
         el.muted = shouldMute;
         if (!shouldMute) {
-          el.volume = vol;
+          el.volume = routedViaWebAudio ? 1 : vol;
         }
 
         const liveNonSeekable = isLiveProxyStream(el, useProxy);
@@ -1065,8 +1105,13 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           if (!isTrackActive(clip.trackId) || clip.muted || detached) continue;
           const asset = proj.media.find((m) => m.id === clip.mediaId);
           if (clip.kind === 'video' && asset && !asset.hasAudio) continue;
+          const el =
+            clip.kind === 'video'
+              ? videoElsRef.current.get(clip.id)
+              : audioElsRef.current.get(clip.id);
+          const liveLv = el && audioFxRef.current ? audioFxRef.current.getLiveLevel(el) : null;
           const gain = evaluateVolumeKeyframes(clip, t - clip.start, d);
-          const lv = Math.min(1, gain * 0.65);
+          const lv = liveLv !== null ? Math.min(1, liveLv * 1.15) : Math.min(1, gain * 0.65);
           trackLevels[clip.trackId] = Math.min(1, (trackLevels[clip.trackId] ?? 0) + lv);
           activeSum += lv;
         }
@@ -1136,6 +1181,9 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       .filter((tr) => tr.kind === 'video' && tr.visible)
       .sort((a, b) => a.order - b.order);
 
+    let hasAnyActiveVideoClip = false;
+    let drewAnyClipFrame = false;
+
     visibleVideoTracks.forEach((track, trackIdx) => {
       const isPrimary = trackIdx === 0;
       const trackClips = proj.clips
@@ -1148,6 +1196,9 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       });
 
       if (active.length === 0) return;
+      if (active.some((c) => !c.isAdjustmentLayer)) {
+        hasAnyActiveVideoClip = true;
+      }
 
       const drawPairTransition = (
         fromClip: VideoClip | null,
@@ -1243,7 +1294,16 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         const progress = (t - toClip.start) / overlapDur;
 
         if (toClip.transitionIn !== 'none' && progress >= 0 && progress <= 1) {
-          drawPairTransition(fromClip, t, toClip, progress);
+          ctx.save();
+          try {
+            drawPairTransition(fromClip, t, toClip, progress);
+            drewAnyClipFrame = true;
+          } catch {
+            // fallback below on next tick / last good frame
+          } finally {
+            ctx.filter = 'none';
+            ctx.restore();
+          }
           return;
         }
       }
@@ -1262,12 +1322,21 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
             prevClip && Math.abs(prevClip.start + getClipDuration(prevClip) - mainClip.start) < 0.25
               ? prevClip
               : null;
-          drawPairTransition(
-            adjacent,
-            adjacent ? adjacent.start + getClipDuration(adjacent) - 0.04 : 0,
-            mainClip,
-            progress
-          );
+          ctx.save();
+          try {
+            drawPairTransition(
+              adjacent,
+              adjacent ? adjacent.start + getClipDuration(adjacent) - 0.04 : 0,
+              mainClip,
+              progress
+            );
+            drewAnyClipFrame = true;
+          } catch {
+            // protect canvas from transition failures
+          } finally {
+            ctx.filter = 'none';
+            ctx.restore();
+          }
           return;
         }
       }
@@ -1286,52 +1355,99 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           const adjBuf = getOrCreateBuffer(adjScratchRef, canvas.width, canvas.height);
           const aCtx = adjBuf.getContext('2d', { willReadFrequently: Boolean(clip.lut?.serverFile) });
           if (aCtx) {
-            aCtx.save();
-            aCtx.setTransform(1, 0, 0, 1, 0, 0);
-            aCtx.clearRect(0, 0, adjBuf.width, adjBuf.height);
-            aCtx.filter = cssFilter;
-            aCtx.drawImage(canvas, 0, 0);
-            aCtx.filter = 'none';
-            if (clip.lut?.serverFile && (clip.lut.intensity ?? 1) > 0.01) {
-              const lut = getCachedLut(clip.lut.serverFile);
-              if (!lut) {
-                void ensureLutLoaded(clip.lut.serverFile).then((loaded) => {
-                  if (loaded) renderFrameRef.current?.();
-                });
-              } else {
-                const imgData = aCtx.getImageData(0, 0, adjBuf.width, adjBuf.height);
-                applyLutToImageData(imgData, lut, clip.lut.intensity ?? 1);
-                aCtx.putImageData(imgData, 0, 0);
+            try {
+              aCtx.save();
+              aCtx.setTransform(1, 0, 0, 1, 0, 0);
+              aCtx.clearRect(0, 0, adjBuf.width, adjBuf.height);
+              aCtx.filter = cssFilter;
+              aCtx.drawImage(canvas, 0, 0);
+              aCtx.filter = 'none';
+              if (clip.lut?.serverFile && (clip.lut.intensity ?? 1) > 0.01) {
+                const lut = getCachedLut(clip.lut.serverFile);
+                if (!lut) {
+                  void ensureLutLoaded(clip.lut.serverFile).then((loaded) => {
+                    if (loaded) renderFrameRef.current?.();
+                  });
+                } else {
+                  const imgData = aCtx.getImageData(0, 0, adjBuf.width, adjBuf.height);
+                  applyLutToImageData(imgData, lut, clip.lut.intensity ?? 1);
+                  aCtx.putImageData(imgData, 0, 0);
+                }
               }
-            }
-            if ((kf.vignette ?? 0) > 0.04) {
-              const grad = aCtx.createRadialGradient(
-                adjBuf.width / 2,
-                adjBuf.height / 2,
-                Math.min(adjBuf.width, adjBuf.height) * 0.25,
-                adjBuf.width / 2,
-                adjBuf.height / 2,
-                Math.max(adjBuf.width, adjBuf.height) * 0.72
-              );
-              grad.addColorStop(0, 'rgba(0,0,0,0)');
-              grad.addColorStop(1, `rgba(0,0,0,${Math.min(0.85, kf.vignette * 0.85).toFixed(3)})`);
-              aCtx.fillStyle = grad;
-              aCtx.fillRect(0, 0, adjBuf.width, adjBuf.height);
-            }
-            aCtx.restore();
+              if ((kf.vignette ?? 0) > 0.04) {
+                const grad = aCtx.createRadialGradient(
+                  adjBuf.width / 2,
+                  adjBuf.height / 2,
+                  Math.min(adjBuf.width, adjBuf.height) * 0.25,
+                  adjBuf.width / 2,
+                  adjBuf.height / 2,
+                  Math.max(adjBuf.width, adjBuf.height) * 0.72
+                );
+                grad.addColorStop(0, 'rgba(0,0,0,0)');
+                grad.addColorStop(1, `rgba(0,0,0,${Math.min(0.85, kf.vignette * 0.85).toFixed(3)})`);
+                aCtx.fillStyle = grad;
+                aCtx.fillRect(0, 0, adjBuf.width, adjBuf.height);
+              }
+              aCtx.restore();
 
-            ctx.save();
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.globalAlpha = Math.max(0, Math.min(1, kf.opacity ?? 1));
-            ctx.globalCompositeOperation = 'source-over';
-            ctx.drawImage(adjBuf, 0, 0);
-            ctx.restore();
+              ctx.save();
+              ctx.setTransform(1, 0, 0, 1, 0, 0);
+              ctx.globalAlpha = Math.max(0, Math.min(1, kf.opacity ?? 1));
+              ctx.globalCompositeOperation = 'source-over';
+              ctx.drawImage(adjBuf, 0, 0);
+              ctx.restore();
+            } catch {
+              aCtx.filter = 'none';
+              ctx.filter = 'none';
+            }
           }
           continue;
         }
-        drawSingleVideoClip(ctx, clip, t, cw, ch, isPrimary);
+        ctx.save();
+        try {
+          const prevBoxCount = clipBoxesRef.current.size;
+          drawSingleVideoClip(ctx, clip, t, cw, ch, isPrimary);
+          if (clipBoxesRef.current.size > prevBoxCount || clipBoxesRef.current.has(clip.id)) {
+            drewAnyClipFrame = true;
+          }
+        } catch {
+          // Guard against transient GPU/decode/effect errors wiping the canvas
+        } finally {
+          ctx.filter = 'none';
+          ctx.restore();
+        }
       }
     });
+
+    // Blackscreen shield: if an active video clip exists at time t but momentarily
+    // returned no frame (decode stall / seek under heavy load / WebGL reset), keep
+    // the last valid composited video frame instead of flashing pure black.
+    if (hasAnyActiveVideoClip && !drewAnyClipFrame && lastGoodCompositeHasContentRef.current && lastGoodCompositeRef.current) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+      ctx.filter = 'none';
+      ctx.drawImage(lastGoodCompositeRef.current, 0, 0, canvas.width, canvas.height);
+      ctx.restore();
+    } else if (drewAnyClipFrame) {
+      const snapBuf = getOrCreateBuffer(lastGoodCompositeRef, canvas.width, canvas.height);
+      const sCtx = snapBuf.getContext('2d');
+      if (sCtx) {
+        try {
+          sCtx.setTransform(1, 0, 0, 1, 0, 0);
+          sCtx.globalCompositeOperation = 'source-over';
+          sCtx.globalAlpha = 1;
+          sCtx.filter = 'none';
+          sCtx.drawImage(canvas, 0, 0);
+          lastGoodCompositeHasContentRef.current = true;
+        } catch {
+          // ignore snapshot error
+        }
+      }
+    } else if (!hasAnyActiveVideoClip) {
+      lastGoodCompositeHasContentRef.current = false;
+    }
 
     // Subtitles
     if (proj.subtitles.enabled && proj.subtitles.items.length > 0) {

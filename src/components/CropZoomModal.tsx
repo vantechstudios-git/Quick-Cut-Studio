@@ -12,11 +12,13 @@ import {
 import type { CropZoomRect, CropZoomSettings, KeyframeEasing, MediaAsset, VideoClip } from '../types';
 import { DEFAULT_CROP_ZOOM } from '../studioLibrary';
 import { evaluateCropZoom } from '../utils/animations';
-import { getClipDuration } from '../catalog';
+import { formatTimecode, getClipDuration } from '../catalog';
 
 interface CropZoomModalProps {
   clip: VideoClip;
   asset?: MediaAsset;
+  playheadTime?: number;
+  fallbackFrameUrl?: string;
   onApply: (next: CropZoomSettings) => void;
   onClose: () => void;
 }
@@ -39,6 +41,8 @@ function clamp(v: number, min: number, max: number): number {
 export const CropZoomModal: React.FC<CropZoomModalProps> = ({
   clip,
   asset,
+  playheadTime,
+  fallbackFrameUrl,
   onApply,
   onClose,
 }) => {
@@ -49,9 +53,21 @@ export const CropZoomModal: React.FC<CropZoomModalProps> = ({
     startBox: { ...(clip.cropZoom?.startBox ?? DEFAULT_CROP_ZOOM.startBox) },
     endBox: { ...(clip.cropZoom?.endBox ?? DEFAULT_CROP_ZOOM.endBox) },
   }));
+  const clipDuration = useMemo(() => Math.max(0.2, getClipDuration(clip)), [clip]);
+  const initialProgress = useMemo(() => {
+    if (typeof playheadTime !== 'number') return 0;
+    const localT = playheadTime - clip.start;
+    if (localT >= 0 && localT <= clipDuration) {
+      return clamp(localT / clipDuration, 0, 1);
+    }
+    return 0;
+  }, [playheadTime, clip.start, clipDuration]);
+
   const [playing, setPlaying] = useState(false);
-  const [progress, setProgress] = useState(0);
+  const [progress, setProgress] = useState(initialProgress);
   const [activeBox, setActiveBox] = useState<'start' | 'end'>('start');
+  const [videoReady, setVideoReady] = useState(false);
+  const [videoError, setVideoError] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -59,9 +75,37 @@ export const CropZoomModal: React.FC<CropZoomModalProps> = ({
   const rafRef = useRef<number | null>(null);
   const lastTsRef = useRef<number | null>(null);
 
-  const clipDuration = useMemo(() => Math.max(0.5, getClipDuration(clip)), [clip]);
+  const speed = Math.max(0.1, clip.speed || 1);
+  const sourceStart = Math.max(0, clip.trimStart || 0);
+  const sourceEnd = useMemo(() => {
+    const rawEnd = clip.trimEnd > sourceStart ? clip.trimEnd : sourceStart + clipDuration * speed;
+    return asset?.duration ? Math.min(asset.duration, rawEnd) : rawEnd;
+  }, [clip.trimEnd, sourceStart, clipDuration, speed, asset?.duration]);
+
   const mediaSrc = asset ? asset.previewUrl || asset.url : '';
+  const fallbackSrc = fallbackFrameUrl || asset?.thumbnailUrl || '';
   const isImage = asset?.type === 'image';
+
+  const seekVideoToProgress = useCallback(
+    (p: number) => {
+      const v = videoRef.current;
+      if (!v || isImage) return;
+      const target = clamp(sourceStart + p * (sourceEnd - sourceStart), sourceStart, Math.max(sourceStart, sourceEnd - 0.03));
+      if (v.readyState >= 1 && Math.abs(v.currentTime - target) > 0.03) {
+        try {
+          v.currentTime = target;
+        } catch {
+          // ignore transient seek rejection
+        }
+      }
+    },
+    [isImage, sourceStart, sourceEnd]
+  );
+
+  useEffect(() => {
+    setVideoReady(false);
+    setVideoError(false);
+  }, [mediaSrc]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -82,8 +126,10 @@ export const CropZoomModal: React.FC<CropZoomModalProps> = ({
       const dt = (ts - lastTsRef.current) / 1000;
       lastTsRef.current = ts;
       setProgress((prev) => {
-        const next = prev + dt / Math.min(4, Math.max(1.2, clipDuration));
-        return next >= 1 ? 0 : next;
+        const next = prev + dt / Math.max(0.5, clipDuration);
+        const wrapped = next >= 1 ? 0 : next;
+        seekVideoToProgress(wrapped);
+        return wrapped;
       });
       rafRef.current = requestAnimationFrame(tick);
     };
@@ -91,7 +137,13 @@ export const CropZoomModal: React.FC<CropZoomModalProps> = ({
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
     };
-  }, [playing, clipDuration]);
+  }, [playing, clipDuration, seekVideoToProgress]);
+
+  useEffect(() => {
+    if (!playing) {
+      seekVideoToProgress(progress);
+    }
+  }, [progress, playing, seekVideoToProgress]);
 
   const handlePointerDown = (
     e: React.PointerEvent,
@@ -300,27 +352,55 @@ export const CropZoomModal: React.FC<CropZoomModalProps> = ({
                       className="h-full w-full object-contain pointer-events-none"
                       draggable={false}
                     />
-                  ) : mediaSrc ? (
-                    <video
-                      ref={videoRef}
-                      src={mediaSrc}
-                      muted
-                      playsInline
-                      preload="metadata"
-                      onLoadedMetadata={(e) => {
-                        const v = e.currentTarget;
-                        if (Number.isFinite(clip.trimStart)) {
-                          v.currentTime = Math.max(0, clip.trimStart);
-                        }
-                      }}
-                      className="h-full w-full object-contain pointer-events-none"
-                    />
                   ) : (
-                    <div className="flex h-full w-full items-center justify-center text-xs text-zinc-500">
-                      Keine Vorschau verfügbar
-                    </div>
+                    <>
+                      {fallbackSrc && (!videoReady || videoError) && (
+                        <img
+                          src={fallbackSrc}
+                          alt={clip.name}
+                          className="absolute inset-0 h-full w-full object-contain pointer-events-none"
+                          draggable={false}
+                        />
+                      )}
+                      {mediaSrc && !videoError ? (
+                        <video
+                          ref={videoRef}
+                          src={mediaSrc}
+                          muted
+                          playsInline
+                          preload="auto"
+                          poster={fallbackSrc || undefined}
+                          onLoadedMetadata={() => {
+                            seekVideoToProgress(progress);
+                          }}
+                          onLoadedData={(e) => {
+                            const v = e.currentTarget;
+                            if (v.readyState >= 2 && v.videoWidth > 0) setVideoReady(true);
+                          }}
+                          onSeeked={(e) => {
+                            const v = e.currentTarget;
+                            if (v.readyState >= 2 && v.videoWidth > 0) setVideoReady(true);
+                          }}
+                          onError={() => {
+                            setVideoError(true);
+                          }}
+                          className={`relative h-full w-full object-contain pointer-events-none transition-opacity duration-150 ${
+                            videoReady ? 'opacity-100' : fallbackSrc ? 'opacity-0' : 'opacity-100'
+                          }`}
+                        />
+                      ) : !fallbackSrc ? (
+                        <div className="flex h-full w-full items-center justify-center text-xs text-zinc-500">
+                          Keine Vorschau verfügbar
+                        </div>
+                      ) : null}
+                    </>
                   )}
                 </div>
+              </div>
+
+              {/* Clip range badge */}
+              <div className="pointer-events-none absolute left-2.5 bottom-2.5 z-30 rounded-md bg-black/75 px-2 py-0.5 font-mono text-[10px] text-zinc-200 backdrop-blur-sm">
+                Clip-Ausschnitt: {formatTimecode(sourceStart)} – {formatTimecode(sourceEnd)} ({clipDuration.toFixed(1)}s)
               </div>
 
               {/* Dynamic Zoom Box Overlays */}
@@ -351,36 +431,62 @@ export const CropZoomModal: React.FC<CropZoomModalProps> = ({
               </div>
             </div>
 
-            {/* Playback preview strip */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPlaying((p) => !p)}
-                  className="studio-btn flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-zinc-100"
-                >
-                  {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                  {playing ? 'Stopp' : 'Zoom-Vorschau'}
-                </button>
-                <button
-                  type="button"
-                  onClick={swapBoxes}
-                  className="studio-btn flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-zinc-200"
-                  title="Start- und End-Rahmen tauschen"
-                >
-                  <ArrowLeftRight className="h-3.5 w-3.5" />
-                  Tauschen
-                </button>
+            {/* Clip-local scrubber & Playback preview strip */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-2.5 rounded-lg bg-[var(--qc-well-bg)] px-3 py-1.5 border border-[var(--qc-border)]">
+                <span className="font-mono text-[10px] tabular-nums text-zinc-300 w-12">
+                  {formatTimecode(progress * clipDuration)}
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.005}
+                  value={progress}
+                  onChange={(e) => {
+                    setPlaying(false);
+                    const nextP = Number(e.target.value);
+                    setProgress(nextP);
+                    seekVideoToProgress(nextP);
+                  }}
+                  className="studio-range flex-1"
+                  title="Position innerhalb dieses Timeline-Clips"
+                />
+                <span className="font-mono text-[10px] tabular-nums text-zinc-500 w-12 text-right">
+                  {formatTimecode(clipDuration)}
+                </span>
               </div>
-              <div className="flex items-center gap-3 text-[11px] text-zinc-400">
-                <span className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />
-                  Start-Rahmen
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-sm bg-rose-500" />
-                  End-Rahmen
-                </span>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPlaying((p) => !p)}
+                    className="studio-btn flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold text-zinc-100"
+                  >
+                    {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                    {playing ? 'Stopp' : 'Zoom-Vorschau'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={swapBoxes}
+                    className="studio-btn flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-zinc-200"
+                    title="Start- und End-Rahmen tauschen"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    Tauschen
+                  </button>
+                </div>
+                <div className="flex items-center gap-3 text-[11px] text-zinc-400">
+                  <span className="flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />
+                    Start-Rahmen
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-rose-500" />
+                    End-Rahmen
+                  </span>
+                </div>
               </div>
             </div>
           </div>

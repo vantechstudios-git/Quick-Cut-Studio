@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Copy,
+  Diamond,
   Pause,
   Play,
   Plus,
+  RotateCcw,
   Save,
   Shuffle,
   Trash2,
@@ -14,8 +16,10 @@ import type {
   CustomTransitionDef,
   CustomTransitionDirection,
   KeyframeEasing,
+  TransitionKeyframeProperty,
+  TransitionParamKeyframe,
 } from '../types';
-import { renderCustomTransitionFrame } from '../utils/animations';
+import { evaluateTransitionProp, renderCustomTransitionFrame } from '../utils/animations';
 
 interface TransitionCreatorProps {
   transitions: CustomTransitionDef[];
@@ -63,6 +67,18 @@ const CATEGORIES: CustomTransitionDef['category'][] = [
   'Kino',
   'Licht',
 ];
+
+const TR_PROP_META: Record<
+  TransitionKeyframeProperty,
+  { label: string; min: number; max: number; step: number; fmt: (v: number) => string }
+> = {
+  softness: { label: 'Weichheit', min: 0, max: 1, step: 0.02, fmt: (v) => `${Math.round(v * 100)}%` },
+  blur: { label: 'Bewegungs-Blur', min: 0, max: 1, step: 0.02, fmt: (v) => `${Math.round(v * 100)}%` },
+  glow: { label: 'Licht / Glow', min: 0, max: 1, step: 0.02, fmt: (v) => `${Math.round(v * 100)}%` },
+  zoom: { label: 'Zoom-Punch', min: 0, max: 1, step: 0.02, fmt: (v) => `${Math.round(v * 100)}%` },
+  rotate: { label: 'Rotation', min: -1, max: 1, step: 0.05, fmt: (v) => `${Math.round(v * 180)}°` },
+  shake: { label: 'Kamera-Shake', min: 0, max: 1, step: 0.02, fmt: (v) => `${Math.round(v * 100)}%` },
+};
 
 const makeEmptyTransition = (): CustomTransitionDef => ({
   id: `ct_user_${Date.now()}`,
@@ -206,6 +222,55 @@ export const TransitionCreator: React.FC<TransitionCreatorProps> = ({
     setDraft(saved);
     onSaveTransition(saved);
     onNotify(`Übergang „${saved.name}“ gespeichert & im Medienlager verfügbar.`);
+  };
+
+  const getKfState = (prop: TransitionKeyframeProperty): 'none' | 'between' | 'on' => {
+    const kfs = (draft.keyframes || []).filter((k) => k.property === prop);
+    if (kfs.length === 0) return 'none';
+    return kfs.some((k) => Math.abs(k.timePct - progressPct) <= 2) ? 'on' : 'between';
+  };
+
+  const togglePropKf = (prop: TransitionKeyframeProperty, currentVal: number) => {
+    const pct = Math.max(0, Math.min(100, Math.round(progressRef.current * 100)));
+    setDraft((prev) => {
+      const list = prev.keyframes || [];
+      const hit = list.find((k) => k.property === prop && Math.abs(k.timePct - pct) <= 2);
+      if (hit) {
+        return { ...prev, keyframes: list.filter((k) => k.id !== hit.id) };
+      }
+      const next: TransitionParamKeyframe = {
+        id: `tkf_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        timePct: pct,
+        property: prop,
+        value: Math.round(currentVal * 1000) / 1000,
+        easing: 'ease-in-out',
+      };
+      return { ...prev, keyframes: [...list, next].sort((a, b) => a.timePct - b.timePct) };
+    });
+  };
+
+  const updatePropWithKf = (prop: TransitionKeyframeProperty, val: number) => {
+    const pct = Math.max(0, Math.min(100, Math.round(progressRef.current * 100)));
+    setDraft((prev) => {
+      const list = prev.keyframes || [];
+      const hasProp = list.some((k) => k.property === prop);
+      if (!hasProp) return { ...prev, [prop]: val };
+      const idx = list.findIndex((k) => k.property === prop && Math.abs(k.timePct - pct) <= 2);
+      const nextKfs =
+        idx >= 0
+          ? list.map((k, i) => (i === idx ? { ...k, value: val } : k))
+          : [
+              ...list,
+              {
+                id: `tkf_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                timePct: pct,
+                property: prop,
+                value: val,
+                easing: 'ease-in-out' as KeyframeEasing,
+              },
+            ].sort((a, b) => a.timePct - b.timePct);
+      return { ...prev, [prop]: val, keyframes: nextKfs };
+    });
   };
 
   return (
@@ -383,6 +448,45 @@ export const TransitionCreator: React.FC<TransitionCreatorProps> = ({
             </span>
           </div>
         </div>
+
+        {/* Transition Keyframe Timeline */}
+        <div className="studio-panel flex shrink-0 flex-col px-3.5 py-2.5 gap-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold text-zinc-200">
+              Parameter-Keyframes ({draft.keyframes?.length ?? 0})
+            </span>
+            {(draft.keyframes?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                onClick={() => setDraft((p) => ({ ...p, keyframes: [] }))}
+                className="studio-btn flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] text-zinc-300 cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Alle löschen
+              </button>
+            )}
+          </div>
+          <div className="relative h-6 rounded bg-black/45">
+            <div
+              className="pointer-events-none absolute inset-y-0 w-[1.5px] bg-white/60"
+              style={{ left: `${progressPct}%` }}
+            />
+            {(draft.keyframes || []).map((kf) => (
+              <button
+                key={kf.id}
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  progressRef.current = kf.timePct / 100;
+                  setProgressPct(kf.timePct);
+                }}
+                className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px] border border-white/80 bg-amber-400 shadow cursor-pointer"
+                style={{ left: `${kf.timePct}%` }}
+                title={`${TR_PROP_META[kf.property].label} · ${kf.timePct}% · ${TR_PROP_META[kf.property].fmt(kf.value)}`}
+              />
+            ))}
+          </div>
+        </div>
       </main>
 
       {/* Right: Transition Parameters */}
@@ -442,31 +546,71 @@ export const TransitionCreator: React.FC<TransitionCreatorProps> = ({
             </div>
           </div>
 
-          {[
-            { label: 'Dauer', value: draft.duration, min: 0.2, max: 2.5, step: 0.05, fmt: (v: number) => `${v.toFixed(2)}s`, set: (v: number) => setDraft((p) => ({ ...p, duration: v })) },
-            { label: 'Weichheit', value: draft.softness, min: 0, max: 1, step: 0.02, fmt: (v: number) => `${Math.round(v * 100)}%`, set: (v: number) => setDraft((p) => ({ ...p, softness: v })) },
-            { label: 'Bewegungs-Blur', value: draft.blur, min: 0, max: 1, step: 0.02, fmt: (v: number) => `${Math.round(v * 100)}%`, set: (v: number) => setDraft((p) => ({ ...p, blur: v })) },
-            { label: 'Licht / Glow', value: draft.glow, min: 0, max: 1, step: 0.02, fmt: (v: number) => `${Math.round(v * 100)}%`, set: (v: number) => setDraft((p) => ({ ...p, glow: v })) },
-            { label: 'Zoom-Punch', value: draft.zoom, min: 0, max: 1, step: 0.02, fmt: (v: number) => `${Math.round(v * 100)}%`, set: (v: number) => setDraft((p) => ({ ...p, zoom: v })) },
-            { label: 'Rotation', value: draft.rotate, min: -1, max: 1, step: 0.05, fmt: (v: number) => `${Math.round(v * 180)}°`, set: (v: number) => setDraft((p) => ({ ...p, rotate: v })) },
-            { label: 'Kamera-Shake', value: draft.shake, min: 0, max: 1, step: 0.02, fmt: (v: number) => `${Math.round(v * 100)}%`, set: (v: number) => setDraft((p) => ({ ...p, shake: v })) },
-          ].map((s) => (
-            <div key={s.label} className="space-y-1">
-              <div className="flex justify-between text-[11px]">
-                <span className="text-zinc-400">{s.label}</span>
-                <span className="font-mono tabular-nums text-zinc-200">{s.fmt(s.value)}</span>
-              </div>
-              <input
-                type="range"
-                min={s.min}
-                max={s.max}
-                step={s.step}
-                value={s.value}
-                onChange={(e) => s.set(Number(e.target.value))}
-                className="studio-range w-full"
-              />
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-zinc-400">Dauer</span>
+              <span className="font-mono tabular-nums text-zinc-200">{draft.duration.toFixed(2)}s</span>
             </div>
-          ))}
+            <input
+              type="range"
+              min={0.2}
+              max={2.5}
+              step={0.05}
+              value={draft.duration}
+              onChange={(e) => setDraft((p) => ({ ...p, duration: Number(e.target.value) }))}
+              className="studio-range w-full"
+            />
+          </div>
+
+          {(['softness', 'blur', 'glow', 'zoom', 'rotate', 'shake'] as TransitionKeyframeProperty[]).map((prop) => {
+            const meta = TR_PROP_META[prop];
+            const kfState = getKfState(prop);
+            const liveVal = evaluateTransitionProp(draft, prop, progressPct / 100);
+            return (
+              <div key={prop} className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className={kfState !== 'none' ? 'text-amber-100 font-medium' : 'text-zinc-400'}>
+                    {meta.label}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono tabular-nums text-zinc-200">{meta.fmt(liveVal)}</span>
+                    <button
+                      type="button"
+                      onClick={() => togglePropKf(prop, liveVal)}
+                      className="flex h-4.5 w-4.5 items-center justify-center rounded transition-transform hover:scale-115 cursor-pointer"
+                      title={
+                        kfState === 'on'
+                          ? `Keyframe für ${meta.label} hier entfernen`
+                          : kfState === 'between'
+                            ? `Keyframe für ${meta.label} hier hinzufügen`
+                            : `Keying für ${meta.label} aktivieren & hier setzen`
+                      }
+                      aria-label={`Keyframe für ${meta.label}`}
+                    >
+                      <Diamond
+                        className={`h-3 w-3 transition-colors ${
+                          kfState === 'on'
+                            ? 'fill-amber-300 text-amber-300 drop-shadow-[0_0_5px_rgba(251,191,36,0.9)]'
+                            : kfState === 'between'
+                              ? 'text-amber-300/80 hover:text-amber-200'
+                              : 'text-zinc-600 hover:text-zinc-300'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={meta.min}
+                  max={meta.max}
+                  step={meta.step}
+                  value={liveVal}
+                  onChange={(e) => updatePropWithKf(prop, Number(e.target.value))}
+                  className="studio-range w-full"
+                />
+              </div>
+            );
+          })}
 
           <div className="flex items-center justify-between">
             <span className="text-[11px] text-zinc-400">Glow-Farbe</span>
@@ -480,6 +624,48 @@ export const TransitionCreator: React.FC<TransitionCreatorProps> = ({
               <span className="font-mono text-[10px] text-zinc-300">{draft.glowColor}</span>
             </div>
           </div>
+
+          {(draft.keyframes?.length ?? 0) > 0 && (
+            <div className="border-t border-white/[0.08] pt-3 space-y-1.5">
+              <span className="text-[11px] font-bold text-zinc-200">
+                Gesetzte Keyframes ({draft.keyframes?.length})
+              </span>
+              <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+                {(draft.keyframes || []).map((kf) => {
+                  const meta = TR_PROP_META[kf.property];
+                  return (
+                    <div key={kf.id} className="studio-well rounded-lg px-2 py-1.5 flex items-center justify-between gap-2 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsPlaying(false);
+                          progressRef.current = kf.timePct / 100;
+                          setProgressPct(kf.timePct);
+                        }}
+                        className="flex items-center gap-1.5 min-w-0 cursor-pointer"
+                      >
+                        <span className="font-mono text-amber-300">{kf.timePct}%</span>
+                        <span className="truncate text-zinc-200">{meta.label}</span>
+                        <span className="font-mono text-zinc-400">{meta.fmt(kf.value)}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraft((p) => ({
+                            ...p,
+                            keyframes: (p.keyframes || []).filter((k) => k.id !== kf.id),
+                          }))
+                        }
+                        className="rounded p-0.5 text-zinc-500 hover:text-rose-300 cursor-pointer"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </aside>
     </div>

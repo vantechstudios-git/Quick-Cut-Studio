@@ -3199,10 +3199,16 @@ export default function App() {
         setSnapping((s) => !s);
       } else if (matchesHotkey(e, hk.zoomIn)) {
         e.preventDefault();
-        setPxPerSec((z) => Math.min(600, Math.round(z * 1.25)));
+        setPxPerSec((z) => {
+          const next = Math.min(600, z * 1.25);
+          return next < 10 ? Math.round(next * 100) / 100 : Math.round(next * 10) / 10;
+        });
       } else if (matchesHotkey(e, hk.zoomOut)) {
         e.preventDefault();
-        setPxPerSec((z) => Math.max(2, Math.round(z / 1.25)));
+        setPxPerSec((z) => {
+          const next = Math.max(0.2, z / 1.25);
+          return next < 10 ? Math.round(next * 100) / 100 : Math.round(next * 10) / 10;
+        });
       } else if (matchesHotkey(e, hk.toggleMediaPanel)) {
         e.preventDefault();
         setSettings((prev) => ({
@@ -4436,10 +4442,15 @@ export default function App() {
             : undefined;
           if (!czClip) return null;
           const czAsset = project.media.find((m) => m.id === czClip.mediaId);
+          const curTime = playheadRef.current;
+          const isPlayheadInsideClip = curTime >= czClip.start && curTime <= czClip.start + getClipDuration(czClip);
+          const capturedUrl = isPlayheadInsideClip ? previewRef.current?.captureScreenshot()?.dataUrl : undefined;
           return (
             <CropZoomModal
               clip={czClip}
               asset={czAsset}
+              playheadTime={curTime}
+              fallbackFrameUrl={capturedUrl || czAsset?.thumbnailUrl}
               onApply={(next: CropZoomSettings) => {
                 updateClip(czClip.id, { cropZoom: next }, true);
                 setCropZoomClipId(null);

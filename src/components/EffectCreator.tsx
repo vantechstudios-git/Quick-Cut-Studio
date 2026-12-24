@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Copy,
   Crosshair,
+  Diamond,
   Eye,
   EyeOff,
   Music,
@@ -23,11 +24,14 @@ import type {
   EffectBlendMode,
   EffectLayer,
   EffectLayerKeyframe,
+  EffectLayerKeyframeProperty,
   EffectLayerType,
   KeyframeEasing,
 } from '../types';
 import {
   applyCustomEffectsOverlay,
+  evaluateEffectLayerIntensity,
+  evaluateEffectLayerProp,
   generateSyntheticAudioFrame,
   type SyntheticAudioMode,
 } from '../utils/animations';
@@ -119,6 +123,47 @@ const AUDIO_CAPABLE_TYPES = new Set<EffectLayerType>([
 
 type BackdropMode = 'dark' | 'studio' | 'image';
 type BlockGroupFilter = 'Alle' | EffectLayerCatalogItem['group'];
+
+const FX_PROP_META: Record<EffectLayerKeyframeProperty, { label: string; min: number; max: number; step: number; fmt: (v: number) => string }> = {
+  intensity: { label: 'Intensität', min: 0, max: 1, step: 0.01, fmt: (v) => `${Math.round(v * 100)}%` },
+  speed: { label: 'Tempo', min: 0.1, max: 4, step: 0.1, fmt: (v) => `${v.toFixed(1)}x` },
+  posX: { label: 'Position X', min: 0, max: 100, step: 1, fmt: (v) => `${Math.round(v)}%` },
+  posY: { label: 'Position Y', min: 0, max: 100, step: 1, fmt: (v) => `${Math.round(v)}%` },
+  scale: { label: 'Skalierung', min: 0.25, max: 2.6, step: 0.05, fmt: (v) => `${Math.round(v * 100)}%` },
+  rotation: { label: 'Rotation', min: -180, max: 180, step: 1, fmt: (v) => `${Math.round(v)}°` },
+  count: { label: 'Menge', min: 1, max: 160, step: 1, fmt: (v) => `${Math.round(v)}` },
+  audioSensitivity: { label: 'Bass-Reaktivität', min: 0.1, max: 2, step: 0.05, fmt: (v) => `${Math.round(v * 100)}%` },
+};
+
+const KfDiamondBtn: React.FC<{
+  state: 'none' | 'between' | 'on';
+  label: string;
+  onClick: () => void;
+}> = ({ state, label, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className="flex h-4.5 w-4.5 items-center justify-center rounded transition-transform hover:scale-115 cursor-pointer"
+    title={
+      state === 'on'
+        ? `Keyframe für ${label} hier entfernen`
+        : state === 'between'
+          ? `Keyframe für ${label} an aktueller Position hinzufügen`
+          : `Keying für ${label} aktivieren & hier setzen`
+    }
+    aria-label={`Keyframe für ${label}`}
+  >
+    <Diamond
+      className={`h-3 w-3 transition-colors ${
+        state === 'on'
+          ? 'fill-amber-300 text-amber-300 drop-shadow-[0_0_5px_rgba(251,191,36,0.9)]'
+          : state === 'between'
+            ? 'text-amber-300/80 hover:text-amber-200'
+            : 'text-zinc-600 hover:text-zinc-300'
+      }`}
+    />
+  </button>
+);
 
 const makeEmptyEffect = (): CustomEffectDef => ({
   id: `fx_user_${Date.now()}`,
@@ -440,16 +485,118 @@ export const EffectCreator: React.FC<EffectCreatorProps> = ({
     });
   };
 
+  const getLayerKfState = (
+    layer: EffectLayer,
+    prop: EffectLayerKeyframeProperty
+  ): 'none' | 'between' | 'on' => {
+    const kfs = (layer.keyframes || []).filter((k) => (k.property ?? 'intensity') === prop);
+    if (kfs.length === 0) return 'none';
+    return kfs.some((k) => Math.abs(k.timePct - progressPct) <= 2) ? 'on' : 'between';
+  };
+
+  const getLayerPropCurrent = (layer: EffectLayer, prop: EffectLayerKeyframeProperty): number => {
+    const p01 = progressPct / 100;
+    if (prop === 'intensity') {
+      const kfs = (layer.keyframes || []).filter((k) => (k.property ?? 'intensity') === 'intensity');
+      return kfs.length > 0 ? evaluateEffectLayerIntensity(layer, p01) : layer.intensity;
+    }
+    const fallback =
+      prop === 'speed' ? layer.speed ?? 1
+        : prop === 'posX' ? layer.posX ?? 50
+          : prop === 'posY' ? layer.posY ?? 50
+            : prop === 'scale' ? layer.scale ?? 1
+              : prop === 'rotation' ? layer.rotation ?? 0
+                : prop === 'count' ? layer.count ?? 16
+                  : layer.audioSensitivity ?? 1;
+    return evaluateEffectLayerProp(layer, prop, p01, fallback);
+  };
+
+  const toggleLayerPropKf = (layerId: string, prop: EffectLayerKeyframeProperty, rawValue: number) => {
+    const pct = Math.max(0, Math.min(100, Math.round(progressRef.current * 100)));
+    setDraft((prev) => ({
+      ...prev,
+      layers: prev.layers.map((l) => {
+        if (l.id !== layerId) return l;
+        const propMatches = (k: EffectLayerKeyframe) => (k.property ?? 'intensity') === prop;
+        const atNow = l.keyframes.find((k) => propMatches(k) && Math.abs(k.timePct - pct) <= 2);
+        if (atNow) {
+          return { ...l, keyframes: l.keyframes.filter((k) => k.id !== atNow.id) };
+        }
+        const storedVal =
+          prop === 'intensity'
+            ? l.intensity > 0.001
+              ? Math.max(0, Math.min(1, rawValue / l.intensity))
+              : 1
+            : rawValue;
+        const kf: EffectLayerKeyframe = {
+          id: `ekf_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          timePct: pct,
+          property: prop,
+          value: Math.round(storedVal * 1000) / 1000,
+          easing: 'ease-in-out',
+        };
+        return {
+          ...l,
+          keyframes: [...l.keyframes, kf].sort((a, b) => a.timePct - b.timePct),
+        };
+      }),
+    }));
+  };
+
+  const updateLayerPropWithKf = (layerId: string, prop: EffectLayerKeyframeProperty, val: number) => {
+    const pct = Math.max(0, Math.min(100, Math.round(progressRef.current * 100)));
+    setDraft((prev) => ({
+      ...prev,
+      layers: prev.layers.map((l) => {
+        if (l.id !== layerId) return l;
+        const propMatches = (k: EffectLayerKeyframe) => (k.property ?? 'intensity') === prop;
+        const hasPropKfs = l.keyframes.some(propMatches);
+        if (!hasPropKfs) {
+          return { ...l, [prop]: val };
+        }
+        // When keying is active on this property, auto-update/insert keyframe at current %
+        const storedVal =
+          prop === 'intensity'
+            ? l.intensity > 0.001
+              ? Math.max(0, Math.min(1, val / l.intensity))
+              : 1
+            : val;
+        const existingIdx = l.keyframes.findIndex((k) => propMatches(k) && Math.abs(k.timePct - pct) <= 2);
+        let nextKfs: EffectLayerKeyframe[];
+        if (existingIdx >= 0) {
+          nextKfs = l.keyframes.map((k, i) =>
+            i === existingIdx ? { ...k, value: Math.round(storedVal * 1000) / 1000 } : k
+          );
+        } else {
+          nextKfs = [
+            ...l.keyframes,
+            {
+              id: `ekf_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+              timePct: pct,
+              property: prop,
+              value: Math.round(storedVal * 1000) / 1000,
+              easing: 'ease-in-out' as KeyframeEasing,
+            },
+          ].sort((a, b) => a.timePct - b.timePct);
+        }
+        return prop === 'intensity' ? { ...l, keyframes: nextKfs } : { ...l, [prop]: val, keyframes: nextKfs };
+      }),
+    }));
+  };
+
   const addKeyframeToLayer = (layerId: string) => {
     const pct = Math.max(0, Math.min(100, Math.round(progressRef.current * 100)));
     setDraft((prev) => ({
       ...prev,
       layers: prev.layers.map((l) => {
         if (l.id !== layerId) return l;
-        const existing = l.keyframes.filter((k) => Math.abs(k.timePct - pct) > 2);
+        const existing = l.keyframes.filter(
+          (k) => !((k.property ?? 'intensity') === 'intensity' && Math.abs(k.timePct - pct) <= 2)
+        );
         const kf: EffectLayerKeyframe = {
           id: `ekf_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           timePct: pct,
+          property: 'intensity',
           value: 1,
           easing: 'ease-in-out',
         };
@@ -875,14 +1022,28 @@ export const EffectCreator: React.FC<EffectCreatorProps> = ({
                             : '#52525b',
                         }}
                       />
-                      {layer.keyframes.map((kf) => (
-                        <div
-                          key={kf.id}
-                          className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px] border border-white/80 bg-amber-400 shadow"
-                          style={{ left: `${kf.timePct}%` }}
-                          title={`${kf.timePct}% · Stärke ${Math.round(kf.value * 100)}% (${kf.easing})`}
-                        />
-                      ))}
+                      {layer.keyframes.map((kf) => {
+                        const pKey = kf.property ?? 'intensity';
+                        const isInt = pKey === 'intensity';
+                        return (
+                          <button
+                            key={kf.id}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setIsPlaying(false);
+                              setSelectedLayerId(layer.id);
+                              progressRef.current = kf.timePct / 100;
+                              setProgressPct(kf.timePct);
+                            }}
+                            className={`absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-[2px] border border-white/80 shadow cursor-pointer ${
+                              isInt ? 'bg-amber-400' : 'bg-cyan-400'
+                            }`}
+                            style={{ left: `${kf.timePct}%` }}
+                            title={`${FX_PROP_META[pKey].label} · ${kf.timePct}% · ${FX_PROP_META[pKey].fmt(kf.value)} (${kf.easing})`}
+                          />
+                        );
+                      })}
                     </div>
                     <div className="flex items-center gap-0.5">
                       <button
@@ -963,42 +1124,68 @@ export const EffectCreator: React.FC<EffectCreatorProps> = ({
               </div>
 
               {/* Intensity */}
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-zinc-400">Intensität</span>
-                  <span className="font-mono tabular-nums text-zinc-200">
-                    {Math.round(selectedLayer.intensity * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={selectedLayer.intensity}
-                  onChange={(e) => updateLayer(selectedLayer.id, { intensity: Number(e.target.value) })}
-                  className="studio-range w-full"
-                />
-              </div>
+              {(() => {
+                const kfState = getLayerKfState(selectedLayer, 'intensity');
+                const val = getLayerPropCurrent(selectedLayer, 'intensity');
+                return (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={kfState !== 'none' ? 'text-amber-100 font-medium' : 'text-zinc-400'}>
+                        Intensität
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono tabular-nums text-zinc-200">{Math.round(val * 100)}%</span>
+                        <KfDiamondBtn
+                          state={kfState}
+                          label="Intensität"
+                          onClick={() => toggleLayerPropKf(selectedLayer.id, 'intensity', val)}
+                        />
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={val}
+                      onChange={(e) => updateLayerPropWithKf(selectedLayer.id, 'intensity', Number(e.target.value))}
+                      className="studio-range w-full"
+                    />
+                  </div>
+                );
+              })()}
 
               {/* Speed */}
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-zinc-400">Animations-Tempo</span>
-                  <span className="font-mono tabular-nums text-zinc-200">
-                    {(selectedLayer.speed ?? 1).toFixed(1)}x
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.1}
-                  max={4}
-                  step={0.1}
-                  value={selectedLayer.speed ?? 1}
-                  onChange={(e) => updateLayer(selectedLayer.id, { speed: Number(e.target.value) })}
-                  className="studio-range w-full"
-                />
-              </div>
+              {(() => {
+                const kfState = getLayerKfState(selectedLayer, 'speed');
+                const val = getLayerPropCurrent(selectedLayer, 'speed');
+                return (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={kfState !== 'none' ? 'text-amber-100 font-medium' : 'text-zinc-400'}>
+                        Animations-Tempo
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono tabular-nums text-zinc-200">{val.toFixed(1)}x</span>
+                        <KfDiamondBtn
+                          state={kfState}
+                          label="Animations-Tempo"
+                          onClick={() => toggleLayerPropKf(selectedLayer.id, 'speed', val)}
+                        />
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={4}
+                      step={0.1}
+                      value={val}
+                      onChange={(e) => updateLayerPropWithKf(selectedLayer.id, 'speed', Number(e.target.value))}
+                      className="studio-range w-full"
+                    />
+                  </div>
+                );
+              })()}
 
               {/* Position X/Y + Scale for Procedural VFX & Visualizers */}
               {isPositional && (
@@ -1008,90 +1195,128 @@ export const EffectCreator: React.FC<EffectCreatorProps> = ({
                     <span className="text-[9px] text-zinc-500">Im Bild ziehbar</span>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
-                    <div className="space-y-0.5">
-                      <div className="flex justify-between text-[10px] text-zinc-400">
-                        <span>X</span>
-                        <span className="font-mono text-zinc-200">{Math.round(selectedLayer.posX ?? 50)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        value={selectedLayer.posX ?? 50}
-                        onChange={(e) => updateLayer(selectedLayer.id, { posX: Number(e.target.value) })}
-                        className="studio-range w-full"
-                      />
-                    </div>
-                    <div className="space-y-0.5">
-                      <div className="flex justify-between text-[10px] text-zinc-400">
-                        <span>Y</span>
-                        <span className="font-mono text-zinc-200">{Math.round(selectedLayer.posY ?? 50)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        value={selectedLayer.posY ?? 50}
-                        onChange={(e) => updateLayer(selectedLayer.id, { posY: Number(e.target.value) })}
-                        className="studio-range w-full"
-                      />
-                    </div>
+                    {(['posX', 'posY'] as const).map((prop) => {
+                      const kfState = getLayerKfState(selectedLayer, prop);
+                      const val = getLayerPropCurrent(selectedLayer, prop);
+                      return (
+                        <div key={prop} className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                            <span className={kfState !== 'none' ? 'text-amber-100 font-medium' : ''}>
+                              {prop === 'posX' ? 'X' : 'Y'}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <span className="font-mono text-zinc-200">{Math.round(val)}%</span>
+                              <KfDiamondBtn
+                                state={kfState}
+                                label={prop === 'posX' ? 'Position X' : 'Position Y'}
+                                onClick={() => toggleLayerPropKf(selectedLayer.id, prop, val)}
+                              />
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={val}
+                            onChange={(e) => updateLayerPropWithKf(selectedLayer.id, prop, Number(e.target.value))}
+                            className="studio-range w-full"
+                          />
+                        </div>
+                      );
+                    })}
                   </div>
-                  <div className="space-y-0.5">
-                    <div className="flex justify-between text-[10px] text-zinc-400">
-                      <span>Skalierung</span>
-                      <span className="font-mono text-zinc-200">{Math.round((selectedLayer.scale ?? 1) * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.25}
-                      max={2.6}
-                      step={0.05}
-                      value={selectedLayer.scale ?? 1}
-                      onChange={(e) => updateLayer(selectedLayer.id, { scale: Number(e.target.value) })}
-                      className="studio-range w-full"
-                    />
-                  </div>
-                  {isRotatable && (
-                    <div className="space-y-0.5">
-                      <div className="flex justify-between text-[10px] text-zinc-400">
-                        <span>Rotation</span>
-                        <span className="font-mono text-zinc-200">{Math.round(selectedLayer.rotation ?? 0)}°</span>
+                  {(() => {
+                    const kfState = getLayerKfState(selectedLayer, 'scale');
+                    const val = getLayerPropCurrent(selectedLayer, 'scale');
+                    return (
+                      <div className="space-y-0.5">
+                        <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                          <span className={kfState !== 'none' ? 'text-amber-100 font-medium' : ''}>Skalierung</span>
+                          <div className="flex items-center gap-1">
+                            <span className="font-mono text-zinc-200">{Math.round(val * 100)}%</span>
+                            <KfDiamondBtn
+                              state={kfState}
+                              label="Skalierung"
+                              onClick={() => toggleLayerPropKf(selectedLayer.id, 'scale', val)}
+                            />
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.25}
+                          max={2.6}
+                          step={0.05}
+                          value={val}
+                          onChange={(e) => updateLayerPropWithKf(selectedLayer.id, 'scale', Number(e.target.value))}
+                          className="studio-range w-full"
+                        />
                       </div>
-                      <input
-                        type="range"
-                        min={-180}
-                        max={180}
-                        step={1}
-                        value={selectedLayer.rotation ?? 0}
-                        onChange={(e) => updateLayer(selectedLayer.id, { rotation: Number(e.target.value) })}
-                        className="studio-range w-full"
-                      />
-                    </div>
-                  )}
+                    );
+                  })()}
+                  {isRotatable &&
+                    (() => {
+                      const kfState = getLayerKfState(selectedLayer, 'rotation');
+                      const val = getLayerPropCurrent(selectedLayer, 'rotation');
+                      return (
+                        <div className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                            <span className={kfState !== 'none' ? 'text-amber-100 font-medium' : ''}>Rotation</span>
+                            <div className="flex items-center gap-1">
+                              <span className="font-mono text-zinc-200">{Math.round(val)}°</span>
+                              <KfDiamondBtn
+                                state={kfState}
+                                label="Rotation"
+                                onClick={() => toggleLayerPropKf(selectedLayer.id, 'rotation', val)}
+                              />
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            step={1}
+                            value={val}
+                            onChange={(e) => updateLayerPropWithKf(selectedLayer.id, 'rotation', Number(e.target.value))}
+                            className="studio-range w-full"
+                          />
+                        </div>
+                      );
+                    })()}
                 </div>
               )}
 
               {/* Density / Count */}
-              {countMeta && (
-                <div className="space-y-1">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-zinc-400">{countMeta.label}</span>
-                    <span className="font-mono tabular-nums text-zinc-200">
-                      {Math.round(selectedLayer.count ?? countMeta.min)}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={countMeta.min}
-                    max={countMeta.max}
-                    step={1}
-                    value={selectedLayer.count ?? countMeta.min}
-                    onChange={(e) => updateLayer(selectedLayer.id, { count: Number(e.target.value) })}
-                    className="studio-range w-full"
-                  />
-                </div>
-              )}
+              {countMeta &&
+                (() => {
+                  const kfState = getLayerKfState(selectedLayer, 'count');
+                  const val = getLayerPropCurrent(selectedLayer, 'count');
+                  return (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className={kfState !== 'none' ? 'text-amber-100 font-medium' : 'text-zinc-400'}>
+                          {countMeta.label}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono tabular-nums text-zinc-200">{Math.round(val)}</span>
+                          <KfDiamondBtn
+                            state={kfState}
+                            label={countMeta.label}
+                            onClick={() => toggleLayerPropKf(selectedLayer.id, 'count', val)}
+                          />
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={countMeta.min}
+                        max={countMeta.max}
+                        step={1}
+                        value={val}
+                        onChange={(e) => updateLayerPropWithKf(selectedLayer.id, 'count', Number(e.target.value))}
+                        className="studio-range w-full"
+                      />
+                    </div>
+                  );
+                })()}
 
               {/* Dual or Single Colors */}
               {isDualColor && (
@@ -1166,27 +1391,39 @@ export const EffectCreator: React.FC<EffectCreatorProps> = ({
                       className="h-3.5 w-3.5 accent-[var(--qc-accent)] cursor-pointer"
                     />
                   </label>
-                  {selectedLayer.audioReactive && (
-                    <div className="space-y-0.5">
-                      <div className="flex justify-between text-[10px] text-zinc-400">
-                        <span>Bass-Reaktivität</span>
-                        <span className="font-mono text-zinc-200">
-                          {Math.round((selectedLayer.audioSensitivity ?? 1) * 100)}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0.1}
-                        max={2}
-                        step={0.05}
-                        value={selectedLayer.audioSensitivity ?? 1}
-                        onChange={(e) =>
-                          updateLayer(selectedLayer.id, { audioSensitivity: Number(e.target.value) })
-                        }
-                        className="studio-range w-full"
-                      />
-                    </div>
-                  )}
+                  {selectedLayer.audioReactive &&
+                    (() => {
+                      const kfState = getLayerKfState(selectedLayer, 'audioSensitivity');
+                      const val = getLayerPropCurrent(selectedLayer, 'audioSensitivity');
+                      return (
+                        <div className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                            <span className={kfState !== 'none' ? 'text-amber-100 font-medium' : ''}>
+                              Bass-Reaktivität
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <span className="font-mono text-zinc-200">{Math.round(val * 100)}%</span>
+                              <KfDiamondBtn
+                                state={kfState}
+                                label="Bass-Reaktivität"
+                                onClick={() => toggleLayerPropKf(selectedLayer.id, 'audioSensitivity', val)}
+                              />
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.1}
+                            max={2}
+                            step={0.05}
+                            value={val}
+                            onChange={(e) =>
+                              updateLayerPropWithKf(selectedLayer.id, 'audioSensitivity', Number(e.target.value))
+                            }
+                            className="studio-range w-full"
+                          />
+                        </div>
+                      );
+                    })()}
                 </div>
               )}
 
@@ -1223,77 +1460,102 @@ export const EffectCreator: React.FC<EffectCreatorProps> = ({
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {selectedLayer.keyframes.map((kf) => (
-                      <div key={kf.id} className="studio-well rounded-lg p-2 space-y-1.5">
-                        <div className="flex items-center justify-between text-[10px]">
-                          <span className="font-mono text-amber-300">{kf.timePct}%</span>
-                          <div className="flex items-center gap-1">
-                            <select
-                              value={kf.easing}
+                    {selectedLayer.keyframes.map((kf) => {
+                      const pKey = kf.property ?? 'intensity';
+                      const meta = FX_PROP_META[pKey];
+                      return (
+                        <div key={kf.id} className="studio-well rounded-lg p-2 space-y-1.5">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsPlaying(false);
+                                  progressRef.current = kf.timePct / 100;
+                                  setProgressPct(kf.timePct);
+                                }}
+                                className="font-mono text-amber-300 hover:underline cursor-pointer"
+                              >
+                                {kf.timePct}%
+                              </button>
+                              <span
+                                className={`truncate rounded px-1 py-0.5 text-[8.5px] font-semibold ${
+                                  pKey === 'intensity'
+                                    ? 'bg-amber-400/15 text-amber-200'
+                                    : 'bg-cyan-400/15 text-cyan-200'
+                                }`}
+                              >
+                                {meta.label}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <select
+                                value={kf.easing}
+                                onChange={(e) =>
+                                  updateLayer(selectedLayer.id, {
+                                    keyframes: selectedLayer.keyframes.map((k) =>
+                                      k.id === kf.id ? { ...k, easing: e.target.value as KeyframeEasing } : k
+                                    ),
+                                  })
+                                }
+                                className="rounded bg-black/40 px-1.5 py-0.5 text-[9px] text-zinc-200 outline-none"
+                              >
+                                <option value="linear">Linear</option>
+                                <option value="ease-in">Ease In</option>
+                                <option value="ease-out">Ease Out</option>
+                                <option value="ease-in-out">Smooth</option>
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateLayer(selectedLayer.id, {
+                                    keyframes: selectedLayer.keyframes.filter((k) => k.id !== kf.id),
+                                  })
+                                }
+                                className="rounded p-0.5 text-zinc-500 hover:text-rose-300 cursor-pointer"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 text-[9px] text-zinc-400">
+                            <span className="w-10">Zeit</span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              value={kf.timePct}
+                              onChange={(e) =>
+                                updateLayer(selectedLayer.id, {
+                                  keyframes: selectedLayer.keyframes
+                                    .map((k) => (k.id === kf.id ? { ...k, timePct: Number(e.target.value) } : k))
+                                    .sort((a, b) => a.timePct - b.timePct),
+                                })
+                              }
+                              className="studio-range flex-1"
+                            />
+                          </div>
+                          <div className="flex items-center gap-2 text-[9px] text-zinc-400">
+                            <span className="w-10 font-mono tabular-nums">{meta.fmt(kf.value)}</span>
+                            <input
+                              type="range"
+                              min={meta.min}
+                              max={meta.max}
+                              step={meta.step}
+                              value={Math.max(meta.min, Math.min(meta.max, kf.value))}
                               onChange={(e) =>
                                 updateLayer(selectedLayer.id, {
                                   keyframes: selectedLayer.keyframes.map((k) =>
-                                    k.id === kf.id ? { ...k, easing: e.target.value as KeyframeEasing } : k
+                                    k.id === kf.id ? { ...k, value: Number(e.target.value) } : k
                                   ),
                                 })
                               }
-                              className="rounded bg-black/40 px-1.5 py-0.5 text-[9px] text-zinc-200 outline-none"
-                            >
-                              <option value="linear">Linear</option>
-                              <option value="ease-in">Ease In</option>
-                              <option value="ease-out">Ease Out</option>
-                              <option value="ease-in-out">Smooth</option>
-                            </select>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateLayer(selectedLayer.id, {
-                                  keyframes: selectedLayer.keyframes.filter((k) => k.id !== kf.id),
-                                })
-                              }
-                              className="rounded p-0.5 text-zinc-500 hover:text-rose-300 cursor-pointer"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
+                              className="studio-range flex-1"
+                            />
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 text-[9px] text-zinc-400">
-                          <span className="w-8">Zeit</span>
-                          <input
-                            type="range"
-                            min={0}
-                            max={100}
-                            value={kf.timePct}
-                            onChange={(e) =>
-                              updateLayer(selectedLayer.id, {
-                                keyframes: selectedLayer.keyframes
-                                  .map((k) => (k.id === kf.id ? { ...k, timePct: Number(e.target.value) } : k))
-                                  .sort((a, b) => a.timePct - b.timePct),
-                              })
-                            }
-                            className="studio-range flex-1"
-                          />
-                        </div>
-                        <div className="flex items-center gap-2 text-[9px] text-zinc-400">
-                          <span className="w-8">{Math.round(kf.value * 100)}%</span>
-                          <input
-                            type="range"
-                            min={0}
-                            max={1}
-                            step={0.02}
-                            value={kf.value}
-                            onChange={(e) =>
-                              updateLayer(selectedLayer.id, {
-                                keyframes: selectedLayer.keyframes.map((k) =>
-                                  k.id === kf.id ? { ...k, value: Number(e.target.value) } : k
-                                ),
-                              })
-                            }
-                            className="studio-range flex-1"
-                          />
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

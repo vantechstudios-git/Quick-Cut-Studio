@@ -343,11 +343,22 @@ export type EffectLayerType =
   | 'contrast-pop'
   | 'mirror-h';
 
+export type EffectLayerKeyframeProperty =
+  | 'intensity'
+  | 'speed'
+  | 'posX'
+  | 'posY'
+  | 'scale'
+  | 'rotation'
+  | 'count'
+  | 'audioSensitivity';
+
 export interface EffectLayerKeyframe {
   id: string;
   timePct: number; // 0 .. 100
-  value: number; // 0 .. 1
+  value: number; // For 'intensity' (legacy/default): multiplier 0 .. 1; for other props: absolute value
   easing: KeyframeEasing;
+  property?: EffectLayerKeyframeProperty;
 }
 
 export interface EffectLayer {
@@ -406,6 +417,16 @@ export type CustomTransitionBase =
 
 export type CustomTransitionDirection = 'left' | 'right' | 'up' | 'down' | 'center';
 
+export type TransitionKeyframeProperty = 'softness' | 'blur' | 'glow' | 'zoom' | 'rotate' | 'shake';
+
+export interface TransitionParamKeyframe {
+  id: string;
+  timePct: number; // 0 .. 100
+  property: TransitionKeyframeProperty;
+  value: number;
+  easing: KeyframeEasing;
+}
+
 export interface CustomTransitionDef {
   id: string;
   name: string;
@@ -424,6 +445,7 @@ export interface CustomTransitionDef {
   zoom: number; // 0 .. 1
   rotate: number; // -1 .. 1
   shake: number; // 0 .. 1
+  keyframes?: TransitionParamKeyframe[];
   createdAt: number;
 }
 

@@ -547,6 +547,186 @@ export function registerProToolRoutes(app: Express): void {
     }
   });
 
+  // ---- Auto-Cut Studio: Combined Waveform Envelope + Adaptive Threshold + Beats + Scenes ----
+  app.post('/api/media/:filename/analyze-autocut', async (req: Request, res: Response) => {
+    try {
+      const { filename } = req.params;
+      if (!SAFE_FILE_RE.test(filename)) {
+        res.status(400).json({ error: 'Ungültiger Dateiname.' });
+        return;
+      }
+      const sourcePath = resolveInside(MEDIA_DIR, filename);
+      if (!sourcePath || !fs.existsSync(sourcePath)) {
+        res.status(404).json({ error: 'Medium nicht gefunden.' });
+        return;
+      }
+
+      const probe = await probeMedia(sourcePath);
+      const totalDur = Math.max(0.1, probe.duration || 0.1);
+      const includeScenes = Boolean(req.body?.includeScenes);
+      const sceneThreshold = Math.max(0.08, Math.min(0.85, Number(req.body?.sceneThreshold ?? 0.28)));
+      const sceneMinGap = Math.max(0.25, Math.min(10, Number(req.body?.sceneMinGap ?? 0.6)));
+      const beatSensitivity = Math.max(0.2, Math.min(2.5, Number(req.body?.beatSensitivity ?? 1.25)));
+      const beatMinInterval = Math.max(0.22, Math.min(4, Number(req.body?.beatMinInterval ?? 0.42)));
+
+      const binCount = Math.max(120, Math.min(360, Math.round(totalDur * 6)));
+      let bins: number[] = new Array(binCount).fill(0);
+      let binsDb: number[] = new Array(binCount).fill(-68);
+      let noiseFloorDb = -46;
+      let peakDb = -6;
+      let suggestedThresholdDb = -34;
+      const beats: number[] = [];
+      let bpm = 0;
+
+      const audioTask = async () => {
+        if (!probe.hasAudio) return;
+        const sr = 8000;
+        const pcmPath = resolveInside(TEMP_DIR, `ac_${crypto.randomBytes(6).toString('hex')}.f32`)!;
+        const ff = await runProcess(
+          'ffmpeg',
+          ['-y', '-hide_banner', '-loglevel', 'error', '-i', sourcePath, '-vn', '-ac', '1', '-ar', String(sr), '-f', 'f32le', pcmPath],
+          90000
+        );
+        if (ff.code !== 0 || !fs.existsSync(pcmPath)) return;
+
+        const raw = fs.readFileSync(pcmPath);
+        try {
+          fs.unlinkSync(pcmPath);
+        } catch {
+          // ignore
+        }
+
+        const samples = new Float32Array(raw.buffer, raw.byteOffset, Math.floor(raw.byteLength / 4));
+        if (samples.length === 0) return;
+
+        // 1. High-resolution waveform envelope (RMS & dB) across binCount bins
+        const samplesPerBin = Math.max(1, samples.length / binCount);
+        const rawRms: number[] = [];
+        let maxRms = 0.0001;
+        for (let b = 0; b < binCount; b++) {
+          const i0 = Math.floor(b * samplesPerBin);
+          const i1 = Math.min(samples.length, Math.floor((b + 1) * samplesPerBin));
+          let sum = 0;
+          let cnt = 0;
+          for (let j = i0; j < i1; j++) {
+            const v = samples[j];
+            sum += v * v;
+            cnt++;
+          }
+          const rms = cnt > 0 ? Math.sqrt(sum / cnt) : 0;
+          rawRms.push(rms);
+          if (rms > maxRms) maxRms = rms;
+        }
+        bins = rawRms.map((r) => Number(Math.min(1, r / maxRms).toFixed(3)));
+        binsDb = rawRms.map((r) => {
+          const db = r > 0.0001 ? 20 * Math.log10(r) : -70;
+          return Number(Math.max(-70, Math.min(0, db)).toFixed(1));
+        });
+
+        // Adaptive noise floor & speech threshold via percentiles
+        const sortedDb = [...binsDb].sort((a, b) => a - b);
+        const p15 = sortedDb[Math.floor(sortedDb.length * 0.15)] ?? -50;
+        const p50 = sortedDb[Math.floor(sortedDb.length * 0.5)] ?? -32;
+        const p90 = sortedDb[Math.floor(sortedDb.length * 0.9)] ?? -12;
+        noiseFloorDb = Number(p15.toFixed(1));
+        peakDb = Number((sortedDb[sortedDb.length - 1] ?? -6).toFixed(1));
+        // Blend between noise floor and median level for robust speech pause detection
+        const dynamicRange = Math.max(4, p90 - p15);
+        const suggested = Math.max(-52, Math.min(-16, p15 + dynamicRange * 0.28));
+        suggestedThresholdDb = Number(Math.min(p50 - 1.5, suggested).toFixed(1));
+
+        // 2. Beat / onset detection directly from the same PCM buffer
+        const hop = Math.round(sr * 0.02); // 20 ms
+        const winCount = Math.floor(samples.length / hop);
+        const energy = new Float32Array(winCount);
+        for (let w = 0; w < winCount; w++) {
+          let sum = 0;
+          const base = w * hop;
+          for (let j = 0; j < hop; j++) {
+            const v = samples[base + j];
+            sum += v * v;
+          }
+          energy[w] = Math.sqrt(sum / hop);
+        }
+        const radius = 16;
+        let lastBeat = -beatMinInterval;
+        for (let w = 1; w < winCount - 1; w++) {
+          const flux = Math.max(0, energy[w] - energy[w - 1]);
+          let localSum = 0;
+          let cnt = 0;
+          for (let k = Math.max(0, w - radius); k < Math.min(winCount, w + radius); k++) {
+            localSum += Math.max(0, energy[k] - (k > 0 ? energy[k - 1] : 0));
+            cnt++;
+          }
+          const localMean = cnt > 0 ? localSum / cnt : 0;
+          const thresh = Math.max(0.015, localMean * (2.6 / beatSensitivity));
+          const t = w * 0.02;
+          if (flux > thresh && flux >= Math.max(0, energy[w + 1] - energy[w]) && t - lastBeat >= beatMinInterval && t < totalDur - 0.1) {
+            beats.push(Number(t.toFixed(3)));
+            lastBeat = t;
+          }
+        }
+        if (beats.length >= 3) {
+          const diffs: number[] = [];
+          for (let i = 1; i < beats.length; i++) {
+            const d = beats[i] - beats[i - 1];
+            if (d >= 0.25 && d <= 2.0) diffs.push(d);
+          }
+          if (diffs.length > 0) {
+            diffs.sort((a, b) => a - b);
+            bpm = Math.round(60 / diffs[Math.floor(diffs.length / 2)]);
+          }
+        }
+      };
+
+      const scenes: number[] = [];
+      const sceneTask = async () => {
+        if (!includeScenes || probe.width <= 0 || probe.height <= 0) return;
+        const ff = await runProcess(
+          'ffmpeg',
+          [
+            '-hide_banner',
+            '-i',
+            sourcePath,
+            '-an',
+            '-vf',
+            `select='gt(scene,${sceneThreshold.toFixed(2)})',showinfo`,
+            '-f',
+            'null',
+            '-',
+          ],
+          180000
+        );
+        for (const line of ff.stderr.split(/\r?\n/)) {
+          const m = line.match(/pts_time:\s*([0-9.]+)/);
+          if (!m) continue;
+          const t = Number(m[1]);
+          if (!Number.isFinite(t) || t <= sceneMinGap || t >= totalDur - 0.25) continue;
+          if (scenes.length === 0 || t - scenes[scenes.length - 1] >= sceneMinGap) {
+            scenes.push(Number(t.toFixed(3)));
+          }
+        }
+      };
+
+      await Promise.all([audioTask(), sceneTask()]);
+
+      res.json({
+        duration: totalDur,
+        hasAudio: probe.hasAudio,
+        bins,
+        binsDb,
+        noiseFloorDb,
+        peakDb,
+        suggestedThresholdDb,
+        beats,
+        bpm,
+        scenes,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Auto-Cut-Analyse fehlgeschlagen.' });
+    }
+  });
+
   // ---- .cube 3D LUT Library ----
   app.get('/api/luts', (_req: Request, res: Response) => {
     try {
