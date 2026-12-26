@@ -75,6 +75,8 @@ interface MediaBinProps {
   onAddAdjustmentLayer?: () => void;
   onRelinkMedia?: (asset: MediaAsset, file: File) => void;
   onCheckAvailability?: () => void;
+  externalTab?: BinTab;
+  onTabChange?: (tab: BinTab) => void;
 }
 
 const TEMPLATE_CATEGORIES: Array<{ id: TemplateCategory; label: string }> = [
@@ -106,11 +108,18 @@ export const MediaBin: React.FC<MediaBinProps> = ({
   onAddAdjustmentLayer,
   onRelinkMedia,
   onCheckAvailability,
+  externalTab,
+  onTabChange,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const relinkInputRef = useRef<HTMLInputElement | null>(null);
   const relinkTargetRef = useRef<MediaAsset | null>(null);
-  const [activeTab, setActiveTab] = useState<BinTab>('media');
+  const [internalTab, setInternalTab] = useState<BinTab>('media');
+  const activeTab = externalTab ?? internalTab;
+  const setActiveTab = (tab: BinTab) => {
+    setInternalTab(tab);
+    onTabChange?.(tab);
+  };
   const [tplCat, setTplCat] = useState<TemplateCategory>('popups');
   const [effectCat, setEffectCat] = useState<string>('Alle');
   const [isDragging, setIsDragging] = useState(false);
@@ -177,40 +186,37 @@ export const MediaBin: React.FC<MediaBinProps> = ({
       onDrop={handleDrop}
     >
       {/* Header */}
-      <div className="flex items-center justify-between px-3 pt-3 pb-2 gap-1.5">
-        <div className="studio-well flex flex-1 items-center gap-0.5 rounded-xl p-0.5 min-w-0">
+      <div className="qc-mediabin-header flex items-center justify-between px-3 pt-3 pb-2 gap-1.5">
+        <div className="qc-mediabin-tabs studio-well flex flex-1 items-center gap-0.5 rounded-xl p-0.5 min-w-0">
           <button
             type="button"
             onClick={() => setActiveTab('media')}
-            className={`flex-1 rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all whitespace-nowrap cursor-pointer ${
-              activeTab === 'media'
-                ? 'bg-[#242436] text-zinc-50 shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
-                : 'text-zinc-500 hover:text-zinc-200'
+            className={`qc-mediabin-tab flex flex-1 items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all whitespace-nowrap cursor-pointer ${
+              activeTab === 'media' ? 'studio-tab-active' : 'text-zinc-500 hover:text-zinc-200'
             }`}
           >
-            Medien{media.length > 0 ? ` (${media.length})` : ''}
+            <Film className="qc-mediabin-tab-icon hidden h-3.5 w-3.5 shrink-0" />
+            <span>Medien{media.length > 0 ? ` (${media.length})` : ''}</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('effects')}
-            className={`flex-1 rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all whitespace-nowrap cursor-pointer ${
-              activeTab === 'effects'
-                ? 'bg-[#242436] text-zinc-50 shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
-                : 'text-zinc-500 hover:text-zinc-200'
+            className={`qc-mediabin-tab flex flex-1 items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all whitespace-nowrap cursor-pointer ${
+              activeTab === 'effects' ? 'studio-tab-active' : 'text-zinc-500 hover:text-zinc-200'
             }`}
           >
-            Effekte
+            <Sparkles className="qc-mediabin-tab-icon hidden h-3.5 w-3.5 shrink-0" />
+            <span>Effekte</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('templates')}
-            className={`flex-1 rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all whitespace-nowrap cursor-pointer ${
-              activeTab === 'templates'
-                ? 'bg-[#242436] text-zinc-50 shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
-                : 'text-zinc-500 hover:text-zinc-200'
+            className={`qc-mediabin-tab flex flex-1 items-center justify-center gap-1 rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-all whitespace-nowrap cursor-pointer ${
+              activeTab === 'templates' ? 'studio-tab-active' : 'text-zinc-500 hover:text-zinc-200'
             }`}
           >
-            Vorlagen
+            <Layers className="qc-mediabin-tab-icon hidden h-3.5 w-3.5 shrink-0" />
+            <span>Vorlagen</span>
           </button>
         </div>
 
@@ -281,9 +287,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                       type="button"
                       onClick={() => setFilter(id)}
                       className={`rounded-md px-2 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                        filter === id
-                          ? 'bg-[#252536] text-zinc-50 shadow-[0_2px_6px_rgba(0,0,0,0.4)]'
-                          : 'text-zinc-500 hover:text-zinc-200'
+                        filter === id ? 'studio-tab-active' : 'text-zinc-500 hover:text-zinc-200'
                       }`}
                     >
                       {label}
@@ -683,9 +687,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                   type="button"
                   onClick={() => setTplCat(cat.id)}
                   className={`flex-1 rounded-lg px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                    tplCat === cat.id
-                      ? 'bg-[#252536] text-zinc-50 shadow-[0_2px_6px_rgba(0,0,0,0.4)]'
-                      : 'text-zinc-500 hover:text-zinc-200'
+                    tplCat === cat.id ? 'studio-tab-active' : 'text-zinc-500 hover:text-zinc-200'
                   }`}
                 >
                   {cat.label}

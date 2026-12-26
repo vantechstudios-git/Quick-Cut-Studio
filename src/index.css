@@ -24,6 +24,48 @@
   --qc-border: rgba(255, 255, 255, 0.07);
   --qc-radius: 16px;
   --qc-shadow-alpha: 0.56;
+  /* Semantic active tab & button tokens */
+  --qc-tab-active-bg: color-mix(in srgb, var(--qc-accent) 20%, var(--qc-btn-hover));
+  --qc-tab-active-text: #f6f6fb;
+  --qc-tab-active-shadow: 0 2px 8px rgba(0, 0, 0, 0.42), inset 0 0 0 1px var(--qc-accent-ring);
+  --qc-tab-radius: 8px;
+  --qc-autocut-text: var(--qc-accent-text);
+  /* Semantic Spurenpanel / Timeline tokens */
+  --qc-tl-bg: #0d0d14;
+  --qc-tl-ruler-bg: #111119;
+  --qc-tl-ruler-border: rgba(255, 255, 255, 0.06);
+  --qc-tl-header-bg: #12121a;
+  --qc-tl-header-border: rgba(255, 255, 255, 0.06);
+  --qc-tl-header-shadow: 8px 0 18px rgba(0, 0, 0, 0.55);
+  --qc-tl-row-alt: rgba(16, 16, 24, 0.6);
+  --qc-tl-row-border: rgba(255, 255, 255, 0.03);
+  --qc-tl-radius: 8px;
+  --qc-tl-badge-v-bg: color-mix(in srgb, #6366f1 22%, transparent);
+  --qc-tl-badge-v-text: #c7d2fe;
+  --qc-tl-badge-a-bg: color-mix(in srgb, #14b8a6 22%, transparent);
+  --qc-tl-badge-a-text: #99f6e4;
+  --qc-tl-badge-sub-bg: color-mix(in srgb, #f59e0b 22%, transparent);
+  --qc-tl-badge-sub-text: #fde68a;
+  --qc-tl-video-bg: #1c2038;
+  --qc-tl-video-hover: #222744;
+  --qc-tl-video-border: rgba(165, 180, 252, 0.16);
+  --qc-tl-video-sel-bg: #262b4d;
+  --qc-tl-audio-bg: #132c29;
+  --qc-tl-audio-hover: #173531;
+  --qc-tl-audio-border: rgba(94, 234, 212, 0.16);
+  --qc-tl-audio-sel-bg: #183b36;
+  --qc-tl-audio-wave: #5eead4;
+  --qc-tl-adj-bg: linear-gradient(90deg, #2c1942, #1e1a3a);
+  --qc-tl-adj-sel-bg: #3a2254;
+  --qc-tl-adj-border: rgba(192, 132, 252, 0.35);
+  --qc-tl-sub-bg: #2c2213;
+  --qc-tl-sub-hover: #352917;
+  --qc-tl-sub-text: #fde68a;
+  --qc-tl-sub-sel-bg: #403116;
+  --qc-tl-sub-sel-border: rgba(251, 191, 36, 0.85);
+  --qc-tl-playhead: var(--qc-accent);
+  --qc-tl-playhead-glow: var(--qc-accent-glow);
+  --qc-tl-playhead-cap: var(--qc-accent);
 }
 
 @layer base {
@@ -149,6 +191,266 @@
     0 4px 14px var(--qc-accent-soft),
     inset 0 1px 3px rgba(0, 0, 0, 0.4),
     0 0 0 1px var(--qc-accent-ring);
+}
+
+.studio-tab-active {
+  background: var(--qc-tab-active-bg);
+  color: var(--qc-tab-active-text);
+  box-shadow: var(--qc-tab-active-shadow);
+  border-radius: var(--qc-tab-radius);
+}
+
+.qc-autocut-btn {
+  color: var(--qc-autocut-text);
+}
+
+/* ---- Semantic Spurenpanel / Timeline Theming ---- */
+.qc-tl-scroll {
+  background-color: var(--qc-tl-bg);
+}
+
+.qc-tl-ruler {
+  background-color: var(--qc-tl-ruler-bg);
+  border-bottom: 1px solid var(--qc-tl-ruler-border);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.qc-tl-corner {
+  background-color: var(--qc-tl-ruler-bg);
+  border-right: 1px solid var(--qc-tl-header-border);
+}
+
+.qc-tl-header {
+  background-color: var(--qc-tl-header-bg);
+  border-right: 1px solid var(--qc-tl-header-border);
+  box-shadow: var(--qc-tl-header-shadow);
+}
+
+.qc-tl-row {
+  border-bottom: 1px solid var(--qc-tl-row-border);
+}
+.qc-tl-row:nth-child(odd) {
+  background-color: var(--qc-tl-row-alt);
+}
+
+.qc-tl-badge {
+  border-radius: max(2px, calc(var(--qc-tl-radius) - 2px));
+}
+.qc-tl-badge-v {
+  background-color: var(--qc-tl-badge-v-bg);
+  color: var(--qc-tl-badge-v-text);
+}
+.qc-tl-badge-a {
+  background-color: var(--qc-tl-badge-a-bg);
+  color: var(--qc-tl-badge-a-text);
+}
+.qc-tl-badge-sub {
+  background-color: var(--qc-tl-badge-sub-bg);
+  color: var(--qc-tl-badge-sub-text);
+}
+
+.qc-tl-add-video {
+  color: var(--qc-tl-badge-v-text);
+}
+.qc-tl-add-audio {
+  color: var(--qc-tl-badge-a-text);
+}
+.qc-tl-add-sub {
+  color: var(--qc-tl-badge-sub-text);
+}
+
+.qc-tl-clip {
+  border-radius: var(--qc-tl-radius);
+}
+.qc-tl-clip-video {
+  background: var(--qc-tl-video-bg);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.38), inset 0 0 0 1px var(--qc-tl-video-border);
+}
+.qc-tl-clip-video:hover {
+  background: var(--qc-tl-video-hover);
+}
+.qc-tl-clip-video.is-selected {
+  background: var(--qc-tl-video-sel-bg);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.52), 0 0 0 1.5px var(--qc-accent);
+}
+
+.qc-tl-clip-audio {
+  background: var(--qc-tl-audio-bg);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.38), inset 0 0 0 1px var(--qc-tl-audio-border);
+}
+.qc-tl-clip-audio:hover {
+  background: var(--qc-tl-audio-hover);
+}
+.qc-tl-clip-audio.is-selected {
+  background: var(--qc-tl-audio-sel-bg);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.52), 0 0 0 1.5px var(--qc-accent);
+}
+
+.qc-tl-wave {
+  background-color: var(--qc-tl-audio-wave);
+}
+
+.qc-tl-clip-adj {
+  background: var(--qc-tl-adj-bg);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.42), inset 0 1px 0 var(--qc-tl-adj-border);
+}
+.qc-tl-clip-adj.is-selected {
+  background: var(--qc-tl-adj-sel-bg);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55), 0 0 0 1.5px #c084fc;
+}
+
+.qc-tl-clip-sub {
+  background: var(--qc-tl-sub-bg);
+  color: var(--qc-tl-sub-text);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.38);
+}
+.qc-tl-clip-sub:hover {
+  background: var(--qc-tl-sub-hover);
+}
+.qc-tl-clip-sub.is-selected {
+  background: var(--qc-tl-sub-sel-bg);
+  color: #fef3c7;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5), 0 0 0 1.5px var(--qc-tl-sub-sel-border);
+}
+
+.qc-tl-playhead {
+  background-color: var(--qc-tl-playhead);
+  box-shadow: 0 0 10px var(--qc-tl-playhead-glow);
+}
+.qc-tl-playhead-cap {
+  background-color: var(--qc-tl-playhead-cap);
+  border-radius: 0 0 5px 5px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+.studio-tab-active {
+  background: var(--qc-tab-active-bg);
+  color: var(--qc-tab-active-text);
+  box-shadow: var(--qc-tab-active-shadow);
+  border-radius: var(--qc-tab-radius);
+}
+
+.qc-autocut-btn {
+  color: var(--qc-autocut-text);
+}
+
+/* ---- Semantic Spurenpanel / Timeline Theming ---- */
+.qc-tl-scroll {
+  background-color: var(--qc-tl-bg);
+}
+
+.qc-tl-ruler {
+  background-color: var(--qc-tl-ruler-bg);
+  border-bottom: 1px solid var(--qc-tl-ruler-border);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.qc-tl-corner {
+  background-color: var(--qc-tl-ruler-bg);
+  border-right: 1px solid var(--qc-tl-header-border);
+}
+
+.qc-tl-header {
+  background-color: var(--qc-tl-header-bg);
+  border-right: 1px solid var(--qc-tl-header-border);
+  box-shadow: var(--qc-tl-header-shadow);
+}
+
+.qc-tl-row {
+  border-bottom: 1px solid var(--qc-tl-row-border);
+}
+.qc-tl-row:nth-child(odd) {
+  background-color: var(--qc-tl-row-alt);
+}
+
+.qc-tl-badge {
+  border-radius: max(2px, calc(var(--qc-tl-radius) - 2px));
+}
+.qc-tl-badge-v {
+  background-color: var(--qc-tl-badge-v-bg);
+  color: var(--qc-tl-badge-v-text);
+}
+.qc-tl-badge-a {
+  background-color: var(--qc-tl-badge-a-bg);
+  color: var(--qc-tl-badge-a-text);
+}
+.qc-tl-badge-sub {
+  background-color: var(--qc-tl-badge-sub-bg);
+  color: var(--qc-tl-badge-sub-text);
+}
+
+.qc-tl-add-video {
+  color: var(--qc-tl-badge-v-text);
+}
+.qc-tl-add-audio {
+  color: var(--qc-tl-badge-a-text);
+}
+.qc-tl-add-sub {
+  color: var(--qc-tl-badge-sub-text);
+}
+
+.qc-tl-clip {
+  border-radius: var(--qc-tl-radius);
+}
+.qc-tl-clip-video {
+  background: var(--qc-tl-video-bg);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.38), inset 0 0 0 1px var(--qc-tl-video-border);
+}
+.qc-tl-clip-video:hover {
+  background: var(--qc-tl-video-hover);
+}
+.qc-tl-clip-video.is-selected {
+  background: var(--qc-tl-video-sel-bg);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.52), 0 0 0 1.5px var(--qc-accent);
+}
+
+.qc-tl-clip-audio {
+  background: var(--qc-tl-audio-bg);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.38), inset 0 0 0 1px var(--qc-tl-audio-border);
+}
+.qc-tl-clip-audio:hover {
+  background: var(--qc-tl-audio-hover);
+}
+.qc-tl-clip-audio.is-selected {
+  background: var(--qc-tl-audio-sel-bg);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.52), 0 0 0 1.5px var(--qc-accent);
+}
+
+.qc-tl-wave {
+  background-color: var(--qc-tl-audio-wave);
+}
+
+.qc-tl-clip-adj {
+  background: var(--qc-tl-adj-bg);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.42), inset 0 1px 0 var(--qc-tl-adj-border);
+}
+.qc-tl-clip-adj.is-selected {
+  background: var(--qc-tl-adj-sel-bg);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55), 0 0 0 1.5px #c084fc;
+}
+
+.qc-tl-clip-sub {
+  background: var(--qc-tl-sub-bg);
+  color: var(--qc-tl-sub-text);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.38);
+}
+.qc-tl-clip-sub:hover {
+  background: var(--qc-tl-sub-hover);
+}
+.qc-tl-clip-sub.is-selected {
+  background: var(--qc-tl-sub-sel-bg);
+  color: #fef3c7;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5), 0 0 0 1.5px var(--qc-tl-sub-sel-border);
+}
+
+.qc-tl-playhead {
+  background-color: var(--qc-tl-playhead);
+  box-shadow: 0 0 10px var(--qc-tl-playhead-glow);
+}
+.qc-tl-playhead-cap {
+  background-color: var(--qc-tl-playhead-cap);
+  border-radius: 0 0 5px 5px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
 }
 
 .studio-popover {
@@ -623,6 +925,13 @@ html[data-reduced-motion="true"] *::after {
 /* -------------------------------------------------------------------------
  * 1. RUND — Soft borderless floating studio cards, airy generous gaps
  * ------------------------------------------------------------------------- */
+html[data-design-style="round"] {
+  --qc-tl-radius: 10px;
+  --qc-tab-radius: 10px;
+  --qc-tl-bg: var(--qc-well-bg);
+  --qc-tl-ruler-bg: color-mix(in srgb, var(--qc-panel-bg) 92%, #000000);
+  --qc-tl-header-bg: var(--qc-panel-bg);
+}
 html[data-design-style="round"] .qc-app-shell {
   --qc-outer-pad: var(--qc-user-gap, 10px);
   --qc-panel-gap: var(--qc-user-gap, 10px);
@@ -645,10 +954,28 @@ html[data-design-style="round"] .studio-btn-active {
 /* -------------------------------------------------------------------------
  * 2. ECKIG — Swiss Geometric / Architectural 0px Sharp Precision Grid
  * ------------------------------------------------------------------------- */
+html[data-design-style="square"] {
+  --qc-tl-radius: 0px;
+  --qc-tab-radius: 0px;
+  --qc-tl-bg: var(--qc-well-bg);
+  --qc-tl-ruler-bg: var(--qc-surface-bg);
+  --qc-tl-ruler-border: rgba(255, 255, 255, 0.14);
+  --qc-tl-header-bg: var(--qc-panel-bg);
+  --qc-tl-header-border: rgba(255, 255, 255, 0.14);
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-border: rgba(255, 255, 255, 0.08);
+}
 html[data-design-style="square"] .qc-app-shell {
   --qc-outer-pad: 6px;
   --qc-panel-gap: 6px;
   --qc-gutter-size: 6px;
+}
+html[data-design-style="square"] .qc-win-group {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  border-radius: 0 !important;
 }
 html[data-design-style="square"] .studio-panel,
 html[data-design-style="square"] .studio-surface,
@@ -717,6 +1044,46 @@ html[data-design-style="square"] *::-webkit-scrollbar-thumb {
  * ------------------------------------------------------------------------- */
 html[data-design-style="compact"] {
   font-size: 90% !important;
+  --qc-tl-radius: 0px;
+  --qc-tab-radius: 2px;
+  --qc-tl-bg: #08080c;
+  --qc-tl-ruler-bg: #101016;
+  --qc-tl-ruler-border: rgba(255, 255, 255, 0.08);
+  --qc-tl-header-bg: #101016;
+  --qc-tl-header-border: rgba(255, 255, 255, 0.08);
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: rgba(255, 255, 255, 0.015);
+  --qc-tl-row-border: rgba(255, 255, 255, 0.05);
+}
+html[data-design-style="compact"] .qc-tl-scroll-wrap {
+  padding: 0 !important;
+}
+html[data-design-style="compact"] .qc-tl-scroll {
+  border-radius: 0 !important;
+  border: none !important;
+}
+html[data-design-style="compact"] .qc-win-group {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  border-radius: 0 !important;
+}
+html[data-design-style="compact"] .qc-win-btn {
+  width: 30px;
+  height: 24px;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+}
+html[data-design-style="compact"] .qc-win-btn:hover {
+  background: rgba(255, 255, 255, 0.1) !important;
+  transform: none;
+}
+html[data-design-style="compact"] .qc-win-btn.qc-win-close:hover {
+  background: #e81123 !important;
 }
 html[data-design-style="compact"] .qc-app-shell {
   --qc-outer-pad: 0px;
@@ -802,6 +1169,66 @@ html[data-design-style="compact"] *::-webkit-scrollbar {
 /* -------------------------------------------------------------------------
  * 4. FUTURISTISCH — Sci-Fi Cyber-HUD Deck (Chamfered Panels + Grid + Glow)
  * ------------------------------------------------------------------------- */
+html[data-design-style="futuristic"] {
+  --qc-tl-radius: 2px;
+  --qc-tab-radius: 2px;
+  --qc-tl-bg: rgba(4, 7, 14, 0.92);
+  --qc-tl-ruler-bg: rgba(8, 12, 22, 0.96);
+  --qc-tl-ruler-border: color-mix(in srgb, var(--qc-accent) 42%, transparent);
+  --qc-tl-header-bg: rgba(7, 11, 20, 0.95);
+  --qc-tl-header-border: color-mix(in srgb, var(--qc-accent) 34%, transparent);
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: color-mix(in srgb, var(--qc-accent) 4%, transparent);
+  --qc-tl-row-border: color-mix(in srgb, var(--qc-accent) 14%, transparent);
+  --qc-tl-playhead: var(--qc-accent);
+  --qc-tl-playhead-glow: var(--qc-accent);
+  --qc-tl-playhead-cap: var(--qc-accent);
+  --qc-tab-active-bg: color-mix(in srgb, var(--qc-accent) 24%, rgba(10, 16, 28, 0.9));
+  --qc-tab-active-shadow: 0 0 12px color-mix(in srgb, var(--qc-accent) 32%, transparent), inset 0 0 0 1px var(--qc-accent);
+}
+html[data-design-style="futuristic"] .qc-tl-playhead-cap {
+  clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%);
+  border-radius: 0 !important;
+}
+html[data-design-style="futuristic"] .qc-win-group {
+  background: rgba(6, 10, 20, 0.72);
+  border: 1px solid color-mix(in srgb, var(--qc-accent) 35%, transparent);
+  border-radius: 2px !important;
+  box-shadow: none;
+}
+html[data-design-style="futuristic"] .qc-win-btn {
+  border-radius: 1px !important;
+}
+html[data-design-style="futuristic"] {
+  --qc-tl-radius: 2px;
+  --qc-tab-radius: 2px;
+  --qc-tl-bg: rgba(4, 7, 14, 0.92);
+  --qc-tl-ruler-bg: rgba(8, 12, 22, 0.96);
+  --qc-tl-ruler-border: color-mix(in srgb, var(--qc-accent) 42%, transparent);
+  --qc-tl-header-bg: rgba(7, 11, 20, 0.95);
+  --qc-tl-header-border: color-mix(in srgb, var(--qc-accent) 34%, transparent);
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: color-mix(in srgb, var(--qc-accent) 4%, transparent);
+  --qc-tl-row-border: color-mix(in srgb, var(--qc-accent) 14%, transparent);
+  --qc-tl-playhead: var(--qc-accent);
+  --qc-tl-playhead-glow: var(--qc-accent);
+  --qc-tl-playhead-cap: var(--qc-accent);
+  --qc-tab-active-bg: color-mix(in srgb, var(--qc-accent) 24%, rgba(10, 16, 28, 0.9));
+  --qc-tab-active-shadow: 0 0 12px color-mix(in srgb, var(--qc-accent) 32%, transparent), inset 0 0 0 1px var(--qc-accent);
+}
+html[data-design-style="futuristic"] .qc-tl-playhead-cap {
+  clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%);
+  border-radius: 0 !important;
+}
+html[data-design-style="futuristic"] .qc-win-group {
+  background: rgba(6, 10, 20, 0.72);
+  border: 1px solid color-mix(in srgb, var(--qc-accent) 35%, transparent);
+  border-radius: 2px !important;
+  box-shadow: none;
+}
+html[data-design-style="futuristic"] .qc-win-btn {
+  border-radius: 1px !important;
+}
 html[data-design-style="futuristic"] .qc-app-shell {
   --qc-outer-pad: 10px;
   --qc-panel-gap: 10px;
@@ -886,6 +1313,41 @@ html[data-design-style="futuristic"] .qc-resize-gutter::after {
  * ------------------------------------------------------------------------- */
 html[data-design-style="win11"] {
   font-family: "Segoe UI Variable", "Segoe UI", "Plus Jakarta Sans", system-ui, sans-serif;
+  --qc-tl-radius: 5px;
+  --qc-tab-radius: 5px;
+  --qc-tl-bg: rgba(12, 13, 18, 0.65);
+  --qc-tl-ruler-bg: rgba(24, 26, 34, 0.72);
+  --qc-tl-ruler-border: rgba(255, 255, 255, 0.08);
+  --qc-tl-header-bg: rgba(26, 28, 36, 0.72);
+  --qc-tl-header-border: rgba(255, 255, 255, 0.08);
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: rgba(255, 255, 255, 0.022);
+  --qc-tl-row-border: rgba(255, 255, 255, 0.045);
+  --qc-tab-active-bg: rgba(255, 255, 255, 0.1);
+  --qc-tab-active-shadow: inset 0 -2px 0 var(--qc-accent);
+}
+html[data-design-style="win11"] .qc-win-group {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  gap: 0 !important;
+}
+html[data-design-style="win11"] .qc-win-btn {
+  width: 36px;
+  height: 28px;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+}
+html[data-design-style="win11"] .qc-win-btn:hover {
+  background: rgba(255, 255, 255, 0.09) !important;
+  transform: none;
+}
+html[data-design-style="win11"] .qc-win-btn.qc-win-close:hover {
+  background: #c42b1c !important;
+  color: #ffffff;
 }
 html[data-design-style="win11"] .qc-app-shell {
   --qc-outer-pad: 7px;
@@ -975,6 +1437,43 @@ html[data-design-style="win11"] .studio-range::-webkit-slider-thumb {
  * ------------------------------------------------------------------------- */
 html[data-design-style="win7"] {
   font-family: "Segoe UI", "Plus Jakarta Sans", Tahoma, sans-serif;
+  --qc-tl-radius: 4px;
+  --qc-tab-radius: 4px;
+  --qc-tl-bg: rgba(5, 11, 20, 0.72);
+  --qc-tl-ruler-bg: rgba(14, 28, 46, 0.85);
+  --qc-tl-ruler-border: rgba(255, 255, 255, 0.22);
+  --qc-tl-header-bg: rgba(16, 30, 50, 0.86);
+  --qc-tl-header-border: rgba(255, 255, 255, 0.22);
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: rgba(255, 255, 255, 0.04);
+  --qc-tl-row-border: rgba(255, 255, 255, 0.1);
+}
+html[data-design-style="win7"] .qc-win-group {
+  background: transparent !important;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 4px !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  padding: 0 !important;
+  gap: 0 !important;
+  overflow: hidden;
+}
+html[data-design-style="win7"] .qc-win-btn {
+  width: 30px;
+  height: 22px;
+  border-radius: 0 !important;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.32) 0%, rgba(255, 255, 255, 0.08) 50%, rgba(0, 0, 0, 0.2) 51%, rgba(255, 255, 255, 0.06) 100%) !important;
+  border: none !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.22) !important;
+  box-shadow: none !important;
+}
+html[data-design-style="win7"] .qc-win-btn.qc-win-close {
+  border-right: none !important;
+  background: linear-gradient(180deg, rgba(235, 110, 95, 0.85) 0%, rgba(190, 52, 42, 0.9) 50%, rgba(155, 32, 24, 0.95) 51%, rgba(205, 68, 56, 0.9) 100%) !important;
+  color: #ffffff;
+}
+html[data-design-style="win7"] .qc-win-btn:hover {
+  transform: none;
+  filter: brightness(1.18);
 }
 html[data-design-style="win7"] .qc-app-shell {
   --qc-outer-pad: 9px;
@@ -1080,6 +1579,23 @@ html[data-design-style="win7"] .studio-range::-webkit-slider-thumb {
  * ------------------------------------------------------------------------- */
 html[data-design-style="macos"] {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Plus Jakarta Sans", sans-serif;
+  --qc-tl-radius: 7px;
+  --qc-tab-radius: 9999px;
+  --qc-tl-bg: rgba(12, 13, 17, 0.65);
+  --qc-tl-ruler-bg: rgba(30, 31, 38, 0.82);
+  --qc-tl-ruler-border: rgba(255, 255, 255, 0.08);
+  --qc-tl-header-bg: rgba(28, 29, 36, 0.82);
+  --qc-tl-header-border: rgba(255, 255, 255, 0.08);
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: rgba(255, 255, 255, 0.02);
+  --qc-tl-row-border: rgba(255, 255, 255, 0.05);
+}
+html[data-design-style="macos"] .qc-win-group {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 4px !important;
+  gap: 7px !important;
 }
 html[data-design-style="macos"] .qc-app-shell {
   --qc-outer-pad: 0px;
@@ -1193,6 +1709,48 @@ html[data-design-style="macos"] .studio-range::-webkit-slider-thumb {
 /* -------------------------------------------------------------------------
  * 8. INDUSTRIAL — Heavy Rack-Mount Machined Steel, Corner Rivets & Knurled Controls
  * ------------------------------------------------------------------------- */
+html[data-design-style="industrial"] {
+  --qc-tl-radius: 2px;
+  --qc-tab-radius: 2px;
+  --qc-tl-bg: #0c0e11;
+  --qc-tl-ruler-bg: #1e2126;
+  --qc-tl-ruler-border: #3a4049;
+  --qc-tl-header-bg: #1c1f24;
+  --qc-tl-header-border: #343941;
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: rgba(255, 255, 255, 0.02);
+  --qc-tl-row-border: #252930;
+}
+html[data-design-style="industrial"] .qc-win-group {
+  background: #14171a;
+  border: 1px solid #353a42;
+  border-radius: 2px !important;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+html[data-design-style="industrial"] .qc-win-btn {
+  border-radius: 1px !important;
+}
+html[data-design-style="industrial"] {
+  --qc-tl-radius: 2px;
+  --qc-tab-radius: 2px;
+  --qc-tl-bg: #0c0e11;
+  --qc-tl-ruler-bg: #1e2126;
+  --qc-tl-ruler-border: #3a4049;
+  --qc-tl-header-bg: #1c1f24;
+  --qc-tl-header-border: #343941;
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: rgba(255, 255, 255, 0.02);
+  --qc-tl-row-border: #252930;
+}
+html[data-design-style="industrial"] .qc-win-group {
+  background: #14171a;
+  border: 1px solid #353a42;
+  border-radius: 2px !important;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+html[data-design-style="industrial"] .qc-win-btn {
+  border-radius: 1px !important;
+}
 html[data-design-style="industrial"] .qc-app-shell {
   --qc-outer-pad: 8px;
   --qc-panel-gap: 8px;
@@ -1286,6 +1844,47 @@ html[data-design-style="industrial"] .studio-range::-webkit-slider-thumb {
  * ------------------------------------------------------------------------- */
 html[data-design-style="overprofessional"] {
   font-size: 94% !important;
+  --qc-tl-radius: 0px;
+  --qc-tab-radius: 2px;
+  --qc-tl-bg: #0c0c0f;
+  --qc-tl-ruler-bg: #141418;
+  --qc-tl-ruler-border: #26262d;
+  --qc-tl-header-bg: #141418;
+  --qc-tl-header-border: #26262d;
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: #101014;
+  --qc-tl-row-border: #1d1d23;
+  --qc-tab-active-bg: color-mix(in srgb, var(--qc-accent) 18%, #1c1c22);
+  --qc-tab-active-shadow: inset 0 -2px 0 var(--qc-accent);
+}
+html[data-design-style="overprofessional"] .qc-tl-scroll-wrap {
+  padding: 0 !important;
+}
+html[data-design-style="overprofessional"] .qc-tl-scroll {
+  border-radius: 0 !important;
+  border: none !important;
+}
+html[data-design-style="overprofessional"] .qc-win-group {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  gap: 0 !important;
+}
+html[data-design-style="overprofessional"] .qc-win-btn {
+  width: 34px;
+  height: 26px;
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+html[data-design-style="overprofessional"] .qc-win-btn:hover {
+  background: rgba(255, 255, 255, 0.1) !important;
+  transform: none;
+}
+html[data-design-style="overprofessional"] .qc-win-btn.qc-win-close:hover {
+  background: #e81123 !important;
 }
 html[data-design-style="overprofessional"] .qc-app-shell {
   --qc-outer-pad: 0px;
@@ -1389,6 +1988,1284 @@ html[data-design-style="overprofessional"] *::-webkit-scrollbar {
 html[data-design-style="overprofessional"] *::-webkit-scrollbar-thumb {
   border-radius: 0;
   background-color: #2f2f38;
+}
+
+/* =========================================================================
+ *  6 AUTHENTIC NLE PROGRAM SKINS (Reference-accurate: Camtasia, Filmora,
+ *  Sony Vegas Pro 2026, DaVinci Resolve, Adobe Premiere Pro, CapCut)
+ * ========================================================================= */
+
+/* ---- Shared clean titlebar styling helper for flat desktop NLEs ---- */
+html[data-nle-skin="camtasia"] .qc-win-group,
+html[data-nle-skin="filmora"] .qc-win-group,
+html[data-nle-skin="vegas"] .qc-win-group,
+html[data-nle-skin="resolve"] .qc-win-group,
+html[data-nle-skin="premiere"] .qc-win-group,
+html[data-nle-skin="capcut"] .qc-win-group {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  border-radius: 0 !important;
+  margin-left: 0.5rem;
+}
+html[data-nle-skin="camtasia"] .qc-win-btn,
+html[data-nle-skin="filmora"] .qc-win-btn,
+html[data-nle-skin="vegas"] .qc-win-btn,
+html[data-nle-skin="resolve"] .qc-win-btn,
+html[data-nle-skin="premiere"] .qc-win-btn,
+html[data-nle-skin="capcut"] .qc-win-btn {
+  width: 34px;
+  height: 28px;
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  transform: none !important;
+  color: #b5b5c0;
+}
+html[data-nle-skin="camtasia"] .qc-win-btn:hover,
+html[data-nle-skin="filmora"] .qc-win-btn:hover,
+html[data-nle-skin="vegas"] .qc-win-btn:hover,
+html[data-nle-skin="resolve"] .qc-win-btn:hover,
+html[data-nle-skin="premiere"] .qc-win-btn:hover,
+html[data-nle-skin="capcut"] .qc-win-btn:hover {
+  background: rgba(255, 255, 255, 0.1) !important;
+  color: #ffffff !important;
+}
+html[data-nle-skin="camtasia"] .qc-win-btn.qc-win-close:hover,
+html[data-nle-skin="filmora"] .qc-win-btn.qc-win-close:hover,
+html[data-nle-skin="vegas"] .qc-win-btn.qc-win-close:hover,
+html[data-nle-skin="resolve"] .qc-win-btn.qc-win-close:hover,
+html[data-nle-skin="premiere"] .qc-win-btn.qc-win-close:hover,
+html[data-nle-skin="capcut"] .qc-win-btn.qc-win-close:hover {
+  background: #e81123 !important;
+  color: #ffffff !important;
+}
+
+/* ---- 1. CAMTASIA (TechSmith charcoal, lime-green #8bc53f, flat tool bins, split playhead) ---- */
+html[data-nle-skin="camtasia"] {
+  --qc-tab-active-bg: rgba(139, 197, 63, 0.2);
+  --qc-tab-active-text: #d7f3a8;
+  --qc-tab-active-shadow: inset 0 -2px 0 #8bc53f;
+  --qc-tab-radius: 2px;
+  --qc-autocut-text: #b8e372;
+  --qc-tl-bg: #181b20;
+  --qc-tl-ruler-bg: #20242b;
+  --qc-tl-ruler-border: #121417;
+  --qc-tl-header-bg: #262b33;
+  --qc-tl-header-border: #14171a;
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: #1c2026;
+  --qc-tl-row-border: #121418;
+  --qc-tl-radius: 2px;
+  --qc-tl-badge-v-bg: #323944;
+  --qc-tl-badge-v-text: #c2f07f;
+  --qc-tl-badge-a-bg: #2a333c;
+  --qc-tl-badge-a-text: #8ad3b8;
+  --qc-tl-badge-sub-bg: #3b3727;
+  --qc-tl-badge-sub-text: #f3de8a;
+  --qc-tl-video-bg: #343c47;
+  --qc-tl-video-hover: #3e4754;
+  --qc-tl-video-border: #4e5968;
+  --qc-tl-video-sel-bg: #3b4635;
+  --qc-tl-audio-bg: #2b3a3a;
+  --qc-tl-audio-hover: #334545;
+  --qc-tl-audio-border: #4a6363;
+  --qc-tl-audio-sel-bg: #304740;
+  --qc-tl-audio-wave: #9cb0c4;
+  --qc-tl-playhead: #e8ecf0;
+  --qc-tl-playhead-glow: rgba(139, 197, 63, 0.25);
+  --qc-tl-playhead-cap: #8bc53f;
+}
+html[data-nle-skin="camtasia"] .qc-app-shell {
+  --qc-outer-pad: 0px;
+  --qc-panel-gap: 1px;
+  --qc-gutter-size: 2px;
+  background: #111316;
+}
+html[data-nle-skin="camtasia"] .studio-panel {
+  border-radius: 0px !important;
+  background: #23272e;
+  border: 1px solid #14171a;
+  box-shadow: none;
+}
+html[data-nle-skin="camtasia"] .qc-header {
+  height: 2.65rem !important;
+  background: #1a1d22;
+  border-bottom: 2px solid #8bc53f;
+  border-radius: 0 !important;
+}
+html[data-nle-skin="camtasia"] .qc-preview-stage {
+  background: #14161a !important;
+}
+html[data-nle-skin="camtasia"] .qc-transport {
+  height: 2.55rem !important;
+  background: #1e2228;
+  border-top: 1px solid #14171a;
+}
+html[data-nle-skin="camtasia"] .qc-tl-toolbar {
+  background: #262b33;
+  border-bottom: 1px solid #14171a;
+}
+html[data-nle-skin="camtasia"] .qc-tl-scroll-wrap {
+  padding: 0 !important;
+}
+html[data-nle-skin="camtasia"] .qc-tl-scroll {
+  border-radius: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+/* Camtasia iconic green-left / red-right split playhead cap */
+html[data-nle-skin="camtasia"] .qc-tl-playhead-cap {
+  width: 18px !important;
+  height: 11px !important;
+  margin-left: -8px !important;
+  border-radius: 1px !important;
+  background: linear-gradient(90deg, #8bc53f 0 48%, #e04646 52% 100%) !important;
+  border: 1px solid #0e1013;
+}
+html[data-nle-skin="camtasia"] .studio-surface {
+  border-radius: 2px !important;
+  background: #292e36;
+  border: 1px solid #353b45;
+  box-shadow: none;
+}
+html[data-nle-skin="camtasia"] .studio-well {
+  border-radius: 2px !important;
+  background: #181b20;
+  border: 1px solid #2d323a;
+  box-shadow: none;
+}
+html[data-nle-skin="camtasia"] .studio-btn,
+html[data-nle-skin="camtasia"] .studio-btn-primary,
+html[data-nle-skin="camtasia"] .studio-btn-active,
+html[data-nle-skin="camtasia"] .qc-logo-tile {
+  border-radius: 3px !important;
+  box-shadow: none;
+}
+html[data-nle-skin="camtasia"] .studio-btn {
+  background: #2f343d;
+  border: 1px solid #3f4652;
+  color: #e4e7ec;
+}
+html[data-nle-skin="camtasia"] .studio-btn:hover:not(:disabled) {
+  background: #3a404b;
+  border-color: #8bc53f;
+  transform: none;
+}
+html[data-nle-skin="camtasia"] .studio-btn-primary {
+  background: #8bc53f;
+  border: 1px solid #a2d958;
+  color: #101908;
+  font-weight: 700;
+}
+html[data-nle-skin="camtasia"] .studio-btn-active {
+  background: rgba(139, 197, 63, 0.22);
+  border: 1px solid #8bc53f;
+  color: #d7f3a8;
+}
+html[data-nle-skin="camtasia"] .studio-range::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 2px;
+  background: #424954;
+}
+html[data-nle-skin="camtasia"] .studio-range::-webkit-slider-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  background: #f0f3f7;
+  border: 2px solid #8bc53f;
+  margin-top: -4px;
+}
+
+/* ---- 2. FILMORA (Wondershare dark slate, mint-teal #00d9b8, coral-red playhead, lavender clips) ---- */
+html[data-nle-skin="filmora"] {
+  --qc-tab-active-bg: rgba(0, 217, 184, 0.16);
+  --qc-tab-active-text: #59f5db;
+  --qc-tab-active-shadow: inset 0 -2px 0 #00d9b8;
+  --qc-tab-radius: 6px;
+  --qc-autocut-text: #59f5db;
+  --qc-tl-bg: #151920;
+  --qc-tl-ruler-bg: #1a1f27;
+  --qc-tl-ruler-border: #262e3a;
+  --qc-tl-header-bg: #1b2028;
+  --qc-tl-header-border: #262e3a;
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: #171c24;
+  --qc-tl-row-border: #222934;
+  --qc-tl-radius: 6px;
+  --qc-tl-badge-v-bg: rgba(111, 126, 232, 0.24);
+  --qc-tl-badge-v-text: #c2c9ff;
+  --qc-tl-badge-a-bg: rgba(0, 217, 184, 0.18);
+  --qc-tl-badge-a-text: #66f5de;
+  --qc-tl-badge-sub-bg: rgba(242, 95, 92, 0.2);
+  --qc-tl-badge-sub-text: #ffb4b2;
+  --qc-tl-video-bg: linear-gradient(180deg, #5d6cd4 0%, #4452b3 100%);
+  --qc-tl-video-hover: linear-gradient(180deg, #6978e0 0%, #4f5ec2 100%);
+  --qc-tl-video-border: rgba(173, 182, 255, 0.45);
+  --qc-tl-video-sel-bg: linear-gradient(180deg, #6f7ee8 0%, #5060c9 100%);
+  --qc-tl-audio-bg: #1e4259;
+  --qc-tl-audio-hover: #244f6b;
+  --qc-tl-audio-border: rgba(74, 189, 219, 0.4);
+  --qc-tl-audio-sel-bg: #235370;
+  --qc-tl-audio-wave: #67e8d8;
+  --qc-tl-playhead: #f25f5c;
+  --qc-tl-playhead-glow: rgba(242, 95, 92, 0.35);
+  --qc-tl-playhead-cap: #f25f5c;
+}
+html[data-nle-skin="filmora"] .qc-app-shell {
+  --qc-outer-pad: 5px;
+  --qc-panel-gap: 5px;
+  --qc-gutter-size: 5px;
+  background: #0d1117;
+}
+html[data-nle-skin="filmora"] .studio-panel {
+  border-radius: 8px !important;
+  background: #1b2028;
+  border: 1px solid #262d38;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
+}
+html[data-nle-skin="filmora"] .qc-header {
+  height: 2.85rem !important;
+  background: #161b22;
+  border-bottom: 1px solid rgba(0, 217, 184, 0.28);
+}
+html[data-nle-skin="filmora"] .qc-preview-stage {
+  background: #0e1218 !important;
+}
+html[data-nle-skin="filmora"] .qc-transport {
+  height: 2.75rem !important;
+  background: #181d25;
+}
+html[data-nle-skin="filmora"] .qc-tl-toolbar {
+  background: #1c222b;
+  border-bottom: 1px solid #262d38;
+}
+html[data-nle-skin="filmora"] .qc-tl-playhead-cap {
+  width: 14px !important;
+  height: 14px !important;
+  margin-left: -6px !important;
+  border-radius: 9999px !important;
+  background: #f25f5c !important;
+  box-shadow: 0 2px 8px rgba(242, 95, 92, 0.55);
+}
+html[data-nle-skin="filmora"] .studio-surface {
+  border-radius: 7px !important;
+  background: #212833;
+  border: 1px solid #2d3644;
+  box-shadow: none;
+}
+html[data-nle-skin="filmora"] .studio-well {
+  border-radius: 6px !important;
+  background: #11151b;
+  border: 1px solid #252c37;
+}
+html[data-nle-skin="filmora"] .studio-btn,
+html[data-nle-skin="filmora"] .studio-btn-primary,
+html[data-nle-skin="filmora"] .studio-btn-active,
+html[data-nle-skin="filmora"] .qc-logo-tile {
+  border-radius: 6px !important;
+}
+html[data-nle-skin="filmora"] .studio-btn {
+  background: #252d3a;
+  border: 1px solid #323c4c;
+}
+html[data-nle-skin="filmora"] .studio-btn:hover:not(:disabled) {
+  background: #2d3747;
+  border-color: rgba(0, 217, 184, 0.55);
+}
+html[data-nle-skin="filmora"] .studio-btn-primary {
+  background: linear-gradient(135deg, #00e6c2 0%, #00bfa3 100%);
+  color: #06211d;
+  font-weight: 700;
+  box-shadow: 0 4px 16px rgba(0, 217, 184, 0.32);
+}
+html[data-nle-skin="filmora"] .studio-btn-active {
+  background: rgba(0, 217, 184, 0.16);
+  color: #6df5de;
+  box-shadow: 0 0 0 1px rgba(0, 217, 184, 0.6);
+}
+html[data-nle-skin="filmora"] .studio-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: #2b3545;
+}
+html[data-nle-skin="filmora"] .studio-range::-webkit-slider-thumb {
+  background: #ffffff;
+  border: 2px solid #00d9b8;
+}
+
+/* ---- 3. SONY VEGAS PRO 2026 (0px grey chrome, steel-blue accent, color-coded tracks) ---- */
+html[data-nle-skin="vegas"] {
+  font-size: 93% !important;
+  --qc-tab-active-bg: #3b9dff;
+  --qc-tab-active-text: #ffffff;
+  --qc-tab-active-shadow: none;
+  --qc-tab-radius: 0px;
+  --qc-autocut-text: #8ac4ff;
+  --qc-tl-bg: #171719;
+  --qc-tl-ruler-bg: #27272b;
+  --qc-tl-ruler-border: #111113;
+  --qc-tl-header-bg: #2a2a2f;
+  --qc-tl-header-border: #111113;
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: #1b1b1e;
+  --qc-tl-row-border: #0e0e10;
+  --qc-tl-radius: 0px;
+  --qc-tl-badge-v-bg: #3b82d6;
+  --qc-tl-badge-v-text: #ffffff;
+  --qc-tl-badge-a-bg: #d9822b;
+  --qc-tl-badge-a-text: #111111;
+  --qc-tl-badge-sub-bg: #9b59b6;
+  --qc-tl-badge-sub-text: #ffffff;
+  --qc-tl-video-bg: linear-gradient(180deg, #3c8ce0 0%, #2a6db8 100%);
+  --qc-tl-video-hover: linear-gradient(180deg, #4b99eb 0%, #347bc9 100%);
+  --qc-tl-video-border: #6ab4ff;
+  --qc-tl-video-sel-bg: linear-gradient(180deg, #e06a50 0%, #bd4f37 100%);
+  --qc-tl-audio-bg: linear-gradient(180deg, #c79a26 0%, #997416 100%);
+  --qc-tl-audio-hover: linear-gradient(180deg, #d6aa33 0%, #ad841c 100%);
+  --qc-tl-audio-border: #f0ca59;
+  --qc-tl-audio-sel-bg: linear-gradient(180deg, #9b64c9 0%, #7a45a8 100%);
+  --qc-tl-audio-wave: #fff3c4;
+  --qc-tl-sub-bg: #8c52b5;
+  --qc-tl-sub-hover: #9d63c7;
+  --qc-tl-sub-text: #ffffff;
+  --qc-tl-sub-sel-bg: #a96ed4;
+  --qc-tl-sub-sel-border: #ffffff;
+  --qc-tl-playhead: #e2e2e8;
+  --qc-tl-playhead-glow: transparent;
+  --qc-tl-playhead-cap: #e2e2e8;
+}
+html[data-nle-skin="vegas"] .qc-app-shell {
+  --qc-outer-pad: 0px;
+  --qc-panel-gap: 1px;
+  --qc-gutter-size: 2px;
+  background: #0d0d0f;
+}
+html[data-nle-skin="vegas"] .studio-panel {
+  border-radius: 0px !important;
+  background: #232327;
+  border: 1px solid #35353b;
+  box-shadow: none;
+}
+html[data-nle-skin="vegas"] .qc-header {
+  height: 2.35rem !important;
+  background: #202024;
+  border-bottom: 1px solid #0e0e10;
+  border-radius: 0px !important;
+}
+html[data-nle-skin="vegas"] .qc-preview-stage {
+  background: #141416 !important;
+  box-shadow: inset 0 0 0 1px #0b0b0c;
+}
+html[data-nle-skin="vegas"] .qc-transport {
+  height: 2.35rem !important;
+  background: #26262a;
+  border-top: 1px solid #3b3b42;
+}
+html[data-nle-skin="vegas"] .qc-tl-toolbar {
+  background: #26262b;
+  border-bottom: 1px solid #121215;
+}
+html[data-nle-skin="vegas"] .qc-tl-scroll-wrap {
+  padding: 0 !important;
+}
+html[data-nle-skin="vegas"] .qc-tl-scroll {
+  border-radius: 0 !important;
+  border: none !important;
+}
+/* Vegas multi-color track headers (coral, blue, amber, purple) like Vegas Pro 2026 screenshot */
+html[data-nle-skin="vegas"] .qc-tl-row[data-track-row-kind="video"]:nth-of-type(4n+1) .qc-tl-header {
+  border-left: 4px solid #e06a50;
+}
+html[data-nle-skin="vegas"] .qc-tl-row[data-track-row-kind="video"]:nth-of-type(4n+2) .qc-tl-header {
+  border-left: 4px solid #3b9dff;
+}
+html[data-nle-skin="vegas"] .qc-tl-row[data-track-row-kind="audio"] .qc-tl-header {
+  border-left: 4px solid #d4a62a;
+}
+html[data-nle-skin="vegas"] .qc-tl-row[data-track-row-kind="subtitle"] .qc-tl-header {
+  border-left: 4px solid #9b64c9;
+}
+html[data-nle-skin="vegas"] .qc-tl-playhead-cap {
+  width: 8px !important;
+  height: 10px !important;
+  margin-left: -3px !important;
+  border-radius: 0 !important;
+}
+html[data-nle-skin="vegas"] .qc-resize-gutter {
+  background: #101012;
+}
+html[data-nle-skin="vegas"] .qc-resize-gutter:hover,
+html[data-nle-skin="vegas"] .qc-resize-gutter[data-dragging="true"] {
+  background: #3b9dff;
+}
+html[data-nle-skin="vegas"] .qc-resize-gutter::after {
+  display: none;
+}
+html[data-nle-skin="vegas"] .studio-surface {
+  border-radius: 0px !important;
+  background: #2b2b30;
+  border: 1px solid #3c3c44;
+  box-shadow: none;
+}
+html[data-nle-skin="vegas"] .studio-popover {
+  border-radius: 0px !important;
+  background: #26262b;
+  border: 1px solid #484852;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.75);
+}
+html[data-nle-skin="vegas"] .studio-well {
+  border-radius: 0px !important;
+  background: #151518;
+  border: 1px solid #35353c;
+  box-shadow: none;
+}
+html[data-nle-skin="vegas"] .studio-btn,
+html[data-nle-skin="vegas"] .studio-btn-primary,
+html[data-nle-skin="vegas"] .studio-btn-active,
+html[data-nle-skin="vegas"] .qc-logo-tile {
+  border-radius: 1px !important;
+  box-shadow: none;
+}
+html[data-nle-skin="vegas"] .studio-btn {
+  background: #34343a;
+  border: 1px solid #161619;
+  color: #e6e6eb;
+}
+html[data-nle-skin="vegas"] .studio-btn:hover:not(:disabled) {
+  background: #404048;
+  border-color: #3b9dff;
+  transform: none;
+}
+html[data-nle-skin="vegas"] .studio-btn-active,
+html[data-nle-skin="vegas"] .studio-btn-primary {
+  background: #2f7dd4;
+  border: 1px solid #59adff;
+  color: #ffffff;
+}
+html[data-nle-skin="vegas"] .studio-range::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 0;
+  background: #121215;
+  border: 1px solid #3f3f48;
+}
+html[data-nle-skin="vegas"] .studio-range::-webkit-slider-thumb {
+  width: 8px;
+  height: 15px;
+  border-radius: 0;
+  margin-top: -6.5px;
+  background: #d8d8df;
+  border: 1px solid #111114;
+}
+
+/* ---- 4. DAVINCI RESOLVE (Bottom nav bar, matte Blackmagic charcoal, red playhead, orange/teal clips) ---- */
+html[data-nle-skin="resolve"] {
+  font-size: 94% !important;
+  --qc-tab-active-bg: rgba(227, 77, 63, 0.18);
+  --qc-tab-active-text: #ff9f96;
+  --qc-tab-active-shadow: inset 0 -2px 0 #e34d3f;
+  --qc-tab-radius: 2px;
+  --qc-autocut-text: #ff9f96;
+  --qc-tl-bg: #141518;
+  --qc-tl-ruler-bg: #1d1e22;
+  --qc-tl-ruler-border: #0e0e11;
+  --qc-tl-header-bg: #202126;
+  --qc-tl-header-border: #0e0e11;
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: #18191d;
+  --qc-tl-row-border: #0d0d10;
+  --qc-tl-radius: 2px;
+  --qc-tl-badge-v-bg: #d94e3f;
+  --qc-tl-badge-v-text: #ffffff;
+  --qc-tl-badge-a-bg: #2d876f;
+  --qc-tl-badge-a-text: #e6fff8;
+  --qc-tl-badge-sub-bg: #9aa31f;
+  --qc-tl-badge-sub-text: #111404;
+  --qc-tl-video-bg: linear-gradient(180deg, #cf7028 0%, #994f19 100%);
+  --qc-tl-video-hover: linear-gradient(180deg, #de7e33 0%, #ab5b20 100%);
+  --qc-tl-video-border: #f0954d;
+  --qc-tl-video-sel-bg: linear-gradient(180deg, #e07b30 0%, #ad591c 100%);
+  --qc-tl-audio-bg: linear-gradient(180deg, #2d7d69 0%, #1f5c4d 100%);
+  --qc-tl-audio-hover: linear-gradient(180deg, #358f78 0%, #266e5c 100%);
+  --qc-tl-audio-border: #56b89f;
+  --qc-tl-audio-sel-bg: linear-gradient(180deg, #3a9c83 0%, #277360 100%);
+  --qc-tl-audio-wave: #c2f5e7;
+  --qc-tl-sub-bg: #889e22;
+  --qc-tl-sub-hover: #9bb32b;
+  --qc-tl-sub-text: #0f1203;
+  --qc-tl-sub-sel-bg: #a9c42f;
+  --qc-tl-sub-sel-border: #ffffff;
+  --qc-tl-playhead: #e34d3f;
+  --qc-tl-playhead-glow: rgba(227, 77, 63, 0.35);
+  --qc-tl-playhead-cap: #e34d3f;
+}
+html[data-nle-skin="resolve"] .qc-app-shell {
+  --qc-outer-pad: 0px;
+  --qc-panel-gap: 1px;
+  --qc-gutter-size: 2px;
+  background: #0a0a0c;
+}
+html[data-nle-skin="resolve"] .studio-panel {
+  border-radius: 1px !important;
+  background: #1e1f23;
+  border: 1px solid #0f0f12;
+  box-shadow: none;
+}
+html[data-nle-skin="resolve"] .qc-header {
+  height: 2.5rem !important;
+  background: #141518;
+  border-top: 1px solid #2b2c33;
+  border-bottom: none;
+  border-radius: 0px !important;
+}
+html[data-nle-skin="resolve"] .qc-preview-stage {
+  background: #0e0f11 !important;
+}
+html[data-nle-skin="resolve"] .qc-transport {
+  height: 2.45rem !important;
+  background: #1a1b1f;
+  border-top: 1px solid #2a2b32;
+}
+html[data-nle-skin="resolve"] .qc-tl-toolbar {
+  background: #1d1e22;
+  border-bottom: 1px solid #0e0e11;
+}
+html[data-nle-skin="resolve"] .qc-tl-scroll-wrap {
+  padding: 0 !important;
+}
+html[data-nle-skin="resolve"] .qc-tl-scroll {
+  border-radius: 0 !important;
+  border: none !important;
+}
+html[data-nle-skin="resolve"] .qc-tl-playhead-cap {
+  width: 12px !important;
+  height: 11px !important;
+  margin-left: -5px !important;
+  border-radius: 1px 1px 0 0 !important;
+  clip-path: polygon(0 0, 100% 0, 100% 60%, 50% 100%, 0 60%);
+}
+html[data-nle-skin="resolve"] .qc-resize-gutter {
+  background: #0a0a0c;
+}
+html[data-nle-skin="resolve"] .qc-resize-gutter:hover,
+html[data-nle-skin="resolve"] .qc-resize-gutter[data-dragging="true"] {
+  background: #e34d3f;
+}
+html[data-nle-skin="resolve"] .qc-resize-gutter::after {
+  display: none;
+}
+html[data-nle-skin="resolve"] .studio-surface {
+  border-radius: 2px !important;
+  background: #25262c;
+  border: 1px solid #30313a;
+  box-shadow: none;
+}
+html[data-nle-skin="resolve"] .studio-well {
+  border-radius: 2px !important;
+  background: #121316;
+  border: 1px solid #282930;
+  box-shadow: none;
+}
+html[data-nle-skin="resolve"] .studio-btn,
+html[data-nle-skin="resolve"] .studio-btn-primary,
+html[data-nle-skin="resolve"] .studio-btn-active,
+html[data-nle-skin="resolve"] .qc-logo-tile {
+  border-radius: 2px !important;
+  box-shadow: none;
+}
+html[data-nle-skin="resolve"] .studio-btn {
+  background: #282930;
+  border: 1px solid #353640;
+}
+html[data-nle-skin="resolve"] .studio-btn:hover:not(:disabled) {
+  background: #33353e;
+  border-color: #4d4f5c;
+  transform: none;
+}
+html[data-nle-skin="resolve"] .studio-btn-active {
+  background: rgba(227, 77, 63, 0.18);
+  border: 1px solid #e34d3f;
+  color: #ffb1aa;
+}
+html[data-nle-skin="resolve"] .studio-btn-primary {
+  background: #e34d3f;
+  border: 1px solid #f27063;
+  color: #ffffff;
+}
+html[data-nle-skin="resolve"] .studio-range::-webkit-slider-runnable-track {
+  height: 2px;
+  border-radius: 0;
+  background: #3d3e49;
+}
+html[data-nle-skin="resolve"] .studio-range::-webkit-slider-thumb {
+  width: 8px;
+  height: 14px;
+  border-radius: 1px;
+  margin-top: -6px;
+  background: #e34d3f;
+  border: none;
+}
+
+/* ---- 5. ADOBE PREMIERE PRO (Spectrum neutral grey, blue focus outline, blue V/A badges, sage/blue clips) ---- */
+html[data-nle-skin="premiere"] {
+  font-size: 94% !important;
+  --qc-tab-active-bg: transparent;
+  --qc-tab-active-text: #59a8ff;
+  --qc-tab-active-shadow: inset 0 -2px 0 #2d8ceb;
+  --qc-tab-radius: 0px;
+  --qc-autocut-text: #7cbaff;
+  --qc-tl-bg: #1d1d1d;
+  --qc-tl-ruler-bg: #232323;
+  --qc-tl-ruler-border: #121212;
+  --qc-tl-header-bg: #262626;
+  --qc-tl-header-border: #121212;
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: #202020;
+  --qc-tl-row-border: #141414;
+  --qc-tl-radius: 1px;
+  --qc-tl-badge-v-bg: #2d8ceb;
+  --qc-tl-badge-v-text: #ffffff;
+  --qc-tl-badge-a-bg: #2d8ceb;
+  --qc-tl-badge-a-text: #ffffff;
+  --qc-tl-badge-sub-bg: #6b7280;
+  --qc-tl-badge-sub-text: #f3f4f6;
+  --qc-tl-video-bg: linear-gradient(180deg, #5685b0 0%, #3d6387 100%);
+  --qc-tl-video-hover: linear-gradient(180deg, #6293bf 0%, #48739c 100%);
+  --qc-tl-video-border: #7cb0de;
+  --qc-tl-video-sel-bg: linear-gradient(180deg, #d8d8de 0%, #a5a5b0 100%);
+  --qc-tl-audio-bg: linear-gradient(180deg, #4b946a 0%, #356e4d 100%);
+  --qc-tl-audio-hover: linear-gradient(180deg, #58a679 0%, #3f825b 100%);
+  --qc-tl-audio-border: #75c497;
+  --qc-tl-audio-sel-bg: linear-gradient(180deg, #68bd8c 0%, #49966a 100%);
+  --qc-tl-audio-wave: #a4f0c5;
+  --qc-tl-playhead: #2d8ceb;
+  --qc-tl-playhead-glow: rgba(45, 140, 235, 0.35);
+  --qc-tl-playhead-cap: #2d8ceb;
+}
+html[data-nle-skin="premiere"] .qc-app-shell {
+  --qc-outer-pad: 2px;
+  --qc-panel-gap: 2px;
+  --qc-gutter-size: 3px;
+  background: #101010;
+}
+html[data-nle-skin="premiere"] .studio-panel {
+  border-radius: 2px !important;
+  background: #232323;
+  border: 1px solid #353535;
+  box-shadow: none;
+  transition: border-color 0.12s ease;
+}
+html[data-nle-skin="premiere"] .studio-panel:hover,
+html[data-nle-skin="premiere"] .studio-panel:focus-within {
+  border-color: #2d8ceb;
+}
+html[data-nle-skin="premiere"] .qc-header {
+  height: 2.5rem !important;
+  background: #1d1d1d;
+  border: 1px solid #2e2e2e;
+  border-bottom: 1px solid #141414;
+}
+html[data-nle-skin="premiere"] .qc-header:hover,
+html[data-nle-skin="premiere"] .qc-header:focus-within {
+  border-color: #2e2e2e;
+  border-bottom-color: #141414;
+}
+html[data-nle-skin="premiere"] .qc-preview-stage {
+  background: #141414 !important;
+}
+html[data-nle-skin="premiere"] .qc-transport {
+  height: 2.45rem !important;
+  background: #1f1f1f;
+}
+html[data-nle-skin="premiere"] .qc-tl-toolbar {
+  background: #232323;
+  border-bottom: 1px solid #121212;
+}
+html[data-nle-skin="premiere"] .qc-tl-scroll-wrap {
+  padding: 0 !important;
+}
+html[data-nle-skin="premiere"] .qc-tl-scroll {
+  border-radius: 0 !important;
+  border: none !important;
+}
+html[data-nle-skin="premiere"] .qc-tl-playhead-cap {
+  width: 11px !important;
+  height: 13px !important;
+  margin-left: -4.5px !important;
+  border-radius: 1px 1px 0 0 !important;
+  clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%);
+}
+html[data-nle-skin="premiere"] .qc-resize-gutter {
+  background: #0d0d0d;
+}
+html[data-nle-skin="premiere"] .qc-resize-gutter:hover,
+html[data-nle-skin="premiere"] .qc-resize-gutter[data-dragging="true"] {
+  background: #2d8ceb;
+}
+html[data-nle-skin="premiere"] .qc-resize-gutter::after {
+  display: none;
+}
+html[data-nle-skin="premiere"] .studio-surface {
+  border-radius: 2px !important;
+  background: #292929;
+  border: 1px solid #383838;
+  box-shadow: none;
+}
+html[data-nle-skin="premiere"] .studio-well {
+  border-radius: 2px !important;
+  background: #181818;
+  border: 1px solid #323232;
+  box-shadow: none;
+}
+html[data-nle-skin="premiere"] .studio-btn,
+html[data-nle-skin="premiere"] .studio-btn-primary,
+html[data-nle-skin="premiere"] .studio-btn-active,
+html[data-nle-skin="premiere"] .qc-logo-tile {
+  border-radius: 3px !important;
+  box-shadow: none;
+}
+html[data-nle-skin="premiere"] .studio-btn {
+  background: #303030;
+  border: 1px solid #454545;
+  color: #e4e4e4;
+}
+html[data-nle-skin="premiere"] .studio-btn:hover:not(:disabled) {
+  background: #3b3b3b;
+  border-color: #616161;
+  transform: none;
+}
+html[data-nle-skin="premiere"] .studio-btn-active {
+  background: rgba(45, 140, 235, 0.22);
+  border: 1px solid #2d8ceb;
+  color: #a4d0ff;
+}
+html[data-nle-skin="premiere"] .studio-btn-primary {
+  background: #2d8ceb;
+  border: 1px solid #59a8ff;
+  color: #ffffff;
+}
+html[data-nle-skin="premiere"] .studio-btn-primary:hover:not(:disabled) {
+  background: #1e78d6;
+  transform: none;
+}
+html[data-nle-skin="premiere"] .studio-range::-webkit-slider-runnable-track {
+  height: 2px;
+  border-radius: 0;
+  background: #4d4d4d;
+}
+html[data-nle-skin="premiere"] .studio-range::-webkit-slider-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  margin-top: -4px;
+  background: #59a8ff;
+  border: 1px solid #cbe4ff;
+}
+
+/* ---- 6. CAPCUT DESKTOP (Matte obsidian, cyan #00c4d4, white pill playhead, teal video & blue audio clips) ---- */
+html[data-nle-skin="capcut"] {
+  --qc-tab-active-bg: transparent;
+  --qc-tab-active-text: #00d9ea;
+  --qc-tab-active-shadow: inset 0 -2px 0 #00c4d4;
+  --qc-tab-radius: 4px;
+  --qc-autocut-text: #59ebf7;
+  --qc-tl-bg: #121215;
+  --qc-tl-ruler-bg: #18181b;
+  --qc-tl-ruler-border: rgba(255, 255, 255, 0.06);
+  --qc-tl-header-bg: #18181b;
+  --qc-tl-header-border: rgba(255, 255, 255, 0.05);
+  --qc-tl-header-shadow: none;
+  --qc-tl-row-alt: #141418;
+  --qc-tl-row-border: rgba(255, 255, 255, 0.035);
+  --qc-tl-radius: 6px;
+  --qc-tl-badge-v-bg: rgba(0, 196, 212, 0.18);
+  --qc-tl-badge-v-text: #72f0fa;
+  --qc-tl-badge-a-bg: rgba(56, 130, 214, 0.22);
+  --qc-tl-badge-a-text: #93c8ff;
+  --qc-tl-badge-sub-bg: rgba(255, 255, 255, 0.12);
+  --qc-tl-badge-sub-text: #f1f1f5;
+  --qc-tl-video-bg: linear-gradient(180deg, #1b5963 0%, #143d45 100%);
+  --qc-tl-video-hover: linear-gradient(180deg, #216b78 0%, #194b54 100%);
+  --qc-tl-video-border: #2fb8c9;
+  --qc-tl-video-sel-bg: linear-gradient(180deg, #226f7c 0%, #194e57 100%);
+  --qc-tl-audio-bg: linear-gradient(180deg, #1c4d7a 0%, #143657 100%);
+  --qc-tl-audio-hover: linear-gradient(180deg, #235c91 0%, #1a436b 100%);
+  --qc-tl-audio-border: #3d8ad1;
+  --qc-tl-audio-sel-bg: linear-gradient(180deg, #2669a6 0%, #1d4d7a 100%);
+  --qc-tl-audio-wave: #67b6ff;
+  --qc-tl-playhead: #ffffff;
+  --qc-tl-playhead-glow: rgba(255, 255, 255, 0.35);
+  --qc-tl-playhead-cap: #ffffff;
+}
+html[data-nle-skin="capcut"] .qc-app-shell {
+  --qc-outer-pad: 5px;
+  --qc-panel-gap: 5px;
+  --qc-gutter-size: 5px;
+  background: #08080a;
+}
+html[data-nle-skin="capcut"] .studio-panel {
+  border-radius: 10px !important;
+  background: #18181b;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+html[data-nle-skin="capcut"] .qc-header {
+  height: 2.75rem !important;
+  background: #141417;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+html[data-nle-skin="capcut"] .qc-preview-stage {
+  background: #0d0d10 !important;
+}
+html[data-nle-skin="capcut"] .qc-transport {
+  height: 2.6rem !important;
+  background: #161619;
+}
+html[data-nle-skin="capcut"] .qc-tl-toolbar {
+  background: #18181b;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+html[data-nle-skin="capcut"] .qc-tl-playhead-cap {
+  width: 9px !important;
+  height: 14px !important;
+  margin-left: -3.5px !important;
+  border-radius: 3px !important;
+  background: #ffffff !important;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
+}
+html[data-nle-skin="capcut"] .studio-surface {
+  border-radius: 8px !important;
+  background: #202025;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  box-shadow: none;
+}
+html[data-nle-skin="capcut"] .studio-well {
+  border-radius: 7px !important;
+  background: #101013;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+html[data-nle-skin="capcut"] .studio-btn,
+html[data-nle-skin="capcut"] .studio-btn-primary,
+html[data-nle-skin="capcut"] .studio-btn-active,
+html[data-nle-skin="capcut"] .qc-logo-tile {
+  border-radius: 8px !important;
+}
+html[data-nle-skin="capcut"] .studio-btn {
+  background: #242429;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+html[data-nle-skin="capcut"] .studio-btn:hover:not(:disabled) {
+  background: #2e2e35;
+  border-color: rgba(0, 196, 212, 0.55);
+}
+html[data-nle-skin="capcut"] .studio-btn-primary {
+  background: #00c4d4;
+  color: #051c1f;
+  font-weight: 700;
+  box-shadow: 0 4px 16px rgba(0, 196, 212, 0.32);
+}
+html[data-nle-skin="capcut"] .studio-btn-active {
+  background: rgba(0, 196, 212, 0.16);
+  color: #72f0fa;
+  box-shadow: 0 0 0 1px rgba(0, 196, 212, 0.55);
+}
+html[data-nle-skin="capcut"] .studio-range::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 9999px;
+  background: #303038;
+}
+html[data-nle-skin="capcut"] .studio-range::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  margin-top: -4.5px;
+  background: #ffffff;
+  border: 2px solid #00c4d4;
+}
+
+/* =========================================================================
+ *  MIMIC-THEMES CHROME (Menu Bar, Vertical Rail, Resolve Top/Bottom Bars)
+ *  & AUTHENTIC BUTTON / TRANSPORT / TIMELINE-TOOLBAR LAYOUTS
+ * ========================================================================= */
+
+.qc-mimic-menubar {
+  background: #1a1a1f;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  color: #d4d4dc;
+}
+html[data-nle-skin="filmora"] .qc-mimic-menubar {
+  background: #13171d;
+  border-bottom: 1px solid #232a35;
+}
+html[data-nle-skin="vegas"] .qc-mimic-menubar {
+  background: #1e1e22;
+  border-bottom: 1px solid #0d0d0f;
+}
+html[data-nle-skin="premiere"] .qc-mimic-menubar {
+  background: #1a1a1a;
+  border-bottom: 1px solid #101010;
+}
+
+.qc-mimic-rail {
+  background: #1d2128;
+  border-right: 1px solid #121417;
+}
+.qc-mimic-rail-btn.is-active {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+.qc-mimic-rail-indicator {
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--qc-accent);
+}
+html[data-nle-skin="camtasia"] .qc-mimic-rail {
+  background: #1c2026;
+  border-right: 1px solid #101216;
+}
+html[data-nle-skin="camtasia"] .qc-mimic-rail-btn.is-active {
+  background: #272d35;
+  color: #d7f3a8;
+}
+html[data-nle-skin="camtasia"] .qc-mimic-rail-indicator {
+  background: #8bc53f;
+}
+html[data-nle-skin="filmora"] .qc-mimic-rail {
+  background: #141920;
+  border-right: 1px solid #222934;
+}
+html[data-nle-skin="filmora"] .qc-mimic-rail-btn.is-active {
+  background: rgba(0, 217, 184, 0.12);
+  color: #59f5db;
+}
+html[data-nle-skin="filmora"] .qc-mimic-rail-indicator {
+  background: #00d9b8;
+}
+
+.qc-resolve-topbar {
+  background: #141518;
+  border-bottom: 1px solid #09090b;
+}
+.qc-resolve-bottomnav {
+  background: #141518;
+  border-top: 1px solid #09090b;
+}
+
+.qc-premiere-toolstrip {
+  background: #1d1d1d;
+  border-right: 1px solid #111111;
+}
+
+.qc-mimic-capcut-header {
+  background: #141417;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.qc-mimic-camtasia-header {
+  background: #1a1d22;
+  border-bottom: 2px solid #8bc53f;
+}
+
+/* ---- Icon-above-label MediaBin category tabs (CapCut & Filmora) ---- */
+html[data-nle-skin="capcut"] .qc-mediabin-header,
+html[data-nle-skin="filmora"] .qc-mediabin-header {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+html[data-nle-skin="capcut"] .qc-mediabin-tabs,
+html[data-nle-skin="filmora"] .qc-mediabin-tabs {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  gap: 2px !important;
+}
+html[data-nle-skin="capcut"] .qc-mediabin-tab,
+html[data-nle-skin="filmora"] .qc-mediabin-tab {
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 4px;
+  font-size: 9.5px;
+  border-radius: 4px !important;
+}
+html[data-nle-skin="capcut"] .qc-mediabin-tab-icon,
+html[data-nle-skin="filmora"] .qc-mediabin-tab-icon {
+  display: block !important;
+}
+html[data-nle-skin="capcut"] .qc-mediabin-tab.studio-tab-active {
+  background: rgba(0, 196, 212, 0.14) !important;
+  color: #55ecf7 !important;
+  box-shadow: inset 0 -2px 0 #00c4d4 !important;
+}
+html[data-nle-skin="filmora"] .qc-mediabin-tab.studio-tab-active {
+  background: rgba(0, 217, 184, 0.14) !important;
+  color: #59f5db !important;
+  box-shadow: inset 0 -2px 0 #00d9b8 !important;
+}
+
+/* ---- Mimic Header Button Layouts (fallback when chrome off) ---- */
+header[data-mimic-header="camtasia"] .qc-camtasia-rec {
+  background: #282d35;
+  border: 1px solid #404854;
+}
+header[data-mimic-header="camtasia"] .qc-camtasia-rec:hover {
+  border-color: #ef4444;
+  background: #322426;
+}
+header[data-mimic-header="camtasia"] .qc-export-btn {
+  background: #8bc53f !important;
+  border: 1px solid #a6dd5c !important;
+  color: #101908 !important;
+  font-weight: 700;
+  border-radius: 3px !important;
+}
+header[data-mimic-header="capcut"] .qc-project-title {
+  background: transparent !important;
+  border-color: transparent !important;
+  text-align: center;
+  font-weight: 600;
+  color: #f4f4f6;
+}
+header[data-mimic-header="capcut"] .qc-project-title:focus {
+  background: #101013 !important;
+  border-color: rgba(0, 196, 212, 0.5) !important;
+}
+header[data-mimic-header="capcut"] .qc-capcut-shortcut {
+  background: #222228;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+header[data-mimic-header="vegas"] .qc-project-title {
+  background: transparent !important;
+  border-color: transparent !important;
+  text-align: center;
+  color: #dcdce2;
+}
+header[data-mimic-header="vegas"] .qc-export-btn {
+  border-radius: 1px !important;
+  padding-top: 0.32rem !important;
+  padding-bottom: 0.32rem !important;
+}
+
+/* ---- Mimic Transport Timecode & Control Accents ---- */
+.qc-transport[data-mimic-transport="camtasia"] .qc-tr-time {
+  background: transparent !important;
+  border: none !important;
+  font-size: 11px;
+}
+.qc-transport[data-mimic-transport="camtasia"] .qc-tr-controls > button:nth-child(3) {
+  background: #3a414c;
+  border: 1px solid #636e80;
+}
+.qc-transport[data-mimic-transport="vegas"] .qc-tr-time {
+  background: #121215 !important;
+  border: 1px solid #35353c !important;
+  border-radius: 0 !important;
+  color: #e4e4ec;
+}
+.qc-transport[data-mimic-transport="resolve"] .qc-tr-time {
+  background: transparent !important;
+  border: none !important;
+}
+.qc-transport[data-mimic-transport="premiere"] .qc-tr-time {
+  background: transparent !important;
+  border: none !important;
+}
+.qc-transport[data-mimic-transport="premiere"] .qc-tr-time > span:first-child {
+  color: #4aa3ff !important;
+  font-weight: 700;
+}
+.qc-transport[data-mimic-transport="capcut"] .qc-tr-time {
+  background: transparent !important;
+  border: none !important;
+}
+.qc-transport[data-mimic-transport="capcut"] .qc-tr-time > span:first-child {
+  color: #00d4e6 !important;
+  font-weight: 600;
+}
+
+/* ---- Authentic Mimic Timeline Toolbar Placements ---- */
+
+/* 1. CAPCUT — Clean split/delete left, recorder/snap/zoom right, no duplicate timecode/hotkey */
+[data-mimic-toolbar="capcut"] .qc-tl-lbl,
+[data-mimic-toolbar="capcut"] .qc-tl-timecode,
+[data-mimic-toolbar="capcut"] .qc-tl-hk {
+  display: none !important;
+}
+[data-mimic-toolbar="capcut"] .qc-tl-group-cut {
+  order: 1;
+}
+[data-mimic-toolbar="capcut"] .qc-tl-group-tracks {
+  order: 2;
+  opacity: 0.85;
+}
+[data-mimic-toolbar="capcut"] .qc-tl-group-right {
+  order: 3;
+  margin-left: auto;
+}
+[data-mimic-toolbar="capcut"] .qc-tl-rec {
+  order: -2;
+}
+[data-mimic-toolbar="capcut"] .qc-tl-zoom {
+  order: 10;
+}
+
+/* 2. CAMTASIA — Compact icon row + Zoom slider on left, lime timecode on right */
+[data-mimic-toolbar="camtasia"] .qc-tl-lbl,
+[data-mimic-toolbar="camtasia"] .qc-tl-hk {
+  display: none !important;
+}
+[data-mimic-toolbar="camtasia"] .qc-tl-group-right {
+  display: contents;
+}
+[data-mimic-toolbar="camtasia"] .qc-tl-group-tracks {
+  order: 1;
+}
+[data-mimic-toolbar="camtasia"] .qc-tl-group-cut {
+  order: 2;
+}
+[data-mimic-toolbar="camtasia"] .qc-tl-zoom {
+  order: 3;
+  flex-shrink: 0;
+}
+[data-mimic-toolbar="camtasia"] .qc-tl-timecode {
+  order: 10;
+  flex-shrink: 0;
+  margin-left: auto;
+  background: transparent !important;
+  border: none !important;
+  color: #b8e372;
+  font-weight: 700;
+}
+
+/* 3. FILMORA — Undo/Split/Delete/Auto/Mic left, Marker/Snap/Zoom right */
+[data-mimic-toolbar="filmora"] .qc-tl-lbl,
+[data-mimic-toolbar="filmora"] .qc-tl-timecode,
+[data-mimic-toolbar="filmora"] .qc-tl-hk {
+  display: none !important;
+}
+[data-mimic-toolbar="filmora"] .qc-tl-group-cut {
+  order: 1;
+}
+[data-mimic-toolbar="filmora"] .qc-tl-group-tracks {
+  order: 2;
+}
+[data-mimic-toolbar="filmora"] .qc-tl-group-right {
+  order: 3;
+  margin-left: auto;
+}
+[data-mimic-toolbar="filmora"] .qc-tl-rec {
+  order: -1;
+}
+[data-mimic-toolbar="filmora"] .qc-tl-zoom {
+  order: 10;
+}
+
+/* 4. SONY VEGAS PRO — Iconic BOTTOM timeline toolbar with sunken 0px timecode far right! */
+[data-mimic-toolbar="vegas"] .qc-tl-scroll-wrap {
+  order: 1;
+}
+[data-mimic-toolbar="vegas"] .qc-tl-toolbar {
+  order: 3;
+  height: 2.1rem;
+  border-bottom: none !important;
+  border-top: 1px solid #121215;
+  background: #232328;
+}
+[data-mimic-toolbar="vegas"] .qc-tl-lbl,
+[data-mimic-toolbar="vegas"] .qc-tl-hk {
+  display: none !important;
+}
+[data-mimic-toolbar="vegas"] .qc-tl-group-cut {
+  order: 1;
+}
+[data-mimic-toolbar="vegas"] .qc-tl-group-tracks {
+  order: 2;
+}
+[data-mimic-toolbar="vegas"] .qc-tl-group-right {
+  order: 3;
+  margin-left: auto;
+}
+[data-mimic-toolbar="vegas"] .qc-tl-zoom {
+  order: 1;
+}
+[data-mimic-toolbar="vegas"] .qc-tl-timecode {
+  order: 10;
+  border-radius: 0 !important;
+  background: #121215 !important;
+  border: 1px solid #35353c;
+  padding: 2px 8px;
+}
+
+/* 5. DAVINCI RESOLVE — Bold white Timecode far left above headers, tools center, Mixer + Zoom right */
+[data-mimic-toolbar="resolve"] .qc-tl-lbl,
+[data-mimic-toolbar="resolve"] .qc-tl-hk {
+  display: none !important;
+}
+[data-mimic-toolbar="resolve"] .qc-tl-group-right {
+  display: contents;
+}
+[data-mimic-toolbar="resolve"] .qc-tl-timecode {
+  order: 1;
+  flex-shrink: 0;
+  min-width: 112px;
+  text-align: center;
+  background: transparent !important;
+  border: none !important;
+  color: #f4f4f8;
+  font-size: 13px;
+  font-weight: 700;
+}
+[data-mimic-toolbar="resolve"] .qc-tl-group-cut {
+  order: 2;
+  margin-left: auto;
+}
+[data-mimic-toolbar="resolve"] .qc-tl-group-tracks {
+  order: 3;
+}
+[data-mimic-toolbar="resolve"] .qc-tl-mixer {
+  order: 8;
+  margin-left: auto;
+}
+[data-mimic-toolbar="resolve"] .qc-tl-zoom {
+  order: 9;
+  flex-shrink: 0;
+}
+
+/* 6. ADOBE PREMIERE PRO — Blue mono Timecode far left, vertical tool strip on tracks */
+[data-mimic-toolbar="premiere"] .qc-tl-lbl,
+[data-mimic-toolbar="premiere"] .qc-tl-select,
+[data-mimic-toolbar="premiere"] .qc-tl-razor,
+[data-mimic-toolbar="premiere"] .qc-tl-hk {
+  display: none !important;
+}
+[data-mimic-toolbar="premiere"] .qc-tl-group-right {
+  display: contents;
+}
+[data-mimic-toolbar="premiere"] .qc-tl-timecode {
+  order: 1;
+  flex-shrink: 0;
+  background: transparent !important;
+  border: none !important;
+  color: #4aa3ff;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+[data-mimic-toolbar="premiere"] .qc-tl-group-cut {
+  order: 2;
+}
+[data-mimic-toolbar="premiere"] .qc-tl-group-tracks {
+  order: 3;
+}
+[data-mimic-toolbar="premiere"] .qc-tl-zoom {
+  order: 10;
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 /* =========================================================================

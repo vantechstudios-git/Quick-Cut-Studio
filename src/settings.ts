@@ -71,6 +71,7 @@ export type DesignStyleId =
   | 'macos'
   | 'industrial'
   | 'overprofessional';
+export type NlePresetId = 'camtasia' | 'filmora' | 'vegas' | 'resolve' | 'premiere' | 'capcut';
 export type PanelKey = 'media' | 'preview' | 'inspector';
 export type PlaybackEndBehavior = 'stop-reset' | 'loop' | 'stop-end';
 
@@ -95,6 +96,9 @@ export const DESIGN_STYLE_SPECS: DesignStyleSpec[] = [
 
 export interface DesignSettings {
   style: DesignStyleId;
+  nleSkin?: NlePresetId;
+  mimicChrome: boolean;
+  mimicButtonLayouts: boolean;
   accent: AccentId;
   customAccentHex?: string;
   surface: SurfaceThemeId;
@@ -118,6 +122,7 @@ export interface LayoutSettings {
   showInspector: boolean;
   showTimeline: boolean;
   showTransport: boolean;
+  nlePresetId?: NlePresetId;
 }
 
 export interface WorkflowSettings {
@@ -266,6 +271,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hotkeys: { ...DEFAULT_HOTKEYS },
   design: {
     style: 'round',
+    mimicChrome: true,
+    mimicButtonLayouts: true,
     accent: 'rose',
     customAccentHex: '#f43f5e',
     surface: 'midnight',
@@ -449,8 +456,394 @@ export const SURFACE_SPECS: SurfaceSpec[] = [
 export interface LayoutPreset {
   id: string;
   label: string;
+  shortLabel?: string;
   description: string;
+  category?: 'nle' | 'classic';
+  nleId?: NlePresetId;
+  badge?: string;
+  accentHex?: string;
+  surfaceHex?: string;
   patch: Partial<LayoutSettings>;
+  designPatch?: Partial<DesignSettings>;
+}
+
+export const NLE_LAYOUT_PRESETS: LayoutPreset[] = [
+  {
+    id: 'nle-camtasia',
+    nleId: 'camtasia',
+    category: 'nle',
+    label: 'Camtasia',
+    shortLabel: 'Camtasia',
+    badge: 'TechSmith',
+    accentHex: '#8bc53f',
+    surfaceHex: '#23272e',
+    description: 'Flaches Charcoal-UI, Limettengrün-Linien, schmales Tool-Lager & zweifarbiger Playhead',
+    patch: {
+      panelOrder: ['media', 'preview', 'inspector'],
+      headerPosition: 'top',
+      timelinePosition: 'bottom',
+      mediaWidth: 256,
+      inspectorWidth: 292,
+      timelineHeight: 252,
+      panelGap: 1,
+      showMedia: true,
+      showInspector: true,
+      showTimeline: true,
+      showTransport: true,
+      nlePresetId: 'camtasia',
+    },
+    designPatch: {
+      style: 'overprofessional',
+      nleSkin: 'camtasia',
+      accent: 'custom',
+      customAccentHex: '#8bc53f',
+      surface: 'custom',
+      customSurfaceHex: '#23272e',
+      radius: 'sharp',
+      shadowDepth: 'subtle',
+      uiScale: 0.96,
+    },
+  },
+  {
+    id: 'nle-filmora',
+    nleId: 'filmora',
+    category: 'nle',
+    label: 'Filmora',
+    shortLabel: 'Filmora',
+    badge: 'Wondershare',
+    accentHex: '#00d9b8',
+    surfaceHex: '#1b2028',
+    description: 'Blau-Slate-Panels, Mint-Türkis-Buttons, roter Playhead & lavendelblaue Video-Clips',
+    patch: {
+      panelOrder: ['media', 'preview', 'inspector'],
+      headerPosition: 'top',
+      timelinePosition: 'bottom',
+      mediaWidth: 312,
+      inspectorWidth: 288,
+      timelineHeight: 268,
+      panelGap: 5,
+      showMedia: true,
+      showInspector: true,
+      showTimeline: true,
+      showTransport: true,
+      nlePresetId: 'filmora',
+    },
+    designPatch: {
+      style: 'round',
+      nleSkin: 'filmora',
+      accent: 'custom',
+      customAccentHex: '#00d9b8',
+      surface: 'custom',
+      customSurfaceHex: '#1b2028',
+      radius: 'studio',
+      shadowDepth: 'normal',
+      uiScale: 0.99,
+    },
+  },
+  {
+    id: 'nle-vegas',
+    nleId: 'vegas',
+    category: 'nle',
+    label: 'Sony Vegas',
+    shortLabel: 'Vegas',
+    badge: 'Vegas Pro',
+    accentHex: '#3b9dff',
+    surfaceHex: '#222225',
+    description: '0px-Kanten, gedocktes Studiograu, Stahlblau-Akzente & farbcodierte Spuren',
+    patch: {
+      panelOrder: ['media', 'preview', 'inspector'],
+      headerPosition: 'top',
+      timelinePosition: 'bottom',
+      mediaWidth: 276,
+      inspectorWidth: 292,
+      timelineHeight: 290,
+      panelGap: 1,
+      showMedia: true,
+      showInspector: true,
+      showTimeline: true,
+      showTransport: true,
+      nlePresetId: 'vegas',
+    },
+    designPatch: {
+      style: 'industrial',
+      nleSkin: 'vegas',
+      accent: 'custom',
+      customAccentHex: '#3b9dff',
+      surface: 'custom',
+      customSurfaceHex: '#222225',
+      radius: 'sharp',
+      shadowDepth: 'subtle',
+      uiScale: 0.94,
+    },
+  },
+  {
+    id: 'nle-resolve',
+    nleId: 'resolve',
+    category: 'nle',
+    label: 'DaVinci Resolve',
+    shortLabel: 'Resolve',
+    badge: 'Blackmagic',
+    accentHex: '#e34d3f',
+    surfaceHex: '#1e1f23',
+    description: 'Navigationsleiste UNTEN, roter Playhead, orange/blaue Clips & mattes Blackmagic-Grau',
+    patch: {
+      panelOrder: ['media', 'preview', 'inspector'],
+      headerPosition: 'bottom',
+      timelinePosition: 'bottom',
+      mediaWidth: 264,
+      inspectorWidth: 304,
+      timelineHeight: 296,
+      panelGap: 1,
+      showMedia: true,
+      showInspector: true,
+      showTimeline: true,
+      showTransport: true,
+      nlePresetId: 'resolve',
+    },
+    designPatch: {
+      style: 'overprofessional',
+      nleSkin: 'resolve',
+      accent: 'custom',
+      customAccentHex: '#e34d3f',
+      surface: 'custom',
+      customSurfaceHex: '#1e1f23',
+      radius: 'sharp',
+      shadowDepth: 'subtle',
+      uiScale: 0.95,
+    },
+  },
+  {
+    id: 'nle-premiere',
+    nleId: 'premiere',
+    category: 'nle',
+    label: 'Adobe Premiere',
+    shortLabel: 'Adobe',
+    badge: 'Premiere Pro',
+    accentHex: '#2d8ceb',
+    surfaceHex: '#232323',
+    description: 'Inspector links, Medien rechts, Adobe-Blau-Fokusrahmen & grüne/blaue Sequenz-Clips',
+    patch: {
+      panelOrder: ['inspector', 'preview', 'media'],
+      headerPosition: 'top',
+      timelinePosition: 'bottom',
+      mediaWidth: 268,
+      inspectorWidth: 320,
+      timelineHeight: 296,
+      panelGap: 2,
+      showMedia: true,
+      showInspector: true,
+      showTimeline: true,
+      showTransport: true,
+      nlePresetId: 'premiere',
+    },
+    designPatch: {
+      style: 'square',
+      nleSkin: 'premiere',
+      accent: 'custom',
+      customAccentHex: '#2d8ceb',
+      surface: 'custom',
+      customSurfaceHex: '#232323',
+      radius: 'sharp',
+      shadowDepth: 'subtle',
+      uiScale: 0.95,
+    },
+  },
+  {
+    id: 'nle-capcut',
+    nleId: 'capcut',
+    category: 'nle',
+    label: 'CapCut',
+    shortLabel: 'CapCut',
+    badge: 'Desktop',
+    accentHex: '#00c4d4',
+    surfaceHex: '#18181b',
+    description: 'Klares Obsidian-Deck, Cyan-Export, weißer Playhead & petrolfarbene Video-Clips',
+    patch: {
+      panelOrder: ['media', 'preview', 'inspector'],
+      headerPosition: 'top',
+      timelinePosition: 'bottom',
+      mediaWidth: 284,
+      inspectorWidth: 292,
+      timelineHeight: 256,
+      panelGap: 5,
+      showMedia: true,
+      showInspector: true,
+      showTimeline: true,
+      showTransport: true,
+      nlePresetId: 'capcut',
+    },
+    designPatch: {
+      style: 'macos',
+      nleSkin: 'capcut',
+      accent: 'custom',
+      customAccentHex: '#00c4d4',
+      surface: 'custom',
+      customSurfaceHex: '#18181b',
+      radius: 'studio',
+      shadowDepth: 'normal',
+      uiScale: 0.98,
+    },
+  },
+];
+
+export interface MimicThemeSpec {
+  id: NlePresetId;
+  brandLabel: string;
+  exportLabel: string;
+  exportStyle: 'share' | 'export' | 'render' | 'quick';
+  hasMenuBar: boolean;
+  menuLabels: Array<'file' | 'edit' | 'view' | 'tools' | 'studio'>;
+  menuDisplayNames?: Partial<Record<'file' | 'edit' | 'view' | 'tools' | 'studio', string>>;
+  hasSidebarRail: boolean;
+  railLabel?: string;
+  hasResolveTopBar?: boolean;
+  hasBottomPageBar?: boolean;
+  hasTimelineToolStrip?: boolean;
+  hasRecordInHeader?: boolean;
+  centeredTitle?: boolean;
+  showShortcutChip?: boolean;
+  windowControlsSide: 'right' | 'left';
+  chromeFeatures: string[];
+  transportSummary: string;
+  toolbarSummary: string;
+}
+
+export const MIMIC_THEME_SPECS: Record<NlePresetId, MimicThemeSpec> = {
+  camtasia: {
+    id: 'camtasia',
+    brandLabel: 'Camtasia',
+    exportLabel: 'Teilen',
+    exportStyle: 'share',
+    hasMenuBar: false,
+    menuLabels: [],
+    hasSidebarRail: true,
+    railLabel: 'Tool-Leiste',
+    hasRecordInHeader: true,
+    windowControlsSide: 'right',
+    chromeFeatures: [
+      'Vertikale Tool-Leiste links',
+      'Aufnahme-Button oben links',
+      'Limettengrüner „Teilen“-Button',
+      'Zweifarbiger Split-Playhead',
+    ],
+    transportSummary: 'Großer Play-Button mittig, Minimal-Scrubbing & Eigenschaften rechts',
+    toolbarSummary: 'Kompakte Icon-Reihe mit Zoom-Schieberegler links',
+  },
+  filmora: {
+    id: 'filmora',
+    brandLabel: 'Filmora',
+    exportLabel: 'Exportieren',
+    exportStyle: 'export',
+    hasMenuBar: true,
+    menuLabels: ['file', 'edit', 'tools', 'view', 'studio'],
+    menuDisplayNames: { file: 'Datei', edit: 'Bearbeiten', tools: 'Werkzeuge', view: 'Ansicht', studio: 'Hilfe' },
+    hasSidebarRail: true,
+    railLabel: 'Kategorien',
+    windowControlsSide: 'right',
+    chromeFeatures: [
+      'Klassische Top-Menüleiste',
+      'Vertikale Medien-Kategorien',
+      'Mint-Export-Button rechts',
+      'Korallroter runder Playhead',
+    ],
+    transportSummary: 'Steuerung links, Qualität mittig, Snapshot & Aufnahme rechts',
+    toolbarSummary: 'Schneiden & Löschen links, Marker, Mic & Zoom rechts',
+  },
+  vegas: {
+    id: 'vegas',
+    brandLabel: 'VEGAS Pro',
+    exportLabel: 'Rendern',
+    exportStyle: 'render',
+    hasMenuBar: true,
+    menuLabels: ['file', 'edit', 'view', 'tools', 'studio'],
+    menuDisplayNames: { file: 'Datei', edit: 'Bearbeiten', view: 'Ansicht', tools: 'Werkzeuge', studio: 'Optionen' },
+    hasSidebarRail: false,
+    centeredTitle: true,
+    windowControlsSide: 'right',
+    chromeFeatures: [
+      'Klassische Pro-Menüleiste',
+      'Zentrierter Projekt-Titel',
+      'Farbcodierte Spur-Header',
+      '0px-Werkzeugleiste & Stahlblau',
+    ],
+    transportSummary: 'Play/Loop-Gruppe links, scharfer Mono-Timecode rechts',
+    toolbarSummary: 'Kompakte Profi-Icons mit Ripple & Timecode rechts',
+  },
+  resolve: {
+    id: 'resolve',
+    brandLabel: 'DaVinci Resolve',
+    exportLabel: 'Quick Export',
+    exportStyle: 'quick',
+    hasMenuBar: false,
+    menuLabels: [],
+    hasSidebarRail: false,
+    hasResolveTopBar: true,
+    hasBottomPageBar: true,
+    centeredTitle: true,
+    windowControlsSide: 'right',
+    chromeFeatures: [
+      'Obere Studio-Leiste (Quick Export / Mixer)',
+      'Untere Page-Navigation (Medien · Schnitt · Farbe)',
+      'Roter Fünfeck-Playhead',
+      'Orange Video- & Petrol-Audio-Clips',
+    ],
+    transportSummary: 'Zentriertes Broadcast-Transportfeld mit Marker & Auto-Schnitt',
+    toolbarSummary: 'Timecode links, kompakte Werkzeug-Cluster mittig/rechts',
+  },
+  premiere: {
+    id: 'premiere',
+    brandLabel: 'Premiere Pro',
+    exportLabel: 'Exportieren',
+    exportStyle: 'export',
+    hasMenuBar: true,
+    menuLabels: ['file', 'edit', 'view', 'tools', 'studio'],
+    menuDisplayNames: { file: 'Datei', edit: 'Bearbeiten', view: 'Fenster', tools: 'Sequenz', studio: 'Clip' },
+    hasSidebarRail: false,
+    hasTimelineToolStrip: true,
+    windowControlsSide: 'left',
+    chromeFeatures: [
+      'Spectrum-Top-Menüleiste',
+      'Vertikale Timeline-Werkzeugleiste',
+      'Inspector links · Medien rechts',
+      'Blauer aktiver Fokusrahmen',
+    ],
+    transportSummary: 'Blauer Timecode links, Play mittig, Qualität & Screenshot rechts',
+    toolbarSummary: 'Schmales vertikales Tool-Dock links an den Spuren',
+  },
+  capcut: {
+    id: 'capcut',
+    brandLabel: 'CapCut',
+    exportLabel: 'Exportieren',
+    exportStyle: 'export',
+    hasMenuBar: false,
+    menuLabels: [],
+    hasSidebarRail: false,
+    centeredTitle: true,
+    showShortcutChip: true,
+    windowControlsSide: 'right',
+    chromeFeatures: [
+      'Zentrierter Projekttitel',
+      'Shortcut-Chip neben Cyan-Export',
+      'Weißer Pill-Playhead',
+      'Petrol Video- & Blaue Audio-Clips',
+    ],
+    transportSummary: 'Cyan-Timecode links, ruhiger Play-Button mittig, Vollbild rechts',
+    toolbarSummary: 'Split/Löschen links, Einrasten & Zoom-Slider rechts',
+  },
+};
+
+export function resetSettingsToQuickCut(prev: AppSettings): AppSettings {
+  return {
+    ...prev,
+    layout: { ...DEFAULT_SETTINGS.layout },
+    design: {
+      ...DEFAULT_SETTINGS.design,
+      reducedMotion: prev.design.reducedMotion,
+      showShortcutHints: prev.design.showShortcutHints,
+      mimicChrome: prev.design.mimicChrome,
+      mimicButtonLayouts: prev.design.mimicButtonLayouts,
+    },
+  };
 }
 
 export const LAYOUT_PRESETS: LayoutPreset[] = [
@@ -632,6 +1025,13 @@ export function applyDesignCssVars(design: DesignSettings): void {
     : 'round';
   root.dataset.designStyle = validStyle;
 
+  const validNleSkins: NlePresetId[] = ['camtasia', 'filmora', 'vegas', 'resolve', 'premiere', 'capcut'];
+  if (design.nleSkin && validNleSkins.includes(design.nleSkin)) {
+    root.dataset.nleSkin = design.nleSkin;
+  } else {
+    delete root.dataset.nleSkin;
+  }
+
   if (design.reducedMotion) {
     root.dataset.reducedMotion = 'true';
   } else {
@@ -660,6 +1060,15 @@ export function loadAppSettings(): AppSettings {
         style: DESIGN_STYLE_SPECS.some((s) => s.id === parsed.design?.style)
           ? (parsed.design!.style as DesignStyleId)
           : DEFAULT_SETTINGS.design.style,
+        nleSkin:
+          parsed.design?.nleSkin &&
+          (['camtasia', 'filmora', 'vegas', 'resolve', 'premiere', 'capcut'] as const).includes(
+            parsed.design.nleSkin
+          )
+            ? parsed.design.nleSkin
+            : undefined,
+        mimicChrome: parsed.design?.mimicChrome ?? true,
+        mimicButtonLayouts: parsed.design?.mimicButtonLayouts ?? true,
         accent: parsed.design?.accent ?? DEFAULT_SETTINGS.design.accent,
         customAccentHex: parsed.design?.customAccentHex ?? DEFAULT_SETTINGS.design.customAccentHex,
         surface: parsed.design?.surface ?? DEFAULT_SETTINGS.design.surface,
@@ -691,12 +1100,19 @@ export function loadAppSettings(): AppSettings {
             : DEFAULT_SETTINGS.layout.timelineHeight,
         panelGap:
           typeof parsed.layout?.panelGap === 'number'
-            ? Math.max(4, Math.min(20, parsed.layout.panelGap))
+            ? Math.max(0, Math.min(20, parsed.layout.panelGap))
             : DEFAULT_SETTINGS.layout.panelGap,
         showMedia: parsed.layout?.showMedia ?? true,
         showInspector: parsed.layout?.showInspector ?? true,
         showTimeline: parsed.layout?.showTimeline ?? true,
         showTransport: parsed.layout?.showTransport ?? true,
+        nlePresetId:
+          parsed.layout?.nlePresetId &&
+          (['camtasia', 'filmora', 'vegas', 'resolve', 'premiere', 'capcut'] as const).includes(
+            parsed.layout.nlePresetId
+          )
+            ? parsed.layout.nlePresetId
+            : undefined,
       },
       workflow: {
         ...DEFAULT_SETTINGS.workflow,

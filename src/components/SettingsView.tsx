@@ -7,6 +7,7 @@ import {
   Download,
   Film,
   Keyboard,
+  Layers,
   LayoutPanelLeft,
   Palette,
   RotateCcw,
@@ -25,12 +26,16 @@ import {
   formatHotkeyDisplay,
   HOTKEY_META,
   LAYOUT_PRESETS,
+  MIMIC_THEME_SPECS,
+  NLE_LAYOUT_PRESETS,
+  resetSettingsToQuickCut,
   serializeKeyboardEvent,
   SURFACE_SPECS,
   type AppSettings,
   type DesignStyleId,
   type HotkeyAction,
   type HotkeyCategory,
+  type LayoutPreset,
   type PanelKey,
   type PlaybackEndBehavior,
   type RadiusId,
@@ -50,12 +55,13 @@ import type {
 import { detectWebGL2Info } from '../utils/webglCompositor';
 import { ColorWheel } from './ColorWheel';
 
-type SettingsSection = 'hotkeys' | 'design' | 'layout' | 'workflow' | 'export';
+export type SettingsSection = 'hotkeys' | 'design' | 'mimic' | 'layout' | 'workflow' | 'export';
 
 interface SettingsViewProps {
   settings: AppSettings;
   capabilities: EncoderAvailability | null;
   isClosing?: boolean;
+  initialSection?: SettingsSection;
   onChange: (next: AppSettings) => void;
   onClose: () => void;
   onResetAll: () => void;
@@ -134,18 +140,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   capabilities,
   isClosing = false,
+  initialSection,
   onChange,
   onClose,
   onResetAll,
   onNotify,
   onThemeWoosh,
 }) => {
-  const [section, setSection] = useState<SettingsSection>('hotkeys');
+  const [section, setSection] = useState<SettingsSection>(initialSection ?? 'hotkeys');
   const [recordingAction, setRecordingAction] = useState<HotkeyAction | null>(null);
   const [hotkeySearch, setHotkeySearch] = useState('');
   const [hotkeyCategoryFilter, setHotkeyCategoryFilter] = useState<'all' | HotkeyCategory>('all');
+  const [applyPresetTheme, setApplyPresetTheme] = useState(true);
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const gpuInfo = useMemo(() => detectWebGL2Info(), []);
+
+  useEffect(() => {
+    if (initialSection) setSection(initialSection);
+  }, [initialSection]);
 
   // Capture pressed key combo while recording a hotkey
   useEffect(() => {
@@ -237,6 +249,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const navItems: { id: SettingsSection; label: string; desc: string; icon: React.ReactNode }[] = [
     { id: 'hotkeys', label: 'Tastenkürzel', desc: 'Hotkeys anpassen', icon: <Keyboard className="h-4 w-4" /> },
     { id: 'design', label: 'Design & Look', desc: 'Farben & Flächen', icon: <Palette className="h-4 w-4" /> },
+    { id: 'mimic', label: 'Mimic-Themes', desc: 'Programm-Oberflächen', icon: <Layers className="h-4 w-4" /> },
     { id: 'layout', label: 'Panel-Layout', desc: 'Anordnung & Maße', icon: <LayoutPanelLeft className="h-4 w-4" /> },
     { id: 'workflow', label: 'Schnitt & Ablauf', desc: 'Wiedergabe & Raster', icon: <SlidersHorizontal className="h-4 w-4" /> },
     { id: 'export', label: 'Export & Daten', desc: 'Standards & Backup', icon: <Film className="h-4 w-4" /> },
@@ -667,7 +680,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         onClick={() => {
                           onChange({
                             ...settings,
-                            design: { ...design, style: st.id as DesignStyleId },
+                            design: { ...design, style: st.id as DesignStyleId, nleSkin: undefined },
                           });
                           onThemeWoosh?.(`Design: ${st.label}`);
                         }}
@@ -974,6 +987,385 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </>
           )}
 
+          {/* MIMIC-THEMES */}
+          {section === 'mimic' && (() => {
+            const activeMimicId = design.nleSkin ?? layout.nlePresetId;
+            const activePreset = activeMimicId
+              ? NLE_LAYOUT_PRESETS.find((p) => p.nleId === activeMimicId)
+              : undefined;
+            const activeSpec = activeMimicId ? MIMIC_THEME_SPECS[activeMimicId] : undefined;
+
+            const handleResetQuickCut = () => {
+              onChange(resetSettingsToQuickCut(settings));
+              onThemeWoosh?.('Quick Cut');
+              onNotify('Zurück zum Standard-Design von Quick Cut gewechselt.');
+            };
+
+            return (
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2
+                      className="text-xl font-bold tracking-tight text-zinc-50"
+                      style={{ fontFamily: 'var(--font-display)' }}
+                    >
+                      Mimic-Themes
+                    </h2>
+                    <p className="mt-0.5 text-xs text-zinc-400">
+                      Verwandelt Farben, Button-Anordnungen, Menüleisten und Arbeitsbereiche in das echte Gefühl bekannter Schnittprogramme.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleResetQuickCut}
+                    disabled={!design.nleSkin && !layout.nlePresetId}
+                    className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                      design.nleSkin || layout.nlePresetId ? 'studio-btn-primary' : 'studio-btn'
+                    }`}
+                    title="Mimic-Theme beenden und das originale Quick-Cut-Layout samt Theme wiederherstellen"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Zurück zu Quick Cut
+                  </button>
+                </div>
+
+                {/* Active Status Banner */}
+                <div
+                  className="studio-well rounded-2xl p-4"
+                  style={
+                    activePreset?.accentHex
+                      ? { borderColor: `color-mix(in srgb, ${activePreset.accentHex} 45%, transparent)` }
+                      : undefined
+                  }
+                >
+                  {activePreset && activeSpec ? (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className="h-3 w-3 rounded-full shrink-0"
+                            style={{ backgroundColor: activePreset.accentHex ?? '#f43f5e' }}
+                          />
+                          <div>
+                            <div className="text-sm font-bold text-zinc-50">
+                              Aktiv: {activePreset.label}
+                            </div>
+                            <div className="text-[11px] text-zinc-400">
+                              {activeSpec.transportSummary}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleResetQuickCut}
+                          className="studio-btn flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Deaktivieren
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeSpec.chromeFeatures.map((feat) => (
+                          <span
+                            key={feat}
+                            className="rounded-md bg-white/6 px-2 py-1 text-[10.5px] font-medium text-zinc-200"
+                          >
+                            {feat}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="text-[10.5px] text-zinc-500">
+                        Timeline-Leiste: {activeSpec.toolbarSummary}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="qc-logo-tile flex h-9 w-9 items-center justify-center rounded-xl text-xs font-extrabold text-zinc-50">
+                          QC
+                        </div>
+                        <div>
+                          <div className="text-sm font-bold text-zinc-100">Quick Cut Standard aktiv</div>
+                          <div className="text-[11px] text-zinc-400">
+                            Wähle unten ein Schnittprogramm, um Farben, Button-Layouts und Programm-Menüs zu übernehmen.
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 3 Depth-Tier Toggles */}
+                <div className="grid gap-2.5 sm:grid-cols-3">
+                  <ToggleSwitch
+                    checked={applyPresetTheme}
+                    onChange={setApplyPresetTheme}
+                    label="Farben & Stil"
+                    description="Übernimmt Palette, Kanten und Clip-Farben."
+                  />
+                  <ToggleSwitch
+                    checked={design.mimicButtonLayouts}
+                    onChange={(v) =>
+                      onChange({ ...settings, design: { ...design, mimicButtonLayouts: v } })
+                    }
+                    label="Button- & Toolbar-Layouts"
+                    description="Teilen/Rendern, Transport, Premiere-Tools."
+                  />
+                  <ToggleSwitch
+                    checked={design.mimicChrome}
+                    onChange={(v) =>
+                      onChange({ ...settings, design: { ...design, mimicChrome: v } })
+                    }
+                    label="Programm-Chrome & Menüs"
+                    description="Top-Menüleisten, Rails & Resolve-Bars."
+                  />
+                </div>
+
+                {/* 6 NLE Program Cards */}
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {NLE_LAYOUT_PRESETS.map((preset: LayoutPreset) => {
+                    const isActive = activeMimicId === preset.nleId;
+                    const spec = preset.nleId ? MIMIC_THEME_SPECS[preset.nleId] : undefined;
+                    const pOrder = preset.patch.panelOrder ?? ['media', 'preview', 'inspector'];
+                    const pHeaderBottom = preset.patch.headerPosition === 'bottom';
+                    const pTimelineTop = preset.patch.timelinePosition === 'top';
+                    const pGap = (preset.patch.panelGap ?? 2) <= 2 ? 'gap-[1.5px]' : 'gap-1';
+                    const pRad =
+                      preset.nleId === 'vegas'
+                        ? 'rounded-none'
+                        : preset.nleId === 'premiere' || preset.nleId === 'resolve' || preset.nleId === 'camtasia'
+                          ? 'rounded-[2px]'
+                          : 'rounded-md';
+                    const pAccent = preset.accentHex ?? '#f43f5e';
+                    const pSurface = preset.surfaceHex ?? '#18181f';
+
+                    const renderMiniBar = (label: string) => (
+                      <div
+                        className={`flex h-2.5 shrink-0 items-center justify-between px-1.5 ${pRad}`}
+                        style={{
+                          backgroundColor: pSurface,
+                          borderBottom:
+                            !pHeaderBottom && preset.nleId === 'camtasia'
+                              ? `1.5px solid ${pAccent}`
+                              : undefined,
+                          borderTop:
+                            pHeaderBottom && preset.nleId === 'resolve'
+                              ? `1px solid ${pAccent}`
+                              : undefined,
+                        }}
+                      >
+                        <span className="h-1 w-4 rounded-full opacity-80" style={{ backgroundColor: pAccent }} />
+                        <span className="text-[7px] font-mono uppercase tracking-wider text-zinc-500">
+                          {label}
+                        </span>
+                      </div>
+                    );
+
+                    const renderMiniTimeline = () => {
+                      const clip1 =
+                        preset.nleId === 'filmora'
+                          ? '#6f7ee8'
+                          : preset.nleId === 'resolve'
+                            ? '#d97828'
+                            : preset.nleId === 'premiere'
+                              ? '#4a7ea8'
+                              : preset.nleId === 'vegas'
+                                ? '#d6614d'
+                                : preset.nleId === 'camtasia'
+                                  ? '#495462'
+                                  : '#1b6d78';
+                      const clip2 =
+                        preset.nleId === 'filmora'
+                          ? '#3f76c9'
+                          : preset.nleId === 'resolve'
+                            ? '#3d8f75'
+                            : preset.nleId === 'premiere'
+                              ? '#4f9f6f'
+                              : preset.nleId === 'vegas'
+                                ? '#3b82d6'
+                                : preset.nleId === 'camtasia'
+                                  ? '#606d7d'
+                                  : '#1d5687';
+                      const phColor =
+                        preset.nleId === 'capcut'
+                          ? '#ffffff'
+                          : preset.nleId === 'filmora'
+                            ? '#f25f5c'
+                            : preset.nleId === 'resolve'
+                              ? '#e34d3f'
+                              : preset.nleId === 'premiere'
+                                ? '#2d8ceb'
+                                : preset.nleId === 'camtasia'
+                                  ? '#8bc53f'
+                                  : '#e4e4ec';
+                      return (
+                        <div
+                          className={`relative flex h-6 shrink-0 flex-col justify-center gap-[2px] px-1.5 ${pRad}`}
+                          style={{ backgroundColor: pSurface }}
+                        >
+                          <div className="flex items-center gap-[2px]">
+                            <span className="h-1.5 w-6 rounded-[1px]" style={{ backgroundColor: clip1 }} />
+                            <span className="h-1.5 w-8 rounded-[1px]" style={{ backgroundColor: clip1, opacity: 0.78 }} />
+                            <span className="h-1.5 flex-1 rounded-[1px] bg-white/10" />
+                          </div>
+                          <div className="flex items-center gap-[2px]">
+                            <span className="h-1.5 w-10 rounded-[1px]" style={{ backgroundColor: clip2 }} />
+                            <span className="h-1.5 w-5 rounded-[1px]" style={{ backgroundColor: clip2, opacity: 0.65 }} />
+                          </div>
+                          <span
+                            className="pointer-events-none absolute top-0 bottom-0 left-[42%] w-[1.5px]"
+                            style={{ backgroundColor: phColor }}
+                          />
+                        </div>
+                      );
+                    };
+
+                    const renderMiniRow = () => (
+                      <div className={`flex min-h-0 flex-1 ${pGap}`}>
+                        {spec?.hasSidebarRail && (
+                          <div
+                            className={`flex w-2 shrink-0 flex-col items-center gap-[2px] py-1 ${pRad}`}
+                            style={{ backgroundColor: pSurface }}
+                          >
+                            <span className="h-1 w-1 rounded-full" style={{ backgroundColor: pAccent }} />
+                            <span className="h-1 w-1 rounded-full bg-white/25" />
+                            <span className="h-1 w-1 rounded-full bg-white/20" />
+                          </div>
+                        )}
+                        {pOrder.map((pk) => {
+                          const isPrev = pk === 'preview';
+                          const isFocused =
+                            (preset.nleId === 'premiere' && pk === 'preview') ||
+                            (preset.nleId === 'camtasia' && pk === 'inspector');
+                          return (
+                            <div
+                              key={pk}
+                              className={`flex flex-col items-center justify-center ${pRad}`}
+                              style={{
+                                flex: isPrev ? '1.5 1 0%' : '0.8 1 0%',
+                                backgroundColor: isPrev ? '#0a0a0d' : pSurface,
+                                border: isFocused
+                                  ? `1px solid ${pAccent}`
+                                  : '1px solid rgba(255,255,255,0.06)',
+                              }}
+                            >
+                              {isPrev ? (
+                                <div className="h-3.5 w-6 rounded-[1px] bg-white/12" />
+                              ) : (
+                                <div className="flex flex-col gap-[2px] w-full px-1">
+                                  <div className="h-1 w-full rounded-[1px] bg-white/15" />
+                                  <div className="h-1 w-3/4 rounded-[1px] bg-white/10" />
+                                  <div
+                                    className="h-1 w-1/2 rounded-[1px]"
+                                    style={{ backgroundColor: pAccent, opacity: 0.65 }}
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          const nextLayout = { ...layout, ...preset.patch };
+                          const nextDesign =
+                            applyPresetTheme && preset.designPatch
+                              ? { ...design, ...preset.designPatch }
+                              : { ...design, nleSkin: preset.nleId };
+                          onChange({
+                            ...settings,
+                            layout: nextLayout,
+                            design: nextDesign,
+                          });
+                          onThemeWoosh?.(preset.label);
+                          onNotify(
+                            applyPresetTheme
+                              ? `Mimic-Theme „${preset.label}“ aktiviert.`
+                              : `Mimic-Layout „${preset.label}“ aktiviert.`
+                          );
+                        }}
+                        className={`studio-surface flex flex-col gap-2.5 rounded-xl p-3 text-left transition-all cursor-pointer ${
+                          isActive ? 'ring-2' : 'hover:scale-[1.01]'
+                        }`}
+                        style={
+                          isActive
+                            ? ({ '--tw-ring-color': pAccent } as React.CSSProperties)
+                            : undefined
+                        }
+                      >
+                        {/* Mini NLE Wireframe */}
+                        <div
+                          className={`flex h-24 w-full flex-col p-1.5 ${pGap} ${pRad}`}
+                          style={{
+                            backgroundColor: '#09090b',
+                            border: isActive
+                              ? `1px solid ${pAccent}`
+                              : '1px solid rgba(255,255,255,0.08)',
+                          }}
+                        >
+                          {spec?.hasMenuBar && (
+                            <div className="flex h-1.5 shrink-0 items-center gap-1 px-1" style={{ backgroundColor: pSurface }}>
+                              <span className="h-0.5 w-2 rounded-full bg-white/40" />
+                              <span className="h-0.5 w-2.5 rounded-full bg-white/30" />
+                              <span className="h-0.5 w-2 rounded-full bg-white/25" />
+                              <span className="h-0.5 w-2.5 rounded-full bg-white/20" />
+                            </div>
+                          )}
+                          {!pHeaderBottom && renderMiniBar(preset.badge ?? preset.label)}
+                          {pTimelineTop && renderMiniTimeline()}
+                          {renderMiniRow()}
+                          {!pTimelineTop && renderMiniTimeline()}
+                          {pHeaderBottom && renderMiniBar('PAGES')}
+                        </div>
+
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full shadow-sm"
+                                style={{ backgroundColor: pAccent }}
+                              />
+                              <span className="text-xs font-bold text-zinc-100">{preset.label}</span>
+                              {preset.badge && (
+                                <span className="rounded bg-white/8 px-1 py-0.5 font-mono text-[9px] text-zinc-400">
+                                  {preset.badge}
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1 text-[10.5px] leading-snug text-zinc-400">
+                              {preset.description}
+                            </p>
+                          </div>
+                          {isActive && (
+                            <Check className="h-4 w-4 shrink-0" style={{ color: pAccent }} />
+                          )}
+                        </div>
+
+                        {spec && (
+                          <div className="mt-auto flex flex-wrap gap-1 pt-1 border-t border-white/6">
+                            {spec.chromeFeatures.slice(0, 3).map((feat) => (
+                              <span
+                                key={feat}
+                                className="rounded bg-white/5 px-1.5 py-0.5 text-[9px] text-zinc-400"
+                              >
+                                {feat}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            );
+          })()}
+
           {/* LAYOUT & PANELS */}
           {section === 'layout' && (
             <>
@@ -999,7 +1391,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <div
                   className="flex h-44 flex-col rounded-xl bg-[var(--qc-app-bg)] p-2"
-                  style={{ gap: `${Math.max(3, Math.round(layout.panelGap * 0.5))}px` }}
+                  style={{ gap: `${Math.max(1, Math.round(layout.panelGap * 0.5))}px` }}
                 >
                   {layout.headerPosition === 'top' && (
                     <div className="flex h-4 shrink-0 items-center justify-between rounded-md bg-[var(--qc-panel-bg)] px-2 text-[9px] font-semibold text-zinc-400">
@@ -1019,7 +1411,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                   <div
                     className="flex min-h-0 flex-1"
-                    style={{ gap: `${Math.max(3, Math.round(layout.panelGap * 0.5))}px` }}
+                    style={{ gap: `${Math.max(1, Math.round(layout.panelGap * 0.5))}px` }}
                   >
                     {layout.panelOrder.map((key) => {
                       if (key === 'media' && !layout.showMedia) return null;
@@ -1069,16 +1461,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               </div>
 
-              {/* Quick Presets */}
+              {/* Compact Jump Banner to Mimic-Themes */}
+              <div className="studio-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--qc-accent-soft)] text-[var(--qc-accent-text)]">
+                    <Layers className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-zinc-100">
+                      Programm-Vorlagen wohnen jetzt in „Mimic-Themes“
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">
+                      Camtasia, Filmora, Vegas Pro, DaVinci Resolve, Premiere Pro & CapCut inkl. echter Menüs, Rails und Button-Layouts.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSection('mimic')}
+                  className="studio-btn-primary flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold shrink-0 cursor-pointer"
+                >
+                  Mimic-Themes öffnen
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {/* Classic Quick Presets */}
               <div className="space-y-2.5">
-                <h3 className="text-xs font-semibold text-zinc-200">Schnell-Vorlagen</h3>
+                <h3 className="text-xs font-semibold text-zinc-200">Weitere Schnell-Vorlagen</h3>
                 <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                   {LAYOUT_PRESETS.map((preset) => (
                     <button
                       key={preset.id}
                       type="button"
                       onClick={() => {
-                        onChange({ ...settings, layout: { ...layout, ...preset.patch } });
+                        onChange({
+                          ...settings,
+                          layout: { ...layout, ...preset.patch, nlePresetId: undefined },
+                        });
                         onNotify(`Layout „${preset.label}“ aktiviert.`);
                       }}
                       className="studio-surface flex flex-col items-start rounded-xl px-4 py-3 text-left transition-all hover:scale-[1.01] cursor-pointer"
@@ -1202,7 +1622,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <RangeSetting
                   label="Panel-Abstand (Gap)"
                   valueLabel={`${layout.panelGap} px`}
-                  min={4}
+                  min={0}
                   max={20}
                   step={1}
                   value={layout.panelGap}

@@ -130,7 +130,7 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({
       <button
         type="button"
         onClick={onToggleOpen}
-        className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-[var(--qc-border)] bg-[var(--qc-panel-bg)]/95 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 shadow-[0_6px_18px_rgba(0,0,0,0.45)] backdrop-blur-sm transition hover:border-[var(--qc-accent)]/60 hover:bg-[var(--qc-btn-hover)] hover:text-white cursor-pointer"
+        className="qc-mixer-toggle studio-btn pointer-events-auto flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold backdrop-blur-sm cursor-pointer"
         title={toggleShortcutHint ? `Audio Mixer einblenden (${toggleShortcutHint})` : 'Audio Mixer einblenden'}
       >
         <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--qc-accent)]" />
@@ -187,13 +187,13 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({
         <div className="flex shrink-0 items-end gap-1.5">
           {(['L', 'R'] as const).map((ch) => (
             <div key={ch} className="flex flex-col items-center gap-1">
-              <div className="relative h-[60px] w-3 overflow-hidden rounded-sm bg-zinc-900/90 border border-white/10">
+              <div className="studio-well relative h-[60px] w-3 overflow-hidden rounded-sm">
                 <div
                   ref={ch === 'L' ? leftBarRef : rightBarRef}
                   className="absolute inset-x-0 bottom-0 transition-[height] duration-75"
                   style={{
                     height: '0%',
-                    background: 'linear-gradient(to top, #10b981 0%, #f59e0b 72%, #f43f5e 100%)',
+                    background: 'linear-gradient(to top, #10b981 0%, #f59e0b 72%, var(--qc-accent) 100%)',
                   }}
                 />
               </div>
@@ -215,9 +215,7 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({
                 : 'Master-Ton umschalten'
             }
             className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-semibold transition cursor-pointer ${
-              masterMuted
-                ? 'bg-rose-500/20 text-rose-300'
-                : 'bg-zinc-800/80 text-zinc-200 hover:bg-zinc-700'
+              masterMuted ? 'bg-rose-500/20 text-rose-300' : 'studio-btn'
             }`}
           >
             {masterMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
@@ -246,16 +244,14 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({
               type="button"
               onClick={() => onTrackMuteToggle(track.id)}
               className={`flex h-5 w-5 shrink-0 items-center justify-center rounded transition cursor-pointer ${
-                track.muted
-                  ? 'bg-rose-500/25 text-rose-300'
-                  : 'bg-zinc-800/80 text-zinc-400 hover:text-zinc-100'
+                track.muted ? 'bg-rose-500/25 text-rose-300' : 'studio-btn text-zinc-400 hover:text-zinc-100'
               }`}
               title={track.muted ? 'Stummschaltung aufheben' : 'Spur stummschalten'}
             >
               {track.muted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
             </button>
             <span className="w-20 truncate text-zinc-300">{track.name}</span>
-            <div className="h-2 flex-1 overflow-hidden rounded-full bg-zinc-900 border border-white/5">
+            <div className="studio-well h-2 flex-1 overflow-hidden rounded-full">
               <div
                 ref={(el) => {
                   if (el) trackBarsRef.current.set(track.id, el);

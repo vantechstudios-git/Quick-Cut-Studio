@@ -614,9 +614,7 @@ export const Inspector: React.FC<InspectorProps> = ({
               type="button"
               onClick={() => setActiveTab(tab.id)}
               className={`flex-1 rounded-lg px-2 py-1.5 text-[10px] font-semibold transition-all whitespace-nowrap cursor-pointer ${
-                effectiveTab === tab.id
-                  ? 'bg-[#242436] text-zinc-50 shadow-[0_3px_10px_rgba(0,0,0,0.45)]'
-                  : 'text-zinc-500 hover:text-zinc-200'
+                effectiveTab === tab.id ? 'studio-tab-active' : 'text-zinc-500 hover:text-zinc-200'
               }`}
             >
               {tab.label}
@@ -1061,7 +1059,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                     onClick={() => setTransCat(cat.id)}
                     className={`rounded-lg px-2.5 py-1 text-[10px] font-semibold cursor-pointer ${
                       transCat === cat.id
-                        ? 'bg-[#2a2a3c] text-zinc-50 shadow-[0_3px_10px_rgba(0,0,0,0.4)]'
+                        ? 'studio-tab-active'
                         : 'studio-well text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
@@ -1258,9 +1256,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                   type="button"
                   onClick={() => setColorSubTab(st.id)}
                   className={`rounded-lg py-1.5 text-[10px] font-semibold transition-all cursor-pointer ${
-                    colorSubTab === st.id
-                      ? 'bg-[#242436] text-zinc-50 shadow-[0_2px_8px_rgba(0,0,0,0.45)]'
-                      : 'text-zinc-500 hover:text-zinc-200'
+                    colorSubTab === st.id ? 'studio-tab-active' : 'text-zinc-500 hover:text-zinc-200'
                   }`}
                 >
                   {st.label}
@@ -2686,7 +2682,7 @@ export const Inspector: React.FC<InspectorProps> = ({
                     onClick={() => onUpdateSubtitlesSettings({ style: st.id as SubtitleStyleId })}
                     className={`rounded-md py-1 text-[10px] font-semibold cursor-pointer ${
                       project.subtitles.style === st.id
-                        ? 'bg-[#2a2a3c] text-zinc-50 shadow-[0_2px_6px_rgba(0,0,0,0.4)]'
+                        ? 'studio-tab-active'
                         : 'text-zinc-400 hover:text-zinc-200'
                     }`}
                   >

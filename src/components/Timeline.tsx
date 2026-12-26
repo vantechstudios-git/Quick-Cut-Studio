@@ -13,6 +13,8 @@ import {
   Lock,
   Magnet,
   Maximize2,
+  Mic,
+  MousePointer2,
   Music,
   Pencil,
   Plus,
@@ -22,6 +24,7 @@ import {
   Sparkles,
   Subtitles,
   Trash2,
+  Undo2,
   Ungroup,
   Unlock,
   Unlink,
@@ -53,6 +56,7 @@ import type {
   VideoClip,
   VolumeKeyframe,
 } from '../types';
+import type { NlePresetId } from '../settings';
 import { KF_TIME_EPS } from '../utils/animations';
 import {
   clearActiveDragPayload,
@@ -124,6 +128,13 @@ interface TimelineProps {
   onUpdateMarker?: (id: string, patch: Partial<TimelineMarker>) => void;
   onDeleteMarker?: (id: string) => void;
   onOpenCropZoom?: (clipId: string) => void;
+  onUndo?: () => void;
+  canUndo?: boolean;
+  onOpenRecorder?: () => void;
+  onToggleMixer?: () => void;
+  mixerOpen?: boolean;
+  nleSkin?: NlePresetId;
+  mimicButtonLayouts?: boolean;
 }
 
 const TRACK_HEADER_W = 248;
@@ -256,7 +267,16 @@ export const Timeline: React.FC<TimelineProps> = ({
   onUpdateMarker,
   onDeleteMarker,
   onOpenCropZoom,
+  onUndo,
+  canUndo,
+  onOpenRecorder,
+  onToggleMixer,
+  mixerOpen,
+  nleSkin,
+  mimicButtonLayouts = true,
 }) => {
+  const activeMimicToolbar = mimicButtonLayouts ? nleSkin : undefined;
+  const showPremiereToolStrip = activeMimicToolbar === 'premiere';
   const effectivePopupIds = useMemo(
     () => (selectedPopupIds ? selectedPopupIds : selectedPopupId ? [selectedPopupId] : []),
     [selectedPopupIds, selectedPopupId]
@@ -1343,8 +1363,8 @@ export const Timeline: React.FC<TimelineProps> = ({
     return (
       <div
         data-track-header-id={track.id}
-        className={`sticky left-0 z-40 flex shrink-0 flex-col justify-center gap-1 px-2.5 bg-[#12121a] shadow-[8px_0_18px_rgba(0,0,0,0.62)] border-r border-white/[0.06] transition-colors ${
-          isDropTarget ? 'bg-[#1f1e30] ring-1 ring-inset ring-[var(--qc-accent)]' : ''
+        className={`qc-tl-header sticky left-0 z-40 flex shrink-0 flex-col justify-center gap-1 px-2.5 transition-colors ${
+          isDropTarget ? 'ring-1 ring-inset ring-[var(--qc-accent)] bg-[var(--qc-accent-soft)]' : ''
         }`}
         style={{ width: TRACK_HEADER_W }}
         onDragOver={(e) => {
@@ -1377,10 +1397,8 @@ export const Timeline: React.FC<TimelineProps> = ({
         <div className="flex items-center justify-between gap-1.5 min-w-0">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <span
-              className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
-                isVideo
-                  ? 'bg-indigo-500/20 text-indigo-200'
-                  : 'bg-teal-500/20 text-teal-200'
+              className={`qc-tl-badge inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
+                isVideo ? 'qc-tl-badge-v' : 'qc-tl-badge-a'
               }`}
               title={isVideo ? 'Video-Spur' : 'Audio-Spur'}
             >
@@ -1531,7 +1549,8 @@ export const Timeline: React.FC<TimelineProps> = ({
     return (
       <div
         key={track.id}
-        className="flex items-stretch odd:bg-[#101018]/60"
+        data-track-row-kind={track.kind}
+        className="qc-tl-row flex items-stretch"
         style={{ height, width: TRACK_HEADER_W + timelineWidth }}
       >
         {renderTrackHeader(track, listIdx, listLen)}
@@ -1603,18 +1622,20 @@ export const Timeline: React.FC<TimelineProps> = ({
                 <div
                   data-clip-id={clip.id}
                   data-clip-kind={clip.kind}
-                  className={`group absolute top-1.5 bottom-1.5 flex items-center overflow-hidden rounded-lg select-none transition-shadow ${
+                  data-selected={isSelected ? 'true' : undefined}
+                  data-adj={isVideo && clip.isAdjustmentLayer ? 'true' : undefined}
+                  className={`qc-tl-clip group absolute top-1.5 bottom-1.5 flex items-center overflow-hidden rounded-lg select-none transition-shadow ${
                     isSelected
                       ? isVideo && clip.isAdjustmentLayer
-                        ? 'z-20 bg-[#3a2254] shadow-[0_6px_18px_rgba(0,0,0,0.55),0_0_0_1.5px_#c084fc]'
+                        ? 'qc-tl-clip-adj is-selected z-20'
                         : isVideo
-                          ? 'z-20 bg-[#262b4d] shadow-[0_6px_18px_rgba(0,0,0,0.55),0_0_0_1.5px_var(--qc-accent)]'
-                          : 'z-20 bg-[#183b36] shadow-[0_6px_18px_rgba(0,0,0,0.55),0_0_0_1.5px_var(--qc-accent)]'
+                          ? 'qc-tl-clip-video is-selected z-20'
+                          : 'qc-tl-clip-audio is-selected z-20'
                       : isVideo && clip.isAdjustmentLayer
-                        ? 'z-10 bg-gradient-to-r from-[#2c1942] to-[#1e1a3a] shadow-[0_4px_12px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(192,132,252,0.3)] hover:brightness-110'
+                        ? 'qc-tl-clip-adj z-10'
                         : isVideo
-                          ? 'z-10 bg-[#1c2038] shadow-[0_4px_12px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(165,180,252,0.12)] hover:bg-[#222744]'
-                          : 'z-10 bg-[#132c29] shadow-[0_4px_12px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(94,234,212,0.12)] hover:bg-[#173531]'
+                          ? 'qc-tl-clip-video z-10'
+                          : 'qc-tl-clip-audio z-10'
                   } ${razorMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'}`}
                   style={{ left: leftPx, width: widthPx }}
                   onPointerDown={(e) => startClipDrag(e, clip, 'clip-move', track)}
@@ -1687,11 +1708,11 @@ export const Timeline: React.FC<TimelineProps> = ({
                   })()}
                   {/* Audio waveform decorative pattern */}
                   {!isVideo && (
-                    <div className="pointer-events-none absolute inset-x-1 bottom-1 top-1 flex items-center justify-between gap-[2px] opacity-35">
+                    <div className="pointer-events-none absolute inset-x-1 bottom-1 top-1 flex items-center justify-between gap-[2px] opacity-50">
                       {waveformBars.map((amp, bIdx) => (
                         <span
                           key={bIdx}
-                          className="w-[2.5px] rounded-full bg-teal-300"
+                          className="qc-tl-wave w-[2.5px] rounded-full"
                           style={{ height: `${Math.round(amp * 100)}%` }}
                         />
                       ))}
@@ -2179,25 +2200,51 @@ export const Timeline: React.FC<TimelineProps> = ({
   };
 
   return (
-    <section className="studio-panel flex h-full shrink-0 flex-col overflow-hidden select-none">
+    <section
+      className="qc-timeline-panel studio-panel flex h-full shrink-0 flex-col overflow-hidden select-none"
+      data-mimic-toolbar={activeMimicToolbar}
+    >
       {/* Timeline toolbar */}
-      <div className="flex h-11 shrink-0 items-center justify-between px-3.5 gap-2 overflow-x-auto">
-        <div className="flex items-center gap-1.5 shrink-0">
+      <div className="qc-tl-toolbar flex h-11 shrink-0 items-center justify-between px-3.5 gap-2 overflow-x-auto">
+        <div className="qc-tl-group-cut flex items-center gap-1.5 shrink-0">
+          {activeMimicToolbar && (
+            <button
+              type="button"
+              onClick={() => setRazorMode(false)}
+              className={`qc-tl-select flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer ${
+                !razorMode ? 'studio-btn-active' : 'studio-btn text-zinc-400'
+              }`}
+              title="Auswahl-Werkzeug (V)"
+            >
+              <MousePointer2 className="h-3 w-3" />
+            </button>
+          )}
+          {onUndo && activeMimicToolbar && (
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              className="qc-tl-undo studio-btn flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-35 cursor-pointer"
+              title="Rückgängig (Strg+Z)"
+            >
+              <Undo2 className="h-3 w-3" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setRazorMode(!razorMode)}
-            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+            className={`qc-tl-razor flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
               razorMode ? 'studio-btn-active' : 'studio-btn'
             }`}
             title="Rasierklingen-Werkzeug (B)"
           >
             <Scissors className="h-3 w-3" />
-            Rasierklinge
+            <span className="qc-tl-lbl">Rasierklinge</span>
           </button>
           <button
             type="button"
             onClick={() => onSplitAtPlayhead()}
-            className="studio-btn rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+            className="qc-tl-split studio-btn rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
             title="Am Playhead teilen (S)"
           >
             Teilen
@@ -2205,22 +2252,20 @@ export const Timeline: React.FC<TimelineProps> = ({
           <button
             type="button"
             onClick={() => setSnapping(!snapping)}
-            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
-              snapping
-                ? 'bg-[#252536] text-zinc-50 shadow-[0_3px_10px_rgba(0,0,0,0.45)]'
-                : 'studio-btn text-zinc-500'
+            className={`qc-tl-snap flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+              snapping ? 'studio-btn-active' : 'studio-btn text-zinc-500'
             }`}
             title="Magnetisches Einrasten"
           >
             <Magnet className="h-3 w-3" />
-            Einrasten
+            <span className="qc-tl-lbl">Einrasten</span>
           </button>
 
           <button
             type="button"
             onClick={onDuplicateSelected}
             disabled={totalSelectedCount === 0}
-            className="studio-btn ml-1.5 flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-35 cursor-pointer"
+            className="qc-tl-dup studio-btn ml-1.5 flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-35 cursor-pointer"
             title="Auswahl duplizieren (Strg+D)"
           >
             <Copy className="h-3 w-3" />
@@ -2307,18 +2352,20 @@ export const Timeline: React.FC<TimelineProps> = ({
               {totalSelectedCount} gewählt
             </span>
           )}
+        </div>
 
+        <div className="qc-tl-group-tracks flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => onAddTrack('video')}
-            className="studio-btn ml-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-indigo-200 whitespace-nowrap cursor-pointer"
+            className="studio-btn qc-tl-add-video rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
           >
             + Video
           </button>
           <button
             type="button"
             onClick={() => onAddTrack('audio')}
-            className="studio-btn rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-teal-200 whitespace-nowrap cursor-pointer"
+            className="studio-btn qc-tl-add-audio rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
           >
             + Audio
           </button>
@@ -2326,53 +2373,55 @@ export const Timeline: React.FC<TimelineProps> = ({
             <button
               type="button"
               onClick={() => onUpdateSubtitlesSettings({ showTrack: true })}
-              className="studio-btn rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 whitespace-nowrap cursor-pointer"
+              className="studio-btn qc-tl-add-sub rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
             >
               + Untertitel
             </button>
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="qc-tl-group-right flex items-center gap-2 shrink-0">
           <span
             ref={timecodeDisplayRef}
-            className="studio-well rounded-lg px-2.5 py-1 font-mono text-xs font-medium tabular-nums text-zinc-200"
+            className="qc-tl-timecode studio-well rounded-lg px-2.5 py-1 font-mono text-xs font-medium tabular-nums text-zinc-200"
           >
             {formatTimecode(playheadRef.current)}
           </span>
-          <button
-            type="button"
-            onClick={() => zoomAroundPlayhead(pxPerSec / 1.4)}
-            className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
-            title="Herauszoomen um den Zeitstrahl (Strg + Mausrad)"
-          >
-            <ZoomOut className="h-3 w-3" />
-          </button>
-          <input
-            type="range"
-            min={0}
-            max={ZOOM_SLIDER_MAX}
-            value={zoomToSlider(pxPerSec)}
-            onChange={(e) => zoomAroundPlayhead(sliderToZoom(Number(e.target.value)))}
-            className="studio-range w-24"
-            title={`Zoom: ${pxPerSec < 10 ? pxPerSec.toFixed(1) : Math.round(pxPerSec)} px/s (um Zeitstrahl zentriert)`}
-          />
-          <button
-            type="button"
-            onClick={() => zoomAroundPlayhead(pxPerSec * 1.4)}
-            className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
-            title="Hineinzoomen um den Zeitstrahl (Strg + Mausrad)"
-          >
-            <ZoomIn className="h-3 w-3" />
-          </button>
-          <button
-            type="button"
-            onClick={handleFitTimeline}
-            className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
-            title="Gesamte Timeline einpassen"
-          >
-            <Maximize2 className="h-3 w-3" />
-          </button>
+          <div className="qc-tl-zoom flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => zoomAroundPlayhead(pxPerSec / 1.4)}
+              className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
+              title="Herauszoomen um den Zeitstrahl (Strg + Mausrad)"
+            >
+              <ZoomOut className="h-3 w-3" />
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={ZOOM_SLIDER_MAX}
+              value={zoomToSlider(pxPerSec)}
+              onChange={(e) => zoomAroundPlayhead(sliderToZoom(Number(e.target.value)))}
+              className="studio-range w-24"
+              title={`Zoom: ${pxPerSec < 10 ? pxPerSec.toFixed(1) : Math.round(pxPerSec)} px/s (um Zeitstrahl zentriert)`}
+            />
+            <button
+              type="button"
+              onClick={() => zoomAroundPlayhead(pxPerSec * 1.4)}
+              className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
+              title="Hineinzoomen um den Zeitstrahl (Strg + Mausrad)"
+            >
+              <ZoomIn className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={handleFitTimeline}
+              className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
+              title="Gesamte Timeline einpassen"
+            >
+              <Maximize2 className="h-3 w-3" />
+            </button>
+          </div>
           {onAddMarker && (
             <button
               type="button"
@@ -2382,11 +2431,11 @@ export const Timeline: React.FC<TimelineProps> = ({
                 setMarkerLabelDraft('');
                 setMarkerMenu({ x: rect.left - 180, y: rect.top - 180, time: playheadRef.current });
               }}
-              className="studio-btn ml-1 flex h-7 items-center gap-1 rounded-lg px-2 text-[10px] font-semibold text-zinc-200 cursor-pointer"
+              className="studio-btn flex h-7 items-center gap-1 rounded-lg px-2 text-[10px] font-semibold text-zinc-200 cursor-pointer"
               title="Markierung am Playhead setzen"
             >
               <Flag className="h-3 w-3 text-amber-400" />
-              Marker
+              <span className="qc-tl-lbl">Marker</span>
             </button>
           )}
           {onOpenAutoCut && (
@@ -2397,14 +2446,36 @@ export const Timeline: React.FC<TimelineProps> = ({
               title="Auto-Schnitt-Studio öffnen"
             >
               <Wand2 className="h-3 w-3" />
-              Auto
+              <span className="qc-tl-lbl">Auto</span>
+            </button>
+          )}
+          {onOpenRecorder && activeMimicToolbar && (
+            <button
+              type="button"
+              onClick={onOpenRecorder}
+              className="qc-tl-rec studio-btn flex h-7 w-7 items-center justify-center rounded-lg text-zinc-200 cursor-pointer"
+              title="Audio-Aufnahme am Zeitstrahl starten (R)"
+            >
+              <Mic className="h-3.5 w-3.5 text-[var(--qc-accent)]" />
+            </button>
+          )}
+          {onToggleMixer && activeMimicToolbar === 'resolve' && (
+            <button
+              type="button"
+              onClick={onToggleMixer}
+              className={`qc-tl-mixer flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer ${
+                mixerOpen ? 'studio-btn-active' : 'studio-btn text-zinc-300'
+              }`}
+              title="Audio-Mixer umschalten (X)"
+            >
+              <Music className="h-3.5 w-3.5" />
             </button>
           )}
           {onOpenShortcuts && (
             <button
               type="button"
               onClick={onOpenShortcuts}
-              className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 cursor-pointer"
+              className="qc-tl-hk studio-btn flex h-7 w-7 items-center justify-center rounded-lg text-zinc-300 cursor-pointer"
               title="Tastenkürzel anzeigen (?)"
             >
               <Keyboard className="h-3.5 w-3.5" />
@@ -2414,11 +2485,92 @@ export const Timeline: React.FC<TimelineProps> = ({
       </div>
 
       {/* Unified scrollable track grid: sticky left track headers stay glued while scrolling horizontally */}
-      <div className="flex min-h-0 flex-1 overflow-hidden px-2.5 pb-2.5">
+      <div className="qc-tl-scroll-wrap flex min-h-0 flex-1 overflow-hidden px-2.5 pb-2.5">
+        {showPremiereToolStrip && (
+          <aside
+            className="qc-premiere-toolstrip flex w-8 shrink-0 flex-col items-center gap-1 border-r border-[#121212] bg-[#1e1e1e] py-1.5"
+            aria-label="Schnitt-Werkzeuge"
+          >
+            <button
+              type="button"
+              onClick={() => setRazorMode(false)}
+              className={`flex h-6 w-6 items-center justify-center rounded-[2px] cursor-pointer ${
+                !razorMode ? 'bg-[#2d8ceb] text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+              }`}
+              title="Auswahl-Werkzeug (V)"
+            >
+              <MousePointer2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setRazorMode(!razorMode)}
+              className={`flex h-6 w-6 items-center justify-center rounded-[2px] cursor-pointer ${
+                razorMode ? 'bg-[#2d8ceb] text-white' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+              }`}
+              title="Rasierklinge (B)"
+            >
+              <Scissors className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSnapping(!snapping)}
+              className={`flex h-6 w-6 items-center justify-center rounded-[2px] cursor-pointer ${
+                snapping ? 'text-[#59a8ff] bg-[#2d8ceb]/20' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+              }`}
+              title="Einrasten (N)"
+            >
+              <Magnet className="h-3.5 w-3.5" />
+            </button>
+            {onToggleRippleMode && (
+              <button
+                type="button"
+                onClick={onToggleRippleMode}
+                className={`flex h-6 w-6 items-center justify-center rounded-[2px] font-mono text-[9px] font-bold cursor-pointer ${
+                  rippleMode ? 'text-[#59a8ff] bg-[#2d8ceb]/20' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
+                }`}
+                title="Ripple-Löschen"
+              >
+                R
+              </button>
+            )}
+            {onOpenCropZoom && selectedClipIds[0] && (
+              <button
+                type="button"
+                onClick={() => onOpenCropZoom(selectedClipIds[0])}
+                className="flex h-6 w-6 items-center justify-center rounded-[2px] text-zinc-400 hover:bg-white/10 hover:text-zinc-100 cursor-pointer"
+                title="Zuschneiden & Zoomen"
+              >
+                <Crop className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {onAddMarker && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setMarkerLabelDraft('');
+                  setMarkerMenu({ x: rect.right + 6, y: rect.top, time: playheadRef.current });
+                }}
+                className="flex h-6 w-6 items-center justify-center rounded-[2px] text-zinc-400 hover:bg-white/10 hover:text-zinc-100 cursor-pointer"
+                title="Markierung setzen"
+              >
+                <Flag className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleFitTimeline}
+              className="mt-auto flex h-6 w-6 items-center justify-center rounded-[2px] text-zinc-400 hover:bg-white/10 hover:text-zinc-100 cursor-pointer"
+              title="Gesamte Timeline einpassen"
+            >
+              <Maximize2 className="h-3 w-3" />
+            </button>
+          </aside>
+        )}
         <div
           ref={scrollRef}
           data-timeline-dropzone="true"
-          className="studio-well relative flex-1 overflow-auto rounded-xl bg-[#0d0d14]"
+          className="qc-tl-scroll studio-well relative flex-1 overflow-auto rounded-xl"
           onDragOver={(e) => {
             if (!isQuickCutInternalDrag(e)) return;
             e.preventDefault();
@@ -2447,15 +2599,15 @@ export const Timeline: React.FC<TimelineProps> = ({
           <div className="relative" style={{ width: TRACK_HEADER_W + timelineWidth, minHeight: '100%' }}>
             {/* Time ruler row with sticky corner */}
             <div
-              className="sticky top-0 z-30 flex items-stretch bg-[#111119] shadow-[0_4px_12px_rgba(0,0,0,0.45)]"
+              className="qc-tl-ruler sticky top-0 z-30 flex items-stretch"
               style={{ height: RULER_H, width: TRACK_HEADER_W + timelineWidth }}
             >
               <div
-                className="sticky left-0 z-50 flex shrink-0 items-center justify-between px-3 text-[10px] font-semibold uppercase tracking-wider text-zinc-500 bg-[#111119] border-r border-white/[0.06]"
+                className="qc-tl-corner sticky left-0 z-50 flex shrink-0 items-center justify-between px-3 text-[10px] font-semibold uppercase tracking-wider text-zinc-400"
                 style={{ width: TRACK_HEADER_W }}
               >
                 <span>Spuren</span>
-                <span className="font-mono text-[9px] text-zinc-600">
+                <span className="font-mono text-[9px] text-zinc-500">
                   {videoTracks.length}V · {audioTracks.length}A
                 </span>
               </div>
@@ -2530,15 +2682,16 @@ export const Timeline: React.FC<TimelineProps> = ({
             {/* Deletable & editable Subtitle track */}
             {showSubtitleTrack && (
               <div
-                className="flex items-stretch bg-[#101018]/60"
+                data-track-row-kind="subtitle"
+                className="qc-tl-row flex items-stretch"
                 style={{ height: SUB_ROW_H, width: TRACK_HEADER_W + timelineWidth }}
               >
                 <div
-                  className="sticky left-0 z-40 flex shrink-0 items-center justify-between gap-1.5 px-2.5 bg-[#12121a] border-r border-white/[0.06] shadow-[8px_0_18px_rgba(0,0,0,0.62)]"
+                  className="qc-tl-header sticky left-0 z-40 flex shrink-0 items-center justify-between gap-1.5 px-2.5"
                   style={{ width: TRACK_HEADER_W }}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-200">
+                    <span className="qc-tl-badge qc-tl-badge-sub inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider">
                       <Subtitles className="h-2.5 w-2.5" />
                       UT
                     </span>
@@ -2678,10 +2831,9 @@ export const Timeline: React.FC<TimelineProps> = ({
                       <div
                         key={sub.id}
                         data-subtitle-id={sub.id}
-                        className={`group absolute top-1 bottom-1 flex cursor-grab items-center gap-1 overflow-hidden rounded-lg px-2.5 text-[10px] font-semibold transition-shadow ${
-                          selected
-                            ? 'z-20 bg-[#403116] text-amber-50 shadow-[0_4px_14px_rgba(0,0,0,0.5),0_0_0_1.5px_rgba(251,191,36,0.85)]'
-                            : 'z-10 bg-[#2c2213] text-amber-200 shadow-[0_3px_10px_rgba(0,0,0,0.4)] hover:bg-[#352917]'
+                        data-selected={selected ? 'true' : undefined}
+                        className={`qc-tl-clip qc-tl-clip-sub group absolute top-1 bottom-1 flex cursor-grab items-center gap-1 overflow-hidden rounded-lg px-2.5 text-[10px] font-semibold transition-shadow ${
+                          selected ? 'is-selected z-20' : 'z-10'
                         }`}
                         style={{ left: leftPx, width: widthPx }}
                         title={`${sub.text || 'Untertitel'} · Shift+Klick für Mehrfachauswahl · Ziehen zum Verschieben`}
@@ -2815,10 +2967,10 @@ export const Timeline: React.FC<TimelineProps> = ({
             >
               <div
                 ref={playheadLineRef}
-                className="absolute top-0 bottom-0 w-[2px] bg-[var(--qc-accent)] shadow-[0_0_10px_var(--qc-accent-glow)]"
+                className="qc-tl-playhead absolute top-0 bottom-0 w-[2px]"
                 style={{ transform: `translateX(${playheadRef.current * pxPerSec}px)` }}
               >
-                <div className="-ml-[5px] h-3 w-3 rounded-b-md bg-[var(--qc-accent)] shadow-[0_2px_6px_rgba(0,0,0,0.6)]" />
+                <div className="qc-tl-playhead-cap -ml-[5px] h-3 w-3" />
               </div>
             </div>
           </div>

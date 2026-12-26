@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Circle,
   Copy,
   Download,
   FileArchive,
@@ -15,17 +16,22 @@ import {
   FolderOpen,
   HardDrive,
   Keyboard,
+  LayoutGrid,
   Loader2,
   Maximize2,
   Mic,
   Minimize2,
   Minus,
+  Music,
   Pause,
   Play,
+  RotateCcw,
   Save,
   Settings,
+  Share2,
   Shuffle,
   SkipBack,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Undo2,
@@ -53,9 +59,17 @@ import { EffectCreator } from './components/EffectCreator';
 import { ExportModal } from './components/ExportModal';
 import { Inspector, type InspectorTab } from './components/Inspector';
 import { MediaBin, type ActiveUpload } from './components/MediaBin';
+import {
+  MimicMenuBar,
+  MimicResolveBottomNav,
+  MimicResolveTopBar,
+  MimicSidebarRail,
+  type MediaBinTabId,
+  type MimicActions,
+} from './components/MimicChrome';
 import { PreviewCanvas, type PreviewCanvasHandle } from './components/PreviewCanvas';
 import { ProjectImportModal } from './components/ProjectImportModal';
-import { SettingsView } from './components/SettingsView';
+import { SettingsView, type SettingsSection } from './components/SettingsView';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { SplashIntro } from './components/SplashIntro';
 import { StudioRecorder } from './components/StudioRecorder';
@@ -77,8 +91,12 @@ import {
   formatHotkeyDisplay,
   loadAppSettings,
   matchesHotkey,
+  MIMIC_THEME_SPECS,
+  NLE_LAYOUT_PRESETS,
+  resetSettingsToQuickCut,
   saveAppSettings,
   type AppSettings,
+  type LayoutPreset,
   type PanelKey,
 } from './settings';
 import type {
@@ -198,8 +216,10 @@ export default function App() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSection | undefined>(undefined);
   const [settingsClosing, setSettingsClosing] = useState(false);
   const [returnedFromSettings, setReturnedFromSettings] = useState(false);
+  const [mediaBinTab, setMediaBinTab] = useState<MediaBinTabId>('media');
   const [showSplash, setShowSplash] = useState(true);
   const [splashRevealing, setSplashRevealing] = useState(false);
   const [seekVersion, setSeekVersion] = useState(0);
@@ -251,6 +271,7 @@ export default function App() {
   const [lastImportReport, setLastImportReport] = useState<ProjectImportResult | null>(null);
   const [studioMode, setStudioMode] = useState<StudioMode>('cut');
   const [studioMenuOpen, setStudioMenuOpen] = useState(false);
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [wooshState, setWooshState] = useState<{ key: number; label: string }>({ key: 0, label: '' });
   const [userEffects, setUserEffects] = useState<CustomEffectDef[]>(() => loadUserEffects());
   const [userTransitions, setUserTransitions] = useState<CustomTransitionDef[]>(() => loadUserTransitions());
@@ -263,8 +284,10 @@ export default function App() {
   const previewStageRef = useRef<HTMLDivElement | null>(null);
   const previewRef = useRef<PreviewCanvasHandle | null>(null);
   const saveMenuRef = useRef<HTMLDivElement | null>(null);
+  const layoutMenuRef = useRef<HTMLDivElement | null>(null);
   const studioMenuRef = useRef<HTMLDivElement | null>(null);
   const projectFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaFileInputRef = useRef<HTMLInputElement | null>(null);
   const [isGlobalFileDrag, setIsGlobalFileDrag] = useState(false);
   const meterRef = useRef<AudioMeterSnapshot>({
     left: 0,
@@ -327,9 +350,9 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Close save & studio menus on outside click
+  // Close save, studio & layout menus on outside click
   useEffect(() => {
-    if (!saveMenuOpen && !studioMenuOpen) return;
+    if (!saveMenuOpen && !studioMenuOpen && !layoutMenuOpen) return;
     const onClickOutside = (e: MouseEvent) => {
       if (saveMenuOpen && saveMenuRef.current && !saveMenuRef.current.contains(e.target as Node)) {
         setSaveMenuOpen(false);
@@ -337,10 +360,13 @@ export default function App() {
       if (studioMenuOpen && studioMenuRef.current && !studioMenuRef.current.contains(e.target as Node)) {
         setStudioMenuOpen(false);
       }
+      if (layoutMenuOpen && layoutMenuRef.current && !layoutMenuRef.current.contains(e.target as Node)) {
+        setLayoutMenuOpen(false);
+      }
     };
     window.addEventListener('mousedown', onClickOutside);
     return () => window.removeEventListener('mousedown', onClickOutside);
-  }, [saveMenuOpen, studioMenuOpen]);
+  }, [saveMenuOpen, studioMenuOpen, layoutMenuOpen]);
 
   const togglePreviewFullscreen = useCallback(() => {
     const el = previewStageRef.current;
@@ -395,16 +421,21 @@ export default function App() {
   }, [settings]);
 
   // Pause playback when entering Settings screen and animate open/close smoothly
-  const openSettings = useCallback(() => {
+  const openSettings = useCallback((section?: SettingsSection) => {
     if (settingsCloseTimerRef.current !== null) {
       window.clearTimeout(settingsCloseTimerRef.current);
       settingsCloseTimerRef.current = null;
     }
+    setSettingsInitialSection(section);
     setSettingsClosing(false);
     setReturnedFromSettings(false);
     setIsPlaying(false);
     setSettingsOpen(true);
   }, []);
+
+  const openMimicSettings = useCallback(() => {
+    openSettings('mimic');
+  }, [openSettings]);
 
   const closeSettings = useCallback(() => {
     if (!settingsOpen || settingsClosing) return;
@@ -454,6 +485,13 @@ export default function App() {
       setToast((prev) => (prev?.msg === msg ? null : prev));
     }, 3400);
   }, []);
+
+  const resetToQuickCut = useCallback(() => {
+    setSettings((prev) => resetSettingsToQuickCut(prev));
+    setLayoutMenuOpen(false);
+    triggerWoosh('Quick Cut');
+    showToast('Zurück zum Standard-Design von Quick Cut gewechselt.');
+  }, [showToast, triggerWoosh]);
 
   const syncPlayheadDom = useCallback((t: number) => {
     if (playheadLineRef.current) {
@@ -3353,6 +3391,108 @@ export default function App() {
   const totalProjectDuration = useMemo(() => getProjectDuration(project), [project]);
 
   const { layout, design, hotkeys } = settings;
+  const activeMimic = design.nleSkin;
+  const mimicSpec = activeMimic ? MIMIC_THEME_SPECS[activeMimic] : null;
+  const showMimicChrome = Boolean(activeMimic && design.mimicChrome && !settingsOpen && studioMode === 'cut');
+  const mimicBtnLayout = activeMimic && design.mimicButtonLayouts ? activeMimic : undefined;
+  const mimicExportLabel = mimicBtnLayout && mimicSpec ? mimicSpec.exportLabel : 'Exportieren';
+  const showResolveChrome = Boolean(showMimicChrome && mimicSpec?.hasResolveTopBar);
+  const showHeaderWinControls =
+    isDesktop &&
+    !(showResolveChrome || (showMimicChrome && mimicSpec?.hasMenuBar && mimicSpec.windowControlsSide === 'left'));
+
+  const mimicActions: MimicActions = {
+    onImportMedia: () => mediaFileInputRef.current?.click(),
+    onSaveArchive: () => void handleSaveProjectArchive(),
+    onOpenArchive: () => projectFileInputRef.current?.click(),
+    onOpenExternalImport: () => {
+      setReportViewOnly(false);
+      setExternalImportOpen(true);
+    },
+    onExport: () => setExportOpen(true),
+    onGenerateDemo: () => void handleGenerateDemo(),
+    onUndo: undo,
+    canUndo,
+    onSplit: () => splitAtPlayhead(),
+    onDuplicate: duplicateSelected,
+    onDelete: () => deleteSelected(),
+    onDetachAudio: () => {
+      const targetId = selectedClipIds[0];
+      if (targetId) detachAudio(targetId);
+      else showToast('Bitte zuerst einen Video-Clip auswählen.', 'error');
+    },
+    onAddAdjustmentLayer: handleAddAdjustmentLayer,
+    onAddPopup: () => addPopup(),
+    onAddSubtitle: () => addSubtitleItem(),
+    onOpenAutoCut: () => setAutoCutOpen(true),
+    onOpenRecorder: () => {
+      setIsPlaying(false);
+      setRecorderOpen(true);
+    },
+    onOpenCropZoomSelected: () => {
+      const targetId = selectedClipIds.find((id) =>
+        projectRef.current.clips.some((c) => c.id === id && c.kind === 'video')
+      );
+      if (targetId) setCropZoomClipId(targetId);
+      else showToast('Bitte zuerst einen Video-Clip auswählen.', 'error');
+    },
+    onTakeScreenshot: () => void handleCaptureScreenshot(),
+    onOpenShortcuts: () => setShortcutsOpen(true),
+    onOpenSettings: () => openSettings(),
+    onOpenMimicSettings: openMimicSettings,
+    onResetToQuickCut: resetToQuickCut,
+    onToggleMedia: () =>
+      setSettings((prev) => ({
+        ...prev,
+        layout: { ...prev.layout, showMedia: !prev.layout.showMedia },
+      })),
+    onToggleInspector: () =>
+      setSettings((prev) => ({
+        ...prev,
+        layout: { ...prev.layout, showInspector: !prev.layout.showInspector },
+      })),
+    onToggleTimeline: () =>
+      setSettings((prev) => ({
+        ...prev,
+        layout: { ...prev.layout, showTimeline: !prev.layout.showTimeline },
+      })),
+    onToggleMixer: () => setMixerOpen((o) => !o),
+    onToggleFullscreen: togglePreviewFullscreen,
+    onToggleRazor: () => setRazorMode((r) => !r),
+    onSwitchStudio: switchStudioMode,
+    onSwitchWorkspace: applyWorkspacePreset,
+    onSwitchMediaTab: setMediaBinTab,
+    onSwitchInspectorTab: setInspectorTab,
+    onSetProjectName: (name) => setProject((prev) => ({ ...prev, name })),
+    onSetAspectRatio: (ar) => {
+      snapshotHistory();
+      setProject((prev) => ({ ...prev, aspectRatio: ar }));
+    },
+    onSetFitMode: (fit) => {
+      snapshotHistory();
+      setProject((prev) => ({ ...prev, fitMode: fit }));
+    },
+    aspectRatio: project.aspectRatio,
+    fitMode: project.fitMode,
+    razorMode,
+    showMedia: layout.showMedia,
+    showInspector: layout.showInspector,
+    showTimeline: layout.showTimeline,
+    mixerOpen,
+    studioMode,
+    workspace,
+    mediaTab: mediaBinTab,
+    projectName: project.name,
+    isDesktop,
+    isWinMaximized,
+    onWinMinimize: () => void windowMinimize(),
+    onWinToggleMaximize: () =>
+      void windowToggleMaximize().then(() => windowIsMaximized().then(setIsWinMaximized)),
+    onWinClose: () => void windowClose(),
+    onHeaderPointerDown: handleHeaderPointerDown,
+    onHeaderDoubleClick: handleHeaderDoubleClick,
+  };
+
   const visiblePanels = layout.panelOrder.filter((key) => {
     if (key === 'media') return layout.showMedia;
     if (key === 'inspector') return layout.showInspector;
@@ -3363,6 +3503,7 @@ export default function App() {
   const headerBar = (
     <header
       data-tauri-drag-region={isDesktop ? '' : undefined}
+      data-mimic-header={mimicBtnLayout}
       onPointerDown={handleHeaderPointerDown}
       onDoubleClick={handleHeaderDoubleClick}
       className="qc-header studio-panel flex h-13 shrink-0 items-center justify-between gap-4 px-4 select-none"
@@ -3433,7 +3574,11 @@ export default function App() {
             </button>
 
             {studioMenuOpen && (
-              <div className="studio-popover absolute left-0 top-full z-[70] mt-2 w-64 rounded-2xl p-2 space-y-1">
+              <div
+                className={`studio-popover absolute left-0 z-[70] w-64 rounded-2xl p-2 space-y-1 ${
+                  layout.headerPosition === 'bottom' ? 'bottom-full mb-2' : 'top-full mt-2'
+                }`}
+              >
                 <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
                   Studio wechseln
                 </div>
@@ -3494,11 +3639,25 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-1.5 min-w-0">
+          {mimicBtnLayout === 'camtasia' && !settingsOpen && (
+            <button
+              type="button"
+              onClick={() => {
+                setIsPlaying(false);
+                setRecorderOpen(true);
+              }}
+              className="qc-camtasia-rec studio-btn flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-bold text-zinc-100 whitespace-nowrap shrink-0 cursor-pointer"
+              title={`Audio-Aufnahme starten (${formatHotkeyDisplay(hotkeys.openRecorder)})`}
+            >
+              <Circle className="h-2.5 w-2.5 fill-rose-500 text-rose-500" />
+              Aufnahme
+            </button>
+          )}
           <input
             type="text"
             value={project.name}
             onChange={(e) => setProject((prev) => ({ ...prev, name: e.target.value }))}
-            className="studio-well w-44 rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-200 outline-none transition-shadow focus:ring-1 focus:ring-[var(--qc-accent-ring)]"
+            className="qc-project-title studio-well w-44 rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-200 outline-none transition-shadow focus:ring-1 focus:ring-[var(--qc-accent-ring)]"
             aria-label="Projektname"
           />
 
@@ -3530,7 +3689,11 @@ export default function App() {
             />
 
             {saveMenuOpen && (
-              <div className="studio-popover absolute left-0 top-full z-50 mt-2 w-72 rounded-2xl p-2.5 space-y-1.5">
+              <div
+                className={`studio-popover absolute left-0 z-50 w-72 rounded-2xl p-2.5 space-y-1.5 ${
+                  layout.headerPosition === 'bottom' ? 'bottom-full mb-2' : 'top-full mt-2'
+                }`}
+              >
                 <div className="px-2 pb-1">
                   <div className="text-[11px] font-bold text-zinc-100">Projekt-Speichermenü</div>
                   <div className="text-[10px] text-zinc-500">
@@ -3681,7 +3844,7 @@ export default function App() {
         ) : (
           <>
             {/* Workspace Presets */}
-            <div className="hidden xl:flex items-center gap-0.5 rounded-lg bg-white/[0.03] p-0.5">
+            <div className="qc-workspace-group studio-well hidden xl:flex items-center gap-0.5 rounded-lg p-0.5">
               {([
                 ['edit', 'Schnitt'],
                 ['color', 'Farbe'],
@@ -3693,14 +3856,139 @@ export default function App() {
                   type="button"
                   onClick={() => applyWorkspacePreset(id)}
                   className={`rounded-md px-2 py-1 text-[10px] font-semibold transition-colors cursor-pointer ${
-                    workspace === id
-                      ? 'bg-[var(--qc-accent)]/25 text-[var(--qc-accent)]'
-                      : 'text-zinc-400 hover:text-zinc-100'
+                    workspace === id ? 'studio-tab-active' : 'text-zinc-400 hover:text-zinc-100'
                   }`}
                 >
                   {label}
                 </button>
               ))}
+            </div>
+
+            {/* Quick NLE Layout Preset Switcher */}
+            <div ref={layoutMenuRef} className="relative" data-no-drag="true">
+              {(() => {
+                const activePreset = NLE_LAYOUT_PRESETS.find((p) => p.nleId === layout.nlePresetId);
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setLayoutMenuOpen((o) => !o)}
+                    className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+                      layoutMenuOpen ? 'studio-btn-active' : 'studio-btn'
+                    }`}
+                    title="Layout-Preset wechseln (Camtasia, Filmora, Sony Vegas, DaVinci Resolve, Adobe, CapCut)"
+                  >
+                    {activePreset ? (
+                      <span
+                        className="h-2 w-2 rounded-full shrink-0"
+                        style={{ backgroundColor: activePreset.accentHex }}
+                      />
+                    ) : (
+                      <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-zinc-300" />
+                    )}
+                    <span className="hidden lg:inline">
+                      {activePreset ? activePreset.shortLabel ?? activePreset.label : 'Layout'}
+                    </span>
+                    <ChevronDown
+                      className={`h-3 w-3 opacity-70 transition-transform ${
+                        layoutMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                );
+              })()}
+
+              {layoutMenuOpen && (
+                <div
+                  className={`studio-popover absolute right-0 z-[70] w-64 rounded-2xl p-2 space-y-1 ${
+                    layout.headerPosition === 'bottom' ? 'bottom-full mb-2' : 'top-full mt-2'
+                  }`}
+                >
+                  <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                    Programm-Layout
+                  </div>
+                  {NLE_LAYOUT_PRESETS.map((preset: LayoutPreset) => {
+                    const active = layout.nlePresetId === preset.nleId;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setSettings((prev) => ({
+                            ...prev,
+                            layout: { ...prev.layout, ...preset.patch },
+                            design: preset.designPatch
+                              ? { ...prev.design, ...preset.designPatch }
+                              : prev.design,
+                          }));
+                          setLayoutMenuOpen(false);
+                          triggerWoosh(preset.label);
+                          showToast(`Layout & Stil „${preset.label}“ aktiviert.`);
+                        }}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                          active ? 'studio-btn-active' : 'hover:bg-white/6 text-zinc-200'
+                        }`}
+                      >
+                        <span
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/10"
+                          style={{ backgroundColor: preset.surfaceHex ?? '#18181f' }}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: preset.accentHex ?? '#f43f5e' }}
+                          />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 text-xs font-bold leading-tight">
+                            <span>{preset.label}</span>
+                            {preset.badge && (
+                              <span className="font-mono text-[9px] font-normal text-zinc-500">
+                                {preset.badge}
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[9.5px] text-zinc-400">
+                            {preset.patch.timelinePosition === 'top'
+                              ? 'Timeline oben'
+                              : preset.patch.headerPosition === 'bottom'
+                                ? 'Navigationsleiste unten'
+                                : preset.patch.panelOrder?.[0] === 'inspector'
+                                  ? 'Inspector links · Medien rechts'
+                                  : 'Klassische Anordnung'}
+                          </div>
+                        </div>
+                        {active && (
+                          <Check
+                            className="h-3.5 w-3.5 shrink-0"
+                            style={{ color: preset.accentHex }}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+
+                  <div className="mt-1 border-t border-white/8 pt-1 space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLayoutMenuOpen(false);
+                        openMimicSettings();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[11px] font-semibold text-zinc-200 hover:bg-white/8 cursor-pointer"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 qc-accent-text" />
+                      <span>Mimic-Themes öffnen…</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resetToQuickCut}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[11px] font-semibold text-zinc-400 hover:bg-white/6 hover:text-zinc-100 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Zurück zu Quick Cut</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Aspect Ratio */}
@@ -3745,21 +4033,37 @@ export default function App() {
               <Undo2 className="h-3.5 w-3.5" />
             </button>
 
+            {mimicBtnLayout === 'capcut' && (
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(true)}
+                className="qc-capcut-shortcut studio-btn hidden md:flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 whitespace-nowrap shrink-0 cursor-pointer"
+                title="Tastenkürzel anzeigen (?)"
+              >
+                <Keyboard className="h-3.5 w-3.5" />
+                Shortcut
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setExportOpen(true)}
-              className="studio-btn-primary ml-1 flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              className="qc-export-btn studio-btn-primary ml-1 flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Download className="h-3.5 w-3.5" />
-              Exportieren
+              {mimicBtnLayout === 'camtasia' ? (
+                <Share2 className="h-3.5 w-3.5" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {mimicExportLabel}
             </button>
           </>
         )}
 
-        {isDesktop && (
+        {showHeaderWinControls && (
           <div
             data-no-drag="true"
-            className="studio-well ml-1.5 flex items-center gap-1 rounded-xl p-1 shrink-0"
+            className="qc-win-group studio-well ml-1.5 flex items-center gap-1 rounded-xl p-1 shrink-0"
             aria-label="Fenstersteuerung"
           >
             <button
@@ -3767,7 +4071,7 @@ export default function App() {
               onClick={() => void windowMinimize()}
               title="Minimieren"
               aria-label="Fenster minimieren"
-              className="qc-win-btn"
+              className="qc-win-btn qc-win-min"
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
@@ -3780,7 +4084,7 @@ export default function App() {
               }
               title={isWinMaximized ? 'Wiederherstellen' : 'Maximieren'}
               aria-label={isWinMaximized ? 'Fenster wiederherstellen' : 'Fenster maximieren'}
-              className="qc-win-btn"
+              className="qc-win-btn qc-win-max"
             >
               {isWinMaximized ? (
                 <Copy className="h-3 w-3 -scale-x-100" />
@@ -3816,6 +4120,8 @@ export default function App() {
             isGeneratingDemo={isGeneratingDemo}
             customEffects={allEffects}
             customTransitions={allTransitions}
+            externalTab={mediaBinTab}
+            onTabChange={setMediaBinTab}
             onFilesSelected={handleFilesSelected}
             onAddMediaToTimeline={(asset) => addMediaToTimeline(asset)}
             onDeleteMedia={deleteMedia}
@@ -3975,21 +4281,101 @@ export default function App() {
           />
         </div>
 
-        {layout.showTransport && (
-          <div className="qc-transport studio-panel flex h-12 shrink-0 items-center justify-between px-4 select-none">
-            <div className="studio-well rounded-lg px-2.5 py-1 font-mono text-xs tabular-nums text-zinc-400">
+        {layout.showTransport && (() => {
+          const stopPlayback = () => {
+            setIsPlaying(false);
+            seekTo(0);
+          };
+          const timecodeEl = (cls = '') => (
+            <div className={`qc-tr-time studio-well rounded-lg px-2.5 py-1 font-mono text-xs tabular-nums text-zinc-400 ${cls}`}>
               <span ref={transportTimeRef} className="font-medium text-zinc-100">
                 {formatTimecode(playheadRef.current)}
               </span>
               <span className="mx-1.5 text-zinc-600">/</span>
               <span>{formatTimecode(totalProjectDuration)}</span>
             </div>
-
-            <div className="flex items-center gap-2">
+          );
+          const qualityEl = (
+            <div className="qc-quality-group studio-well hidden sm:flex items-center gap-0.5 rounded-lg p-0.5" title="Vorschau-Qualität">
+              {([
+                [1, 'Voll'],
+                [0.5, '1/2'],
+                [0.25, '1/4'],
+              ] as Array<[PreviewQuality, string]>).map(([q, label]) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => setPreviewQuality(q)}
+                  className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold cursor-pointer ${
+                    previewQuality === q ? 'studio-tab-active' : 'text-zinc-500 hover:text-zinc-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          );
+          const fsBtn = (
+            <button
+              type="button"
+              onClick={togglePreviewFullscreen}
+              className={`flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer ${
+                isPreviewFullscreen ? 'studio-btn-active' : 'studio-btn'
+              }`}
+              title={
+                isPreviewFullscreen
+                  ? `Vollbild beenden (Esc / ${formatHotkeyDisplay(hotkeys.toggleFullscreen)})`
+                  : `Vorschau im Vollbild (${formatHotkeyDisplay(hotkeys.toggleFullscreen)})`
+              }
+              aria-label={isPreviewFullscreen ? 'Vollbild beenden' : 'Vorschau im Vollbild'}
+            >
+              {isPreviewFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            </button>
+          );
+          const shotBtn = (
+            <button
+              type="button"
+              onClick={() => void handleCaptureScreenshot()}
+              disabled={capturingScreenshot}
+              className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg disabled:opacity-50 cursor-pointer"
+              title={`Screenshot auf Timeline (${formatHotkeyDisplay(hotkeys.takeScreenshot)})`}
+            >
+              {capturingScreenshot ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Camera className="h-3.5 w-3.5" />}
+            </button>
+          );
+          const mixerBtn = (
+            <button
+              type="button"
+              onClick={() => setMixerOpen((o) => !o)}
+              className={`flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer ${
+                mixerOpen ? 'studio-btn-active' : 'studio-btn'
+              }`}
+              title={`Audio-Mixer (${formatHotkeyDisplay(hotkeys.toggleMixer)})`}
+            >
+              <Music className="h-3.5 w-3.5" />
+            </button>
+          );
+          const arSelect = (
+            <select
+              value={project.aspectRatio}
+              onChange={(e) => {
+                snapshotHistory();
+                setProject((prev) => ({ ...prev, aspectRatio: e.target.value as AspectRatioId }));
+              }}
+              className="studio-btn h-7 rounded-md px-1.5 font-mono text-[10px] font-semibold outline-none cursor-pointer"
+              title="Seitenverhältnis"
+            >
+              {ASPECT_RATIOS.map((ar) => (
+                <option key={ar.id} value={ar.id} className="bg-[var(--qc-popover-bg)] text-zinc-100">{ar.label}</option>
+              ))}
+            </select>
+          );
+          const transportDeck = (showStop = false, bigRoundPlay = false) => (
+            <div className="qc-tr-controls flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => seekTo(0)}
-                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer"
+                className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
                 title={`Zum Anfang (${formatHotkeyDisplay(hotkeys.jumpStart)})`}
               >
                 <SkipBack className="h-3.5 w-3.5" />
@@ -3997,7 +4383,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => seekTo(playheadRef.current - settings.workflow.stepSeconds)}
-                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer"
+                className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
                 title={`Schritt zurück (${formatHotkeyDisplay(hotkeys.stepBack)})`}
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
@@ -4005,109 +4391,204 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsPlaying((p) => !p)}
-                className={`flex h-9 w-12 items-center justify-center rounded-xl cursor-pointer ${
-                  isPlaying ? 'studio-btn-primary' : 'studio-btn'
-                }`}
+                className={`flex items-center justify-center cursor-pointer ${
+                  bigRoundPlay ? 'h-9 w-9 rounded-full' : 'h-8 w-10 rounded-lg'
+                } ${isPlaying ? 'studio-btn-primary' : 'studio-btn'}`}
                 title={`Abspielen / Pause (${formatHotkeyDisplay(hotkeys.playPause)})`}
               >
                 {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
               </button>
+              {showStop && (
+                <button
+                  type="button"
+                  onClick={stopPlayback}
+                  className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
+                  title="Stopp & zum Anfang"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => seekTo(playheadRef.current + settings.workflow.stepSeconds)}
-                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer"
+                className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
                 title={`Schritt vorwärts (${formatHotkeyDisplay(hotkeys.stepForward)})`}
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
-              <button
-                type="button"
-                onClick={togglePreviewFullscreen}
-                className={`ml-1 flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer ${
-                  isPreviewFullscreen ? 'studio-btn-active' : 'studio-btn'
-                }`}
-                title={
-                  isPreviewFullscreen
-                    ? `Vollbild beenden (Esc / ${formatHotkeyDisplay(hotkeys.toggleFullscreen)})`
-                    : `Vorschau im Vollbild (${formatHotkeyDisplay(hotkeys.toggleFullscreen)})`
-                }
-                aria-label={isPreviewFullscreen ? 'Vollbild beenden' : 'Vorschau im Vollbild'}
-              >
-                {isPreviewFullscreen ? (
-                  <Minimize2 className="h-3.5 w-3.5" />
-                ) : (
-                  <Maximize2 className="h-3.5 w-3.5" />
-                )}
-              </button>
             </div>
+          );
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              <div className="hidden sm:flex items-center gap-0.5 rounded-lg bg-white/[0.04] p-0.5" title="Vorschau-Qualität">
-                {([
-                  [1, 'Voll'],
-                  [0.5, '1/2'],
-                  [0.25, '1/4'],
-                ] as Array<[PreviewQuality, string]>).map(([q, label]) => (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => setPreviewQuality(q)}
-                    className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold cursor-pointer ${
-                      previewQuality === q
-                        ? 'bg-[var(--qc-accent)]/25 text-[var(--qc-accent)]'
-                        : 'text-zinc-500 hover:text-zinc-200'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+          if (mimicBtnLayout === 'capcut') {
+            return (
+              <div data-mimic-transport="capcut" className="qc-transport studio-panel grid h-11 shrink-0 grid-cols-[1fr_auto_1fr] items-center px-3 select-none">
+                <div className="flex items-center gap-2 min-w-0">
+                  {timecodeEl()}
+                  {mixerBtn}
+                </div>
+                {transportDeck(false)}
+                <div className="flex items-center justify-end gap-1.5">
+                  {qualityEl}
+                  {arSelect}
+                  {fsBtn}
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setAutoCutOpen(true)}
-                className="studio-btn flex h-8 items-center gap-1 rounded-lg px-2 text-[10px] font-semibold text-amber-200 cursor-pointer"
-                title="Auto-Schnitt-Studio öffnen"
-              >
-                <Wand2 className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">Auto-Schnitt</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShortcutsOpen(true)}
-                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg text-zinc-300 cursor-pointer"
-                title="Tastenkürzel (?)"
-              >
-                <Keyboard className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCaptureScreenshot()}
-                disabled={capturingScreenshot}
-                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-50 cursor-pointer"
-                title={`Screenshot in voller Projektauflösung auf die Timeline legen (${formatHotkeyDisplay(hotkeys.takeScreenshot)})`}
-                aria-label="Screenshot aufnehmen"
-              >
-                {capturingScreenshot ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Camera className="h-3.5 w-3.5" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setRecorderOpen(true);
-                }}
-                className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer"
-                title={`Eigene Audio-Aufnahme am Zeitstrahl starten (${formatHotkeyDisplay(hotkeys.openRecorder)})`}
-                aria-label="Audio-Aufnahme starten"
-              >
-                <Mic className="h-3.5 w-3.5 text-rose-400" />
-              </button>
+            );
+          }
+
+          if (mimicBtnLayout === 'camtasia') {
+            return (
+              <div data-mimic-transport="camtasia" className="qc-transport studio-panel grid h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center px-3 select-none">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {timecodeEl('hidden sm:block')}
+                </div>
+                {transportDeck(false, true)}
+                <div className="flex items-center justify-end gap-1.5">
+                  {qualityEl}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        layout: { ...prev.layout, showInspector: !prev.layout.showInspector },
+                      }))
+                    }
+                    className={`flex h-7 items-center gap-1.5 rounded-[3px] px-2.5 text-[11px] font-semibold cursor-pointer ${
+                      layout.showInspector ? 'studio-btn-active' : 'studio-btn'
+                    }`}
+                    title="Eigenschaften-Panel (Inspector) umschalten"
+                  >
+                    <SlidersHorizontal className="h-3 w-3" />
+                    Eigenschaften
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (mimicBtnLayout === 'filmora') {
+            return (
+              <div data-mimic-transport="filmora" className="qc-transport studio-panel flex h-11 shrink-0 items-center justify-between gap-2 px-3 select-none">
+                {transportDeck(true)}
+                <div className="flex items-center gap-2">
+                  {qualityEl}
+                  {timecodeEl()}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {shotBtn}
+                  {mixerBtn}
+                  {fsBtn}
+                </div>
+              </div>
+            );
+          }
+
+          if (mimicBtnLayout === 'vegas') {
+            return (
+              <div data-mimic-transport="vegas" className="qc-transport studio-panel grid h-10 shrink-0 grid-cols-[1fr_auto_1fr] items-center px-2.5 select-none">
+                <div className="flex items-center gap-1">
+                  {qualityEl}
+                </div>
+                {transportDeck(true)}
+                <div className="flex items-center justify-end gap-1.5">
+                  {timecodeEl()}
+                  {fsBtn}
+                </div>
+              </div>
+            );
+          }
+
+          if (mimicBtnLayout === 'resolve') {
+            return (
+              <div data-mimic-transport="resolve" className="qc-transport studio-panel grid h-10 shrink-0 grid-cols-[1fr_auto_1fr] items-center px-3 select-none">
+                <div className="flex items-center gap-1.5">
+                  {arSelect}
+                  {qualityEl}
+                </div>
+                {transportDeck(true)}
+                <div className="flex items-center justify-end gap-1.5">
+                  {timecodeEl('hidden lg:block')}
+                  {shotBtn}
+                  {fsBtn}
+                </div>
+              </div>
+            );
+          }
+
+          if (mimicBtnLayout === 'premiere') {
+            return (
+              <div data-mimic-transport="premiere" className="qc-transport studio-panel grid h-11 shrink-0 grid-cols-[1fr_auto_1fr] items-center px-3 select-none">
+                <div className="flex items-center gap-2">
+                  {timecodeEl()}
+                  {arSelect}
+                </div>
+                {transportDeck(true)}
+                <div className="flex items-center justify-end gap-1.5">
+                  {qualityEl}
+                  {shotBtn}
+                  {fsBtn}
+                </div>
+              </div>
+            );
+          }
+
+          return (
+            <div className="qc-transport studio-panel flex h-12 shrink-0 items-center justify-between px-4 select-none">
+              {timecodeEl()}
+              <div className="qc-tr-controls flex items-center gap-2">
+                {transportDeck(false)}
+                <button
+                  type="button"
+                  onClick={togglePreviewFullscreen}
+                  className={`ml-1 flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer ${
+                    isPreviewFullscreen ? 'studio-btn-active' : 'studio-btn'
+                  }`}
+                  title={
+                    isPreviewFullscreen
+                      ? `Vollbild beenden (Esc / ${formatHotkeyDisplay(hotkeys.toggleFullscreen)})`
+                      : `Vorschau im Vollbild (${formatHotkeyDisplay(hotkeys.toggleFullscreen)})`
+                  }
+                  aria-label={isPreviewFullscreen ? 'Vollbild beenden' : 'Vorschau im Vollbild'}
+                >
+                  {isPreviewFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+              <div className="qc-tr-tools flex items-center gap-1.5 shrink-0">
+                {qualityEl}
+                <button
+                  type="button"
+                  onClick={() => setAutoCutOpen(true)}
+                  className="studio-btn qc-autocut-btn flex h-8 items-center gap-1 rounded-lg px-2 text-[10px] font-semibold cursor-pointer"
+                  title="Auto-Schnitt-Studio öffnen"
+                >
+                  <Wand2 className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">Auto-Schnitt</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShortcutsOpen(true)}
+                  className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg text-zinc-300 cursor-pointer"
+                  title="Tastenkürzel (?)"
+                >
+                  <Keyboard className="h-3.5 w-3.5" />
+                </button>
+                {shotBtn}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPlaying(false);
+                    setRecorderOpen(true);
+                  }}
+                  className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer"
+                  title={`Eigene Audio-Aufnahme am Zeitstrahl starten (${formatHotkeyDisplay(hotkeys.openRecorder)})`}
+                  aria-label="Audio-Aufnahme starten"
+                >
+                  <Mic className="qc-recorder-icon h-3.5 w-3.5 text-[var(--qc-accent)]" />
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </main>
     );
   };
@@ -4244,6 +4725,16 @@ export default function App() {
         onStabilizeClip={(id) => void handleStabilizeClip(id)}
         onOpenAutoCut={() => setAutoCutOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onUndo={undo}
+        canUndo={canUndo}
+        onOpenRecorder={() => {
+          setIsPlaying(false);
+          setRecorderOpen(true);
+        }}
+        onToggleMixer={() => setMixerOpen((o) => !o)}
+        mixerOpen={mixerOpen}
+        nleSkin={activeMimic}
+        mimicButtonLayouts={design.mimicButtonLayouts}
       />
         {!mixerOpen && (
           <div className="pointer-events-none absolute bottom-2.5 right-2.5 z-40">
@@ -4257,6 +4748,9 @@ export default function App() {
 
   const mainRow = (
     <div className="flex min-h-0 flex-1 overflow-hidden">
+      {showMimicChrome && mimicSpec?.hasSidebarRail && activeMimic && (
+        <MimicSidebarRail skin={activeMimic} actions={mimicActions} />
+      )}
       {visiblePanels.map((panelKey, idx) => {
         const nextKey = visiblePanels[idx + 1];
         const showGutter = Boolean(nextKey);
@@ -4305,13 +4799,35 @@ export default function App() {
           } as React.CSSProperties
         }
       >
-        {layout.headerPosition === 'top' && headerBar}
+        <input
+          ref={mediaFileInputRef}
+          type="file"
+          multiple
+          accept="video/*,audio/*,image/*,.mkv,.mov,.avi,.m4v,.flac,.ogg,.opus"
+          className="hidden"
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            if (files.length > 0) handleFilesSelected(files);
+            e.target.value = '';
+          }}
+        />
+
+        {showMimicChrome && activeMimic ? (
+          showResolveChrome ? (
+            <MimicResolveTopBar actions={mimicActions} />
+          ) : (
+            <MimicMenuBar skin={activeMimic} actions={mimicActions} />
+          )
+        ) : (
+          layout.headerPosition === 'top' && headerBar
+        )}
 
         {settingsOpen ? (
           <SettingsView
             settings={settings}
             capabilities={capabilities}
             isClosing={settingsClosing}
+            initialSection={settingsInitialSection}
             onChange={setSettings}
             onClose={closeSettings}
             onThemeWoosh={(label) => triggerWoosh(label)}
@@ -4383,7 +4899,11 @@ export default function App() {
           </div>
         )}
 
-        {layout.headerPosition === 'bottom' && headerBar}
+        {showResolveChrome ? (
+          <MimicResolveBottomNav actions={mimicActions} />
+        ) : (
+          !showMimicChrome && layout.headerPosition === 'bottom' && headerBar
+        )}
 
         <ExportModal
           open={exportOpen}
