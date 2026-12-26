@@ -400,8 +400,26 @@ export const AUDIO_FX_PRESETS: AudioFxPreset[] = [
   { id: 'deep', label: 'Tiefe Stimme', fx: { pitch: -3, bass: 3, mid: 1, treble: 0, compressor: true, highPass: false, echo: 0, reverb: 0.1 } },
 ];
 
-export const formatTimecode = (seconds: number): string => {
+export const formatTimecode = (
+  seconds: number,
+  mode: 'centis' | 'frames' = 'centis',
+  fps = 30
+): string => {
   const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  if (mode === 'frames') {
+    const safeFps = Math.max(1, Math.round(Number.isFinite(fps) ? fps : 30));
+    const totalFrames = Math.max(0, Math.round(safe * safeFps));
+    const frames = totalFrames % safeFps;
+    const totalSecs = Math.floor(totalFrames / safeFps);
+    const secs = totalSecs % 60;
+    const totalMins = Math.floor(totalSecs / 60);
+    const mins = totalMins % 60;
+    const hours = Math.floor(totalMins / 60);
+    const ff = String(frames).padStart(2, '0');
+    const ss = String(secs).padStart(2, '0');
+    const mm = String(mins).padStart(2, '0');
+    return hours > 0 ? `${String(hours).padStart(2, '0')}:${mm}:${ss}:${ff}` : `${mm}:${ss}:${ff}`;
+  }
   const mins = Math.floor(safe / 60);
   const secs = Math.floor(safe % 60);
   const ms = Math.floor((safe % 1) * 100);

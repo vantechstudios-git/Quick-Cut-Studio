@@ -14,6 +14,8 @@ export type HotkeyAction =
   | 'playPause'
   | 'stepBack'
   | 'stepForward'
+  | 'stepFrameBack'
+  | 'stepFrameForward'
   | 'jumpStart'
   | 'jumpEnd'
   | 'toggleMasterMute'
@@ -74,6 +76,8 @@ export type DesignStyleId =
 export type NlePresetId = 'camtasia' | 'filmora' | 'vegas' | 'resolve' | 'premiere' | 'capcut';
 export type PanelKey = 'media' | 'preview' | 'inspector';
 export type PlaybackEndBehavior = 'stop-reset' | 'loop' | 'stop-end';
+export type StepMode = 'seconds' | 'frame';
+export type TimecodeFormat = 'centis' | 'frames';
 
 export interface DesignStyleSpec {
   id: DesignStyleId;
@@ -131,7 +135,9 @@ export interface WorkflowSettings {
   defaultPxPerSec: number;
   defaultSnapping: boolean;
   autoPlaceFirstImport: boolean;
+  stepMode: StepMode;
   stepSeconds: number;
+  timecodeFormat: TimecodeFormat;
   playbackEndBehavior: PlaybackEndBehavior;
   defaultExportFormat: ExportFormat;
   defaultExportResolution: ExportResolution;
@@ -164,8 +170,10 @@ export interface HotkeyMeta {
 export const HOTKEY_META: HotkeyMeta[] = [
   // Wiedergabe
   { id: 'playPause', label: 'Abspielen / Pause', description: 'Wiedergabe starten oder anhalten', category: 'Wiedergabe' },
-  { id: 'stepBack', label: 'Schritt zurück', description: 'Playhead um einen kleinen Schritt zurück', category: 'Wiedergabe' },
-  { id: 'stepForward', label: 'Schritt vorwärts', description: 'Playhead um einen kleinen Schritt vorwärts', category: 'Wiedergabe' },
+  { id: 'stepBack', label: 'Schritt zurück', description: 'Playhead um einen Sprungschritt (Sekunden oder Frame) zurück', category: 'Wiedergabe' },
+  { id: 'stepForward', label: 'Schritt vorwärts', description: 'Playhead um einen Sprungschritt (Sekunden oder Frame) vorwärts', category: 'Wiedergabe' },
+  { id: 'stepFrameBack', label: '1 Frame zurück', description: 'Exakt einen einzelnen Frame zurückspringen', category: 'Wiedergabe' },
+  { id: 'stepFrameForward', label: '1 Frame vorwärts', description: 'Exakt einen einzelnen Frame vorspringen', category: 'Wiedergabe' },
   { id: 'jumpStart', label: 'Zum Anfang', description: 'Playhead direkt auf 00:00.00 setzen', category: 'Wiedergabe' },
   { id: 'jumpEnd', label: 'Zum Ende', description: 'Playhead ans Ende des Projekts setzen', category: 'Wiedergabe' },
   { id: 'toggleMasterMute', label: 'Master-Ton stummschalten', description: 'Gesamtausgabe im Studio stumm- oder lautschalten', category: 'Wiedergabe' },
@@ -219,6 +227,8 @@ export const DEFAULT_HOTKEYS: Record<HotkeyAction, string> = {
   playPause: 'Space',
   stepBack: 'ArrowLeft',
   stepForward: 'ArrowRight',
+  stepFrameBack: ',',
+  stepFrameForward: '.',
   jumpStart: 'Home',
   jumpEnd: 'End',
   toggleMasterMute: 'M',
@@ -302,7 +312,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
     defaultPxPerSec: 72,
     defaultSnapping: true,
     autoPlaceFirstImport: true,
+    stepMode: 'seconds',
     stepSeconds: 0.1,
+    timecodeFormat: 'centis',
     playbackEndBehavior: 'stop-reset',
     defaultExportFormat: 'mp4',
     defaultExportResolution: '1080p',
@@ -1117,11 +1129,39 @@ export function loadAppSettings(): AppSettings {
       workflow: {
         ...DEFAULT_SETTINGS.workflow,
         ...(parsed.workflow ?? {}),
+        stepMode: parsed.workflow?.stepMode === 'frame' ? 'frame' : 'seconds',
+        timecodeFormat: parsed.workflow?.timecodeFormat === 'frames' ? 'frames' : 'centis',
       },
     };
   } catch {
     return structuredClone(DEFAULT_SETTINGS);
   }
+}
+
+export function getEffectiveFps(workflow: WorkflowSettings): number {
+  const fps = Number(workflow.defaultExportFps);
+  return Number.isFinite(fps) && fps >= 1 ? Math.round(fps) : 30;
+}
+
+export function stepByFrames(currentTime: number, deltaFrames: number, fps: number): number {
+  const safeFps = Math.max(1, Math.round(Number.isFinite(fps) ? fps : 30));
+  const safeTime = Math.max(0, Number.isFinite(currentTime) ? currentTime : 0);
+  // Snap current time to nearest integer frame index before stepping to eliminate float drift.
+  const currentFrame = Math.round(safeTime * safeFps);
+  const nextFrame = Math.max(0, currentFrame + deltaFrames);
+  return nextFrame / safeFps;
+}
+
+export function stepByWorkflow(
+  currentTime: number,
+  direction: -1 | 1,
+  workflow: WorkflowSettings
+): number {
+  if (workflow.stepMode === 'frame') {
+    return stepByFrames(currentTime, direction, getEffectiveFps(workflow));
+  }
+  const step = Math.max(0.02, workflow.stepSeconds || 0.1);
+  return Math.max(0, currentTime + direction * step);
 }
 
 export function saveAppSettings(settings: AppSettings): void {

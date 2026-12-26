@@ -89,12 +89,15 @@ import {
   applyDesignCssVars,
   DEFAULT_SETTINGS,
   formatHotkeyDisplay,
+  getEffectiveFps,
   loadAppSettings,
   matchesHotkey,
   MIMIC_THEME_SPECS,
   NLE_LAYOUT_PRESETS,
   resetSettingsToQuickCut,
   saveAppSettings,
+  stepByFrames,
+  stepByWorkflow,
   type AppSettings,
   type LayoutPreset,
   type PanelKey,
@@ -497,7 +500,8 @@ export default function App() {
     if (playheadLineRef.current) {
       playheadLineRef.current.style.transform = `translateX(${t * pxPerSecRef.current}px)`;
     }
-    const formatted = formatTimecode(t);
+    const wf = settingsRef.current.workflow;
+    const formatted = formatTimecode(t, wf.timecodeFormat, getEffectiveFps(wf));
     if (timecodeDisplayRef.current) {
       timecodeDisplayRef.current.textContent = formatted;
     }
@@ -505,6 +509,10 @@ export default function App() {
       transportTimeRef.current.textContent = formatted;
     }
   }, []);
+
+  useEffect(() => {
+    syncPlayheadDom(playheadRef.current);
+  }, [settings.workflow.timecodeFormat, settings.workflow.defaultExportFps, syncPlayheadDom]);
 
   const handlePlayheadSync = useCallback(
     (t: number) => {
@@ -525,6 +533,26 @@ export default function App() {
     },
     [syncPlayheadDom]
   );
+
+  const stepFrame = useCallback(
+    (deltaFrames: number) => {
+      setIsPlaying(false);
+      shuttleRateRef.current = 1;
+      const fps = getEffectiveFps(settingsRef.current.workflow);
+      seekTo(stepByFrames(playheadRef.current, deltaFrames, fps));
+    },
+    [seekTo]
+  );
+
+  const toggleTimecodeFormat = useCallback(() => {
+    setSettings((prev) => {
+      const nextFmt = prev.workflow.timecodeFormat === 'frames' ? 'centis' : 'frames';
+      return {
+        ...prev,
+        workflow: { ...prev.workflow, timecodeFormat: nextFmt },
+      };
+    });
+  }, []);
 
   // Sync playhead position visually when zoom changes
   useEffect(() => {
@@ -3033,7 +3061,6 @@ export default function App() {
         return;
       }
 
-      const step = Math.max(0.02, settingsRef.current.workflow.stepSeconds || 0.1);
       const getActiveClipId = (kind?: 'video' | 'audio'): string | null => {
         const proj = projectRef.current;
         const selId = selectedClipIds[0];
@@ -3114,10 +3141,26 @@ export default function App() {
         setIsPlaying((p) => !p);
       } else if (matchesHotkey(e, hk.stepBack)) {
         e.preventDefault();
-        seekTo(playheadRef.current - step);
+        const wf = settingsRef.current.workflow;
+        if (wf.stepMode === 'frame') {
+          stepFrame(-1);
+        } else {
+          seekTo(stepByWorkflow(playheadRef.current, -1, wf));
+        }
       } else if (matchesHotkey(e, hk.stepForward)) {
         e.preventDefault();
-        seekTo(playheadRef.current + step);
+        const wf = settingsRef.current.workflow;
+        if (wf.stepMode === 'frame') {
+          stepFrame(1);
+        } else {
+          seekTo(stepByWorkflow(playheadRef.current, 1, wf));
+        }
+      } else if (matchesHotkey(e, hk.stepFrameBack)) {
+        e.preventDefault();
+        stepFrame(-1);
+      } else if (matchesHotkey(e, hk.stepFrameForward)) {
+        e.preventDefault();
+        stepFrame(1);
       } else if (matchesHotkey(e, hk.jumpStart)) {
         e.preventDefault();
         seekTo(0);
@@ -3317,6 +3360,7 @@ export default function App() {
     showSplash,
     showToast,
     splitAtPlayhead,
+    stepFrame,
     switchStudioMode,
     toggleFade,
     togglePreviewFullscreen,
@@ -4286,14 +4330,31 @@ export default function App() {
             setIsPlaying(false);
             seekTo(0);
           };
+          const tcMode = settings.workflow.timecodeFormat;
+          const tcFps = getEffectiveFps(settings.workflow);
+          const isFrameStep = settings.workflow.stepMode === 'frame';
           const timecodeEl = (cls = '') => (
-            <div className={`qc-tr-time studio-well rounded-lg px-2.5 py-1 font-mono text-xs tabular-nums text-zinc-400 ${cls}`}>
+            <button
+              type="button"
+              onClick={toggleTimecodeFormat}
+              title={
+                tcMode === 'frames'
+                  ? `Frame-Timecode (MM:SS:FF @ ${tcFps} fps) · Klicken für Hundertstel`
+                  : `Hundertstel-Timecode (MM:SS.CC) · Klicken für Frames (${tcFps} fps)`
+              }
+              className={`qc-tr-time studio-well flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-xs tabular-nums text-zinc-400 hover:text-zinc-200 cursor-pointer ${cls}`}
+            >
               <span ref={transportTimeRef} className="font-medium text-zinc-100">
-                {formatTimecode(playheadRef.current)}
+                {formatTimecode(playheadRef.current, tcMode, tcFps)}
               </span>
-              <span className="mx-1.5 text-zinc-600">/</span>
-              <span>{formatTimecode(totalProjectDuration)}</span>
-            </div>
+              <span className="mx-0.5 text-zinc-600">/</span>
+              <span>{formatTimecode(totalProjectDuration, tcMode, tcFps)}</span>
+              {tcMode === 'frames' && (
+                <span className="ml-0.5 rounded bg-[var(--qc-accent)]/20 px-1 text-[9px] font-bold text-[var(--qc-accent)]">
+                  {tcFps}F
+                </span>
+              )}
+            </button>
           );
           const qualityEl = (
             <div className="qc-quality-group studio-well hidden sm:flex items-center gap-0.5 rounded-lg p-0.5" title="Vorschau-Qualität">
@@ -4380,11 +4441,30 @@ export default function App() {
               >
                 <SkipBack className="h-3.5 w-3.5" />
               </button>
+              {!isFrameStep && (
+                <button
+                  type="button"
+                  onClick={() => stepFrame(-1)}
+                  className="studio-btn flex h-7 items-center justify-center rounded-lg px-1.5 font-mono text-[9px] font-bold text-zinc-300 cursor-pointer"
+                  title={`1 Frame zurück @ ${tcFps} fps (${formatHotkeyDisplay(hotkeys.stepFrameBack)})`}
+                  aria-label="1 Frame zurück"
+                >
+                  ‹1F
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => seekTo(playheadRef.current - settings.workflow.stepSeconds)}
+                onClick={() =>
+                  isFrameStep
+                    ? stepFrame(-1)
+                    : seekTo(stepByWorkflow(playheadRef.current, -1, settings.workflow))
+                }
                 className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
-                title={`Schritt zurück (${formatHotkeyDisplay(hotkeys.stepBack)})`}
+                title={
+                  isFrameStep
+                    ? `1 Frame zurück @ ${tcFps} fps (${formatHotkeyDisplay(hotkeys.stepBack)})`
+                    : `${settings.workflow.stepSeconds.toFixed(2)} s zurück (${formatHotkeyDisplay(hotkeys.stepBack)})`
+                }
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
@@ -4410,12 +4490,31 @@ export default function App() {
               )}
               <button
                 type="button"
-                onClick={() => seekTo(playheadRef.current + settings.workflow.stepSeconds)}
+                onClick={() =>
+                  isFrameStep
+                    ? stepFrame(1)
+                    : seekTo(stepByWorkflow(playheadRef.current, 1, settings.workflow))
+                }
                 className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
-                title={`Schritt vorwärts (${formatHotkeyDisplay(hotkeys.stepForward)})`}
+                title={
+                  isFrameStep
+                    ? `1 Frame vorwärts @ ${tcFps} fps (${formatHotkeyDisplay(hotkeys.stepForward)})`
+                    : `${settings.workflow.stepSeconds.toFixed(2)} s vorwärts (${formatHotkeyDisplay(hotkeys.stepForward)})`
+                }
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
+              {!isFrameStep && (
+                <button
+                  type="button"
+                  onClick={() => stepFrame(1)}
+                  className="studio-btn flex h-7 items-center justify-center rounded-lg px-1.5 font-mono text-[9px] font-bold text-zinc-300 cursor-pointer"
+                  title={`1 Frame vorwärts @ ${tcFps} fps (${formatHotkeyDisplay(hotkeys.stepFrameForward)})`}
+                  aria-label="1 Frame vorwärts"
+                >
+                  1F›
+                </button>
+              )}
             </div>
           );
 
@@ -4735,6 +4834,10 @@ export default function App() {
         mixerOpen={mixerOpen}
         nleSkin={activeMimic}
         mimicButtonLayouts={design.mimicButtonLayouts}
+        timecodeFormat={settings.workflow.timecodeFormat}
+        fps={getEffectiveFps(settings.workflow)}
+        onStepFrame={stepFrame}
+        onToggleTimecodeFormat={toggleTimecodeFormat}
       />
         {!mixerOpen && (
           <div className="pointer-events-none absolute bottom-2.5 right-2.5 z-40">

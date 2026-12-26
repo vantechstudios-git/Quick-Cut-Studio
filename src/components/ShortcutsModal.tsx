@@ -14,7 +14,8 @@ const GROUPS: Array<{ title: string; items: Array<[string, string]> }> = [
       ['J / K / L', 'Rückwärts / Pause / Vorwärts (2x–4x)'],
       ['I / O', 'In-Punkt / Out-Punkt setzen'],
       ['Alt + X', 'In/Out-Bereich löschen'],
-      ['← / →', 'Ein Bild / kurzer Sprung'],
+      ['← / →', 'Sprungschritt (Sekunden oder Frame)'],
+      [', / .', 'Exakt 1 Frame zurück / vorwärts'],
     ],
   },
   {

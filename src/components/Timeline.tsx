@@ -135,6 +135,10 @@ interface TimelineProps {
   mixerOpen?: boolean;
   nleSkin?: NlePresetId;
   mimicButtonLayouts?: boolean;
+  timecodeFormat?: 'centis' | 'frames';
+  fps?: number;
+  onStepFrame?: (deltaFrames: number) => void;
+  onToggleTimecodeFormat?: () => void;
 }
 
 const TRACK_HEADER_W = 248;
@@ -274,7 +278,12 @@ export const Timeline: React.FC<TimelineProps> = ({
   mixerOpen,
   nleSkin,
   mimicButtonLayouts = true,
+  timecodeFormat = 'centis',
+  fps = 30,
+  onStepFrame,
+  onToggleTimecodeFormat,
 }) => {
+  const safeFps = Math.max(1, Math.round(Number.isFinite(fps) ? fps : 30));
   const activeMimicToolbar = mimicButtonLayouts ? nleSkin : undefined;
   const showPremiereToolStrip = activeMimicToolbar === 'premiere';
   const effectivePopupIds = useMemo(
@@ -899,7 +908,11 @@ export const Timeline: React.FC<TimelineProps> = ({
       if (!d) return;
 
       if (d.type === 'scrub') {
-        const nextT = Math.min(totalDur, getTimeFromClientX(e.clientX));
+        const rawT = Math.min(totalDur, getTimeFromClientX(e.clientX));
+        const nextT =
+          timecodeFormat === 'frames' || e.altKey
+            ? Math.max(0, Math.min(totalDur, Math.round(rawT * safeFps) / safeFps))
+            : rawT;
         onSeek(nextT);
         return;
       }
@@ -1232,6 +1245,8 @@ export const Timeline: React.FC<TimelineProps> = ({
     onUpdatePopupsBatch,
     onUpdateSubtitleItem,
     onUpdateSubtitlesBatch,
+    timecodeFormat,
+    safeFps,
   ]);
 
   const startClipDrag = (
@@ -2381,12 +2396,56 @@ export const Timeline: React.FC<TimelineProps> = ({
         </div>
 
         <div className="qc-tl-group-right flex items-center gap-2 shrink-0">
-          <span
-            ref={timecodeDisplayRef}
-            className="qc-tl-timecode studio-well rounded-lg px-2.5 py-1 font-mono text-xs font-medium tabular-nums text-zinc-200"
-          >
-            {formatTimecode(playheadRef.current)}
-          </span>
+          <div className="flex items-center gap-1">
+            {onStepFrame && (
+              <button
+                type="button"
+                onClick={() => onStepFrame(-1)}
+                className="studio-btn flex h-6 items-center justify-center rounded-md px-1.5 font-mono text-[9px] font-bold text-zinc-300 cursor-pointer"
+                title={`1 Frame zurück @ ${safeFps} fps (,)`}
+                aria-label="1 Frame zurück"
+              >
+                ‹1F
+              </button>
+            )}
+            {onToggleTimecodeFormat ? (
+              <button
+                type="button"
+                onClick={onToggleTimecodeFormat}
+                className="qc-tl-timecode studio-well flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-xs font-medium tabular-nums text-zinc-200 hover:text-white cursor-pointer"
+                title={
+                  timecodeFormat === 'frames'
+                    ? `Frame-Timecode (MM:SS:FF @ ${safeFps} fps) · Klicken für Hundertstel`
+                    : `Hundertstel-Timecode (MM:SS.CC) · Klicken für Frames (${safeFps} fps)`
+                }
+              >
+                <span ref={timecodeDisplayRef}>{formatTimecode(playheadRef.current, timecodeFormat, safeFps)}</span>
+                {timecodeFormat === 'frames' && (
+                  <span className="rounded bg-[var(--qc-accent)]/20 px-1 text-[8px] font-bold text-[var(--qc-accent)]">
+                    F
+                  </span>
+                )}
+              </button>
+            ) : (
+              <span
+                ref={timecodeDisplayRef}
+                className="qc-tl-timecode studio-well rounded-lg px-2.5 py-1 font-mono text-xs font-medium tabular-nums text-zinc-200"
+              >
+                {formatTimecode(playheadRef.current, timecodeFormat, safeFps)}
+              </span>
+            )}
+            {onStepFrame && (
+              <button
+                type="button"
+                onClick={() => onStepFrame(1)}
+                className="studio-btn flex h-6 items-center justify-center rounded-md px-1.5 font-mono text-[9px] font-bold text-zinc-300 cursor-pointer"
+                title={`1 Frame vorwärts @ ${safeFps} fps (.)`}
+                aria-label="1 Frame vorwärts"
+              >
+                1F›
+              </button>
+            )}
+          </div>
           <div className="qc-tl-zoom flex items-center gap-1.5">
             <button
               type="button"
@@ -2670,7 +2729,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                     }}
                     style={{ left: m.time * pxPerSec, backgroundColor: getMarkerHex(m.color) }}
                     className="absolute top-0.5 z-20 flex h-4.5 items-center gap-0.5 rounded-r rounded-bl px-1 text-[8px] font-bold text-zinc-950 shadow cursor-pointer hover:brightness-110"
-                    title={`${m.label || 'Markierung'} (${formatTimecode(m.time)}) – Rechtsklick zum Bearbeiten`}
+                    title={`${m.label || 'Markierung'} (${formatTimecode(m.time, timecodeFormat, safeFps)}) – Rechtsklick zum Bearbeiten`}
                   >
                     <Flag className="h-2.5 w-2.5" />
                     {m.label && <span className="max-w-[70px] truncate">{m.label}</span>}
@@ -3281,7 +3340,7 @@ export const Timeline: React.FC<TimelineProps> = ({
               {markerMenu.editingMarkerId ? 'Markierung bearbeiten' : 'Markierung setzen'}
             </span>
             <span className="font-mono text-[10px] tabular-nums text-zinc-400">
-              {formatTimecode(markerMenu.time)}
+              {formatTimecode(markerMenu.time, timecodeFormat, safeFps)}
             </span>
           </div>
           <input

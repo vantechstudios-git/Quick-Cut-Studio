@@ -24,6 +24,7 @@ import {
   DEFAULT_SETTINGS,
   DESIGN_STYLE_SPECS,
   formatHotkeyDisplay,
+  getEffectiveFps,
   HOTKEY_META,
   LAYOUT_PRESETS,
   MIMIC_THEME_SPECS,
@@ -40,6 +41,8 @@ import {
   type PlaybackEndBehavior,
   type RadiusId,
   type ShadowDepthId,
+  type StepMode,
+  type TimecodeFormat,
 } from '../settings';
 import type {
   AspectRatioId,
@@ -1710,24 +1713,106 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </select>
                 </div>
 
-                <div className="studio-surface rounded-xl p-4 space-y-2">
-                  <label className="text-xs font-semibold text-zinc-200">Sprungschritt (Pfeiltasten)</label>
-                  <select
-                    value={workflow.stepSeconds}
-                    onChange={(e) =>
-                      onChange({
-                        ...settings,
-                        workflow: { ...workflow, stepSeconds: Number(e.target.value) },
-                      })
-                    }
-                    className="studio-btn w-full rounded-lg px-3 py-2 font-mono text-xs outline-none cursor-pointer"
-                  >
-                    {[0.05, 0.1, 0.25, 0.5, 1].map((s) => (
-                      <option key={s} value={s} className="bg-[var(--qc-popover-bg)]">
-                        {s.toFixed(2)} Sekunden
-                      </option>
+                <div className="studio-surface rounded-xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-zinc-200">Sprungschritt (Pfeiltasten)</label>
+                    <span className="font-mono text-[10px] text-zinc-500">
+                      1F: {formatHotkeyDisplay(settings.hotkeys.stepFrameBack)} / {formatHotkeyDisplay(settings.hotkeys.stepFrameForward)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 rounded-lg bg-black/25 p-1">
+                    {([
+                      ['seconds', 'Sekunden'],
+                      ['frame', 'Frame (genau)'],
+                    ] as Array<[StepMode, string]>).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() =>
+                          onChange({
+                            ...settings,
+                            workflow: { ...workflow, stepMode: mode },
+                          })
+                        }
+                        className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          workflow.stepMode === mode ? 'studio-tab-active' : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {label}
+                      </button>
                     ))}
-                  </select>
+                  </div>
+                  {workflow.stepMode === 'frame' ? (
+                    <div className="space-y-1.5">
+                      <select
+                        value={workflow.defaultExportFps}
+                        onChange={(e) =>
+                          onChange({
+                            ...settings,
+                            workflow: { ...workflow, defaultExportFps: Number(e.target.value) as ExportFps },
+                          })
+                        }
+                        className="studio-btn w-full rounded-lg px-3 py-2 font-mono text-xs outline-none cursor-pointer"
+                      >
+                        {([24, 25, 30, 50, 60] as ExportFps[]).map((f) => (
+                          <option key={f} value={f} className="bg-[var(--qc-popover-bg)]">
+                            {f} fps (1 Frame = {(1000 / f).toFixed(1)} ms)
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[10px] leading-snug text-zinc-500">
+                        Basis: Projekt-/Export-Bildrate ({getEffectiveFps(workflow)} fps). Nutzt exakte Frame-Rasterung ohne Rundungsdrift.
+                      </p>
+                    </div>
+                  ) : (
+                    <select
+                      value={workflow.stepSeconds}
+                      onChange={(e) =>
+                        onChange({
+                          ...settings,
+                          workflow: { ...workflow, stepSeconds: Number(e.target.value) },
+                        })
+                      }
+                      className="studio-btn w-full rounded-lg px-3 py-2 font-mono text-xs outline-none cursor-pointer"
+                    >
+                      {[0.05, 0.1, 0.25, 0.5, 1].map((s) => (
+                        <option key={s} value={s} className="bg-[var(--qc-popover-bg)]">
+                          {s.toFixed(2)} Sekunden
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <div className="studio-surface rounded-xl p-4 space-y-2.5">
+                  <label className="text-xs font-semibold text-zinc-200">Timecode-Anzeige</label>
+                  <div className="grid grid-cols-2 gap-1 rounded-lg bg-black/25 p-1">
+                    {([
+                      ['centis', 'Hundertstel'],
+                      ['frames', 'Frames (SMPTE)'],
+                    ] as Array<[TimecodeFormat, string]>).map(([fmt, label]) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() =>
+                          onChange({
+                            ...settings,
+                            workflow: { ...workflow, timecodeFormat: fmt },
+                          })
+                        }
+                        className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          workflow.timecodeFormat === fmt ? 'studio-tab-active' : 'text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="font-mono text-[10px] text-zinc-500">
+                    {workflow.timecodeFormat === 'frames'
+                      ? `Format: MM:SS:FF @ ${getEffectiveFps(workflow)} fps · Scrubbing rastet auf Frames ein`
+                      : 'Format: MM:SS.CC · Alt beim Scrubben rastet auf Frames ein · Klick auf Timecode schaltet um'}
+                  </p>
                 </div>
 
                 <div className="studio-surface rounded-xl p-4 space-y-2">
