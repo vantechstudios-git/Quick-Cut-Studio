@@ -9,6 +9,7 @@ import {
   EyeOff,
   Film,
   Layers,
+  Magnet,
   Music,
   Plus,
   RotateCcw,
@@ -197,53 +198,186 @@ const SliderRow: React.FC<{
   onStart?: () => void;
   kfState?: KeyframeDiamondState;
   onToggleKf?: () => void;
-}> = ({ label, valueLabel, min, max, step, value, onChange, onStart, kfState, onToggleKf }) => (
-  <div className="space-y-1.5">
-    <div className="flex items-center justify-between gap-2 text-[11px]">
-      <span className={kfState && kfState !== 'none' ? 'text-amber-100 font-medium' : 'text-zinc-400'}>
-        {label}
-      </span>
-      <div className="flex items-center gap-1.5 shrink-0">
-        <span className="font-mono font-medium tabular-nums text-zinc-200">{valueLabel}</span>
-        {onToggleKf && kfState && (
-          <button
-            type="button"
-            onClick={onToggleKf}
-            className="flex h-4.5 w-4.5 items-center justify-center rounded transition-transform hover:scale-115 cursor-pointer"
-            title={
-              kfState === 'on'
-                ? 'Keyframe an dieser Stelle entfernen'
-                : kfState === 'between'
-                  ? 'Keyframe an aktueller Position hinzufügen'
-                  : 'Keyframe aktivieren & hier setzen'
-            }
-            aria-label={`Keyframe für ${label}`}
-          >
-            <Diamond
-              className={`h-3 w-3 transition-colors ${
+  snapPoints?: number[];
+  snapEnabled?: boolean;
+  snapTolerance?: number;
+  displayScale?: number;
+  unit?: string;
+  precision?: number;
+}> = ({
+  label,
+  valueLabel,
+  min,
+  max,
+  step,
+  value,
+  onChange,
+  onStart,
+  kfState,
+  onToggleKf,
+  snapPoints,
+  snapEnabled = true,
+  snapTolerance,
+  displayScale = 1,
+  unit = '',
+  precision,
+}) => {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const altHeldRef = useRef(false);
+
+  const computedPrecision =
+    precision ??
+    (() => {
+      const scaledStep = step * displayScale;
+      if (scaledStep >= 1) return 0;
+      if (scaledStep >= 0.1) return 1;
+      return 2;
+    })();
+
+  const commitDraft = (raw: string) => {
+    setEditing(false);
+    const cleaned = raw.replace(',', '.').replace(/[^0-9.+-]/g, '');
+    if (!cleaned) return;
+    const parsedDisplay = Number(cleaned);
+    if (!Number.isFinite(parsedDisplay)) return;
+    const rawVal = parsedDisplay / displayScale;
+    const clamped = Math.min(max, Math.max(min, rawVal));
+    onStart?.();
+    onChange(Number(clamped.toFixed(4)));
+  };
+
+  const handleRangeChange = (raw: number) => {
+    if (snapEnabled && snapPoints && snapPoints.length > 0 && !altHeldRef.current) {
+      const tol = snapTolerance ?? (max - min) * 0.032;
+      let best: number | null = null;
+      let bestDist = Infinity;
+      for (const sp of snapPoints) {
+        if (sp < min || sp > max) continue;
+        const d = Math.abs(raw - sp);
+        if (d <= tol && d < bestDist) {
+          best = sp;
+          bestDist = d;
+        }
+      }
+      if (best !== null) {
+        onChange(best);
+        return;
+      }
+    }
+    onChange(raw);
+  };
+
+  const rangeSpan = Math.max(0.0001, max - min);
+  const showTicks = Boolean(snapEnabled && snapPoints && snapPoints.length > 0);
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2 text-[11px]">
+        <span className={kfState && kfState !== 'none' ? 'text-amber-100 font-medium' : 'text-zinc-400'}>
+          {label}
+        </span>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {editing ? (
+            <div className="flex items-center gap-0.5 rounded bg-black/50 px-1.5 py-0.5 ring-1 ring-[var(--qc-accent)]">
+              <input
+                type="text"
+                inputMode="decimal"
+                autoFocus
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onBlur={() => commitDraft(draft)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur();
+                  } else if (e.key === 'Escape') {
+                    setEditing(false);
+                  }
+                }}
+                className="w-12 bg-transparent text-right font-mono text-[11px] font-medium tabular-nums text-zinc-100 outline-none"
+                aria-label={`${label} Wert eingeben`}
+              />
+              {unit && <span className="font-mono text-[10px] text-zinc-400">{unit}</span>}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setDraft((value * displayScale).toFixed(computedPrecision));
+                setEditing(true);
+              }}
+              className="rounded px-1.5 py-0.5 font-mono font-medium tabular-nums text-zinc-200 transition-colors hover:bg-white/10 hover:text-white cursor-text"
+              title="Klicken, um einen exakten Wert einzugeben"
+            >
+              {valueLabel}
+            </button>
+          )}
+          {onToggleKf && kfState && (
+            <button
+              type="button"
+              onClick={onToggleKf}
+              className="flex h-4.5 w-4.5 items-center justify-center rounded transition-transform hover:scale-115 cursor-pointer"
+              title={
                 kfState === 'on'
-                  ? 'fill-amber-300 text-amber-300 drop-shadow-[0_0_5px_rgba(251,191,36,0.9)]'
+                  ? 'Keyframe an dieser Stelle entfernen'
                   : kfState === 'between'
-                    ? 'text-amber-300/80 hover:text-amber-200'
-                    : 'text-zinc-600 hover:text-zinc-300'
-              }`}
-            />
-          </button>
-        )}
+                    ? 'Keyframe an aktueller Position hinzufügen'
+                    : 'Keyframe aktivieren & hier setzen'
+              }
+              aria-label={`Keyframe für ${label}`}
+            >
+              <Diamond
+                className={`h-3 w-3 transition-colors ${
+                  kfState === 'on'
+                    ? 'fill-amber-300 text-amber-300 drop-shadow-[0_0_5px_rgba(251,191,36,0.9)]'
+                    : kfState === 'between'
+                      ? 'text-amber-300/80 hover:text-amber-200'
+                      : 'text-zinc-600 hover:text-zinc-300'
+                }`}
+              />
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="relative flex items-center">
+        {showTicks &&
+          snapPoints!.map((sp) => {
+            if (sp < min || sp > max) return null;
+            const pct = ((sp - min) / rangeSpan) * 100;
+            const isActive = Math.abs(value - sp) < 0.0005;
+            return (
+              <span
+                key={sp}
+                aria-hidden="true"
+                className={`pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors ${
+                  isActive
+                    ? 'h-2.5 w-0.5 bg-[var(--qc-accent)]'
+                    : 'h-2 w-px bg-white/30'
+                }`}
+                style={{ left: `${pct}%` }}
+              />
+            );
+          })}
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onPointerDown={(e) => {
+            altHeldRef.current = e.altKey;
+            onStart?.();
+          }}
+          onPointerMove={(e) => {
+            altHeldRef.current = e.altKey;
+          }}
+          onChange={(e) => handleRangeChange(Number(e.target.value))}
+          className="studio-range relative z-10 w-full"
+        />
       </div>
     </div>
-    <input
-      type="range"
-      min={min}
-      max={max}
-      step={step}
-      value={value}
-      onPointerDown={onStart}
-      onChange={(e) => onChange(Number(e.target.value))}
-      className="studio-range w-full"
-    />
-  </div>
-);
+  );
+};
 
 export const Inspector: React.FC<InspectorProps> = ({
   activeTab,
@@ -283,6 +417,25 @@ export const Inspector: React.FC<InspectorProps> = ({
   const [kfEasing, setKfEasing] = useState<KeyframeEasing>('ease-in-out');
   const [showTemplates, setShowTemplates] = useState(true);
   const [colorSubTab, setColorSubTab] = useState<'basic' | 'chroma' | 'pro'>('basic');
+  const [sliderSnapEnabled, setSliderSnapEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('quickcut.inspector.snap');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const toggleSliderSnap = () => {
+    setSliderSnapEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('quickcut.inspector.snap', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
   const srtInputRef = useRef<HTMLInputElement | null>(null);
   const lutInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -657,6 +810,20 @@ export const Inspector: React.FC<InspectorProps> = ({
             </div>
 
             <div className="studio-surface space-y-3 rounded-xl p-3">
+              <div className="flex items-center justify-between gap-2 pb-0.5">
+                <span className="text-[11px] font-semibold text-zinc-200">Transformation</span>
+                <button
+                  type="button"
+                  onClick={toggleSliderSnap}
+                  className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                    sliderSnapEnabled ? 'studio-btn-active' : 'studio-btn text-zinc-400'
+                  }`}
+                  title="Regler an Standardwerten einrasten (Alt halten zum vorübergehenden Umgehen)"
+                >
+                  <Magnet className="h-3 w-3" />
+                  {sliderSnapEnabled ? 'Einrasten an' : 'Einrasten aus'}
+                </button>
+              </div>
               <SliderRow
                 label="Position X"
                 valueLabel={`${evaluated.xPct.toFixed(0)}%`}
@@ -664,6 +831,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={200}
                 step={1}
                 value={evaluated.xPct}
+                snapPoints={[0, 50, 100]}
+                snapEnabled={sliderSnapEnabled}
+                unit="%"
+                precision={0}
                 onStart={onSnapshotHistory}
                 onChange={(v) => updateAnimatedSlider('xPct', v)}
                 kfState={getKeyframeState(vClip, clipLocalTime, 'xPct')}
@@ -676,6 +847,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={200}
                 step={1}
                 value={evaluated.yPct}
+                snapPoints={[0, 50, 100]}
+                snapEnabled={sliderSnapEnabled}
+                unit="%"
+                precision={0}
                 onStart={onSnapshotHistory}
                 onChange={(v) => updateAnimatedSlider('yPct', v)}
                 kfState={getKeyframeState(vClip, clipLocalTime, 'yPct')}
@@ -688,6 +863,11 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={3.0}
                 step={0.01}
                 value={evaluated.scale}
+                snapPoints={[0.5, 1.0, 1.5, 2.0]}
+                snapEnabled={sliderSnapEnabled}
+                displayScale={100}
+                unit="%"
+                precision={0}
                 onStart={onSnapshotHistory}
                 onChange={(v) => updateAnimatedSlider('scale', v)}
                 kfState={getKeyframeState(vClip, clipLocalTime, 'scale')}
@@ -700,6 +880,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={180}
                 step={1}
                 value={evaluated.rotation}
+                snapPoints={[-180, -90, -45, 0, 45, 90, 180]}
+                snapEnabled={sliderSnapEnabled}
+                unit="°"
+                precision={0}
                 onStart={onSnapshotHistory}
                 onChange={(v) => updateAnimatedSlider('rotation', v)}
                 kfState={getKeyframeState(vClip, clipLocalTime, 'rotation')}
@@ -712,13 +896,18 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={1.0}
                 step={0.01}
                 value={evaluated.opacity}
+                snapPoints={[0, 0.25, 0.5, 0.75, 1.0]}
+                snapEnabled={sliderSnapEnabled}
+                displayScale={100}
+                unit="%"
+                precision={0}
                 onStart={onSnapshotHistory}
                 onChange={(v) => updateAnimatedSlider('opacity', v)}
                 kfState={getKeyframeState(vClip, clipLocalTime, 'opacity')}
                 onToggleKf={() => toggleSingleKeyframe('opacity')}
               />
               <p className="pt-0.5 text-[10px] leading-snug text-zinc-500">
-                Klicke auf <span className="text-amber-300">◆</span> neben einem Wert. Sobald ein Keyframe aktiv ist, erstellt jede Änderung automatisch einen neuen Keyframe an der Playhead-Position.
+                Wert rechts anklicken zum direkten Eintippen · <span className="text-amber-300">◆</span> für Keyframes · <span className="text-zinc-300">Alt</span> umgeht Einrasten.
               </p>
             </div>
 
@@ -1346,6 +1535,20 @@ export const Inspector: React.FC<InspectorProps> = ({
                 </div>
 
                 <div className="studio-surface space-y-3 rounded-xl p-3">
+                  <div className="flex items-center justify-between gap-2 pb-0.5">
+                    <span className="text-[11px] font-semibold text-zinc-200">Farbwerte</span>
+                    <button
+                      type="button"
+                      onClick={toggleSliderSnap}
+                      className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                        sliderSnapEnabled ? 'studio-btn-active' : 'studio-btn text-zinc-400'
+                      }`}
+                      title="Regler an Standardwerten einrasten"
+                    >
+                      <Magnet className="h-3 w-3" />
+                      {sliderSnapEnabled ? 'Einrasten' : 'Frei'}
+                    </button>
+                  </div>
                   <SliderRow
                     label="Helligkeit"
                     valueLabel={evaluated.brightness.toFixed(2)}
@@ -1353,6 +1556,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                     max={0.5}
                     step={0.01}
                     value={evaluated.brightness}
+                    snapPoints={[0]}
+                    snapEnabled={sliderSnapEnabled}
+                    precision={2}
                     onStart={onSnapshotHistory}
                     onChange={(v) => updateAnimatedSlider('brightness', v)}
                     kfState={getKeyframeState(vClip, clipLocalTime, 'brightness')}
@@ -1365,6 +1571,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                     max={2.0}
                     step={0.02}
                     value={evaluated.contrast}
+                    snapPoints={[1.0]}
+                    snapEnabled={sliderSnapEnabled}
+                    precision={2}
                     onStart={onSnapshotHistory}
                     onChange={(v) => updateAnimatedSlider('contrast', v)}
                     kfState={getKeyframeState(vClip, clipLocalTime, 'contrast')}
@@ -1377,6 +1586,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                     max={2.5}
                     step={0.02}
                     value={evaluated.saturation}
+                    snapPoints={[0, 1.0]}
+                    snapEnabled={sliderSnapEnabled}
+                    precision={2}
                     onStart={onSnapshotHistory}
                     onChange={(v) => updateAnimatedSlider('saturation', v)}
                     kfState={getKeyframeState(vClip, clipLocalTime, 'saturation')}
@@ -1389,6 +1601,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                     max={180}
                     step={1}
                     value={vClip.hue ?? 0}
+                    snapPoints={[-90, 0, 90]}
+                    snapEnabled={sliderSnapEnabled}
+                    unit="°"
+                    precision={0}
                     onStart={onSnapshotHistory}
                     onChange={(hue) => onUpdateClip(vClip.id, { hue }, false)}
                   />
@@ -1399,6 +1615,11 @@ export const Inspector: React.FC<InspectorProps> = ({
                     max={1.0}
                     step={0.02}
                     value={vClip.sepia ?? 0}
+                    snapPoints={[0, 0.5, 1.0]}
+                    snapEnabled={sliderSnapEnabled}
+                    displayScale={100}
+                    unit="%"
+                    precision={0}
                     onStart={onSnapshotHistory}
                     onChange={(sepia) => onUpdateClip(vClip.id, { sepia }, false)}
                   />
@@ -1409,6 +1630,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                     max={2.0}
                     step={0.05}
                     value={vClip.sharpness}
+                    snapPoints={[0, 1.0]}
+                    snapEnabled={sliderSnapEnabled}
+                    precision={2}
                     onStart={onSnapshotHistory}
                     onChange={(sharpness) => onUpdateClip(vClip.id, { sharpness }, false)}
                   />
@@ -1419,6 +1643,11 @@ export const Inspector: React.FC<InspectorProps> = ({
                     max={1.0}
                     step={0.02}
                     value={evaluated.vignette}
+                    snapPoints={[0, 0.5, 1.0]}
+                    snapEnabled={sliderSnapEnabled}
+                    displayScale={100}
+                    unit="%"
+                    precision={0}
                     onStart={onSnapshotHistory}
                     onChange={(v) => updateAnimatedSlider('vignette', v)}
                     kfState={getKeyframeState(vClip, clipLocalTime, 'vignette')}
@@ -1435,6 +1664,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                     max={20}
                     step={0.5}
                     value={evaluated.blur}
+                    snapPoints={[0]}
+                    snapEnabled={sliderSnapEnabled}
+                    unit=" px"
+                    precision={1}
                     onStart={onSnapshotHistory}
                     onChange={(v) => updateAnimatedSlider('blur', v)}
                     kfState={getKeyframeState(vClip, clipLocalTime, 'blur')}
@@ -1892,6 +2125,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                       max={2}
                       step={0.05}
                       value={pg.exposure}
+                      snapPoints={[-1, 0, 1]}
+                      snapEnabled={sliderSnapEnabled}
+                      precision={2}
                       onStart={onSnapshotHistory}
                       onChange={(exposure) => updatePg({ exposure })}
                     />
@@ -1902,6 +2138,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                       max={1}
                       step={0.02}
                       value={pg.temperature}
+                      snapPoints={[0]}
+                      snapEnabled={sliderSnapEnabled}
+                      precision={2}
                       onStart={onSnapshotHistory}
                       onChange={(temperature) => updatePg({ temperature })}
                     />
@@ -1912,6 +2151,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                       max={1}
                       step={0.02}
                       value={pg.tint}
+                      snapPoints={[0]}
+                      snapEnabled={sliderSnapEnabled}
+                      precision={2}
                       onStart={onSnapshotHistory}
                       onChange={(tint) => updatePg({ tint })}
                     />
@@ -1922,6 +2164,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                       max={1}
                       step={0.02}
                       value={pg.highlights}
+                      snapPoints={[0]}
+                      snapEnabled={sliderSnapEnabled}
+                      precision={2}
                       onStart={onSnapshotHistory}
                       onChange={(highlights) => updatePg({ highlights })}
                     />
@@ -1932,6 +2177,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                       max={1}
                       step={0.02}
                       value={pg.shadows}
+                      snapPoints={[0]}
+                      snapEnabled={sliderSnapEnabled}
+                      precision={2}
                       onStart={onSnapshotHistory}
                       onChange={(shadows) => updatePg({ shadows })}
                     />
@@ -1942,6 +2190,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                       max={1}
                       step={0.02}
                       value={pg.whites}
+                      snapPoints={[0]}
+                      snapEnabled={sliderSnapEnabled}
+                      precision={2}
                       onStart={onSnapshotHistory}
                       onChange={(whites) => updatePg({ whites })}
                     />
@@ -1952,6 +2203,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                       max={1}
                       step={0.02}
                       value={pg.blacks}
+                      snapPoints={[0]}
+                      snapEnabled={sliderSnapEnabled}
+                      precision={2}
                       onStart={onSnapshotHistory}
                       onChange={(blacks) => updatePg({ blacks })}
                     />
@@ -1962,6 +2216,9 @@ export const Inspector: React.FC<InspectorProps> = ({
                       max={1}
                       step={0.02}
                       value={pg.vibrance}
+                      snapPoints={[0]}
+                      snapEnabled={sliderSnapEnabled}
+                      precision={2}
                       onStart={onSnapshotHistory}
                       onChange={(vibrance) => updatePg({ vibrance })}
                     />
@@ -2078,6 +2335,11 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={2.0}
                 step={0.05}
                 value={selectedClip.volume}
+                snapPoints={[0, 0.5, 1.0, 1.5, 2.0]}
+                snapEnabled={sliderSnapEnabled}
+                displayScale={100}
+                unit="%"
+                precision={0}
                 onStart={onSnapshotHistory}
                 onChange={(volume) => onUpdateClip(selectedClip.id, { volume }, false)}
               />
@@ -2096,6 +2358,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={4.0}
                 step={0.1}
                 value={selectedClip.fadeInSec}
+                snapPoints={[0, 0.5, 1.0, 2.0]}
+                snapEnabled={sliderSnapEnabled}
+                unit="s"
+                precision={1}
                 onStart={onSnapshotHistory}
                 onChange={(fadeInSec) => onUpdateClip(selectedClip.id, { fadeInSec }, false)}
               />
@@ -2106,6 +2372,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={4.0}
                 step={0.1}
                 value={selectedClip.fadeOutSec}
+                snapPoints={[0, 0.5, 1.0, 2.0]}
+                snapEnabled={sliderSnapEnabled}
+                unit="s"
+                precision={1}
                 onStart={onSnapshotHistory}
                 onChange={(fadeOutSec) => onUpdateClip(selectedClip.id, { fadeOutSec }, false)}
               />
@@ -2158,7 +2428,20 @@ export const Inspector: React.FC<InspectorProps> = ({
 
             {/* 3-Band EQ + Pan + Pitch */}
             <div className="studio-surface space-y-3 rounded-xl p-3">
-              <span className="text-xs font-semibold text-zinc-100">Equalizer & Raum</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-zinc-100">Equalizer & Raum</span>
+                <button
+                  type="button"
+                  onClick={toggleSliderSnap}
+                  className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                    sliderSnapEnabled ? 'studio-btn-active' : 'studio-btn text-zinc-400'
+                  }`}
+                  title="Regler an Standardwerten einrasten"
+                >
+                  <Magnet className="h-3 w-3" />
+                  {sliderSnapEnabled ? 'Einrasten' : 'Frei'}
+                </button>
+              </div>
               <SliderRow
                 label="Bass (120 Hz)"
                 valueLabel={`${activeAudioFx.bass >= 0 ? '+' : ''}${activeAudioFx.bass.toFixed(1)} dB`}
@@ -2166,6 +2449,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={12}
                 step={0.5}
                 value={activeAudioFx.bass}
+                snapPoints={[-6, 0, 6]}
+                snapEnabled={sliderSnapEnabled}
+                unit=" dB"
+                precision={1}
                 onStart={onSnapshotHistory}
                 onChange={(bass) => updateAudioFx({ bass, preset: 'custom' })}
               />
@@ -2176,6 +2463,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={12}
                 step={0.5}
                 value={activeAudioFx.mid}
+                snapPoints={[-6, 0, 6]}
+                snapEnabled={sliderSnapEnabled}
+                unit=" dB"
+                precision={1}
                 onStart={onSnapshotHistory}
                 onChange={(mid) => updateAudioFx({ mid, preset: 'custom' })}
               />
@@ -2186,6 +2477,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={12}
                 step={0.5}
                 value={activeAudioFx.treble}
+                snapPoints={[-6, 0, 6]}
+                snapEnabled={sliderSnapEnabled}
+                unit=" dB"
+                precision={1}
                 onStart={onSnapshotHistory}
                 onChange={(treble) => updateAudioFx({ treble, preset: 'custom' })}
               />
@@ -2202,6 +2497,11 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={1}
                 step={0.05}
                 value={activeAudioFx.pan}
+                snapPoints={[-1, -0.5, 0, 0.5, 1]}
+                snapEnabled={sliderSnapEnabled}
+                displayScale={100}
+                unit="%"
+                precision={0}
                 onStart={onSnapshotHistory}
                 onChange={(pan) => updateAudioFx({ pan, preset: 'custom' })}
               />
@@ -2212,6 +2512,10 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={6}
                 step={1}
                 value={activeAudioFx.pitch}
+                snapPoints={[0]}
+                snapEnabled={sliderSnapEnabled}
+                unit=" HT"
+                precision={0}
                 onStart={onSnapshotHistory}
                 onChange={(pitch) => updateAudioFx({ pitch, preset: 'custom' })}
               />
@@ -2222,6 +2526,11 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={1}
                 step={0.05}
                 value={activeAudioFx.echo}
+                snapPoints={[0, 0.5, 1]}
+                snapEnabled={sliderSnapEnabled}
+                displayScale={100}
+                unit="%"
+                precision={0}
                 onStart={onSnapshotHistory}
                 onChange={(echo) => updateAudioFx({ echo, preset: 'custom' })}
               />
@@ -2232,6 +2541,11 @@ export const Inspector: React.FC<InspectorProps> = ({
                 max={1}
                 step={0.05}
                 value={activeAudioFx.reverb}
+                snapPoints={[0, 0.5, 1]}
+                snapEnabled={sliderSnapEnabled}
+                displayScale={100}
+                unit="%"
+                precision={0}
                 onStart={onSnapshotHistory}
                 onChange={(reverb) => updateAudioFx({ reverb, preset: 'custom' })}
               />

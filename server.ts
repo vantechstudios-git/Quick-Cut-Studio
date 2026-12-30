@@ -14,6 +14,7 @@ import {
   MEDIA_DIR,
   needsBrowserProxy,
   probeMedia,
+  PROJECTS_DIR,
   PROXY_DIR,
   RENDERS_DIR,
   resolveInside,
@@ -24,7 +25,12 @@ import {
   UPLOADS_DIR,
 } from './server/ffmpegUtils';
 import { buildRenderCommand } from './server/renderPipeline';
-import { streamProjectArchive, unpackProjectArchive } from './server/projectArchive';
+import {
+  relinkProjectProxies,
+  sanitizeProjectSlug,
+  streamProjectArchive,
+  unpackProjectArchive,
+} from './server/projectArchive';
 import { importExternalProject } from './server/importers';
 import { registerProToolRoutes } from './server/proTools';
 
@@ -1144,18 +1150,119 @@ app.get('/api/thumbs/:filename', (req: Request, res: Response) => {
   fs.createReadStream(filePath).pipe(res);
 });
 
+// ---- Server-seitige Projekt-Bibliothek (überschreibt gleichnamige Projekte sauber) ----
+app.get('/api/projects', (_req: Request, res: Response) => {
+  try {
+    fs.mkdirSync(PROJECTS_DIR, { recursive: true });
+    const files = fs.readdirSync(PROJECTS_DIR).filter((f) => f.endsWith('.json'));
+    const projects = files
+      .map((f) => {
+        try {
+          const full = path.join(PROJECTS_DIR, f);
+          const stat = fs.statSync(full);
+          const raw = JSON.parse(fs.readFileSync(full, 'utf8')) as {
+            slug?: string;
+            savedAt?: string;
+            project?: ProjectState;
+          };
+          const proj = raw.project;
+          if (!proj) return null;
+          return {
+            slug: raw.slug || f.replace(/\.json$/, ''),
+            name: proj.name || 'Unbenannt',
+            savedAt: raw.savedAt || stat.mtime.toISOString(),
+            size: stat.size,
+            clipCount: Array.isArray(proj.clips) ? proj.clips.length : 0,
+            mediaCount: Array.isArray(proj.media) ? proj.media.length : 0,
+          };
+        } catch {
+          return null;
+        }
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+    res.json({ projects });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Projektliste konnte nicht gelesen werden.' });
+  }
+});
+
+app.post('/api/projects/save', (req: Request, res: Response) => {
+  const { project, name } = (req.body ?? {}) as { project?: ProjectState; name?: string };
+  if (!project || !Array.isArray(project.clips) || !Array.isArray(project.tracks) || !Array.isArray(project.media)) {
+    res.status(400).json({ error: 'Ungültige Projektdaten.' });
+    return;
+  }
+  const targetName = (name ?? project.name ?? 'Mein Projekt').trim() || 'Mein Projekt';
+  const slug = sanitizeProjectSlug(targetName);
+  const filePath = resolveInside(PROJECTS_DIR, `${slug}.json`);
+  if (!filePath) {
+    res.status(400).json({ error: 'Ungültiger Projektname.' });
+    return;
+  }
+  try {
+    fs.mkdirSync(PROJECTS_DIR, { recursive: true });
+    const existed = fs.existsSync(filePath);
+    const savedAt = new Date().toISOString();
+    const projectToSave: ProjectState = { ...project, name: targetName };
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({ slug, savedAt, referenceOnly: true, project: projectToSave }, null, 2),
+      'utf8'
+    );
+    res.json({ slug, name: targetName, savedAt, overwritten: existed });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Projekt konnte nicht gespeichert werden.' });
+  }
+});
+
+app.get('/api/projects/:slug', (req: Request, res: Response) => {
+  const slug = sanitizeProjectSlug(req.params.slug);
+  const filePath = resolveInside(PROJECTS_DIR, `${slug}.json`);
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).json({ error: 'Gespeichertes Projekt nicht gefunden.' });
+    return;
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { project?: ProjectState };
+    if (!raw.project) {
+      res.status(422).json({ error: 'Projektdatei ist beschädigt.' });
+      return;
+    }
+    res.json({ slug, project: relinkProjectProxies(raw.project) });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Projekt konnte nicht geladen werden.' });
+  }
+});
+
+app.delete('/api/projects/:slug', (req: Request, res: Response) => {
+  const slug = sanitizeProjectSlug(req.params.slug);
+  const filePath = resolveInside(PROJECTS_DIR, `${slug}.json`);
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).json({ error: 'Projekt nicht gefunden.' });
+    return;
+  }
+  try {
+    fs.unlinkSync(filePath);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Projekt konnte nicht gelöscht werden.' });
+  }
+});
+
 // ---- Kompaktes Projektarchiv (.qcs) Export & Import ----
 app.post('/api/project/export', async (req: Request, res: Response) => {
-  const { project, includeAllMedia } = (req.body ?? {}) as {
+  const { project, includeAllMedia, referenceOnly } = (req.body ?? {}) as {
     project?: ProjectState;
     includeAllMedia?: boolean;
+    referenceOnly?: boolean;
   };
   if (!project || !Array.isArray(project.clips) || !Array.isArray(project.tracks) || !Array.isArray(project.media)) {
     res.status(400).json({ error: 'Ungültige Projektdaten für Archiv-Export.' });
     return;
   }
   try {
-    await streamProjectArchive(res, project, Boolean(includeAllMedia));
+    await streamProjectArchive(res, project, Boolean(includeAllMedia), Boolean(referenceOnly));
   } catch (err) {
     if (!res.headersSent) {
       res.status(500).json({

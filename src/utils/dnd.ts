@@ -217,16 +217,25 @@ export function startPointerDrag(
 }
 
 export function isExternalFileDrag(e: DragEvent | React.DragEvent): boolean {
+  if (currentDragPayload !== null) return false;
   const dt = e.dataTransfer;
   if (!dt) return false;
   const types = Array.from(dt.types || []);
+  if (types.some((t) => t.startsWith('application/x-quickcut-'))) return false;
   if (types.includes('Files') || types.includes('application/x-moz-file')) {
+    return true;
+  }
+  if (dt.files && dt.files.length > 0) {
     return true;
   }
   if (dt.items && dt.items.length > 0) {
     for (let i = 0; i < dt.items.length; i++) {
       if (dt.items[i].kind === 'file') return true;
     }
+  }
+  // WebKit2GTK on Linux sometimes exposes OS file drops as text/uri-list during dragover
+  if (types.includes('text/uri-list')) {
+    return true;
   }
   return false;
 }

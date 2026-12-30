@@ -9,10 +9,13 @@ import {
   Circle,
   Copy,
   Download,
+  Expand,
   FileArchive,
   FileJson,
+  FilePlus2,
   FileWarning,
   Film,
+  FolderKanban,
   FolderOpen,
   HardDrive,
   Keyboard,
@@ -29,11 +32,13 @@ import {
   Save,
   Settings,
   Share2,
+  Shrink,
   Shuffle,
   SkipBack,
   SlidersHorizontal,
   Sparkles,
   Square,
+  Trash2,
   Undo2,
   Upload,
   Wand2,
@@ -127,12 +132,14 @@ import type {
   VideoClip,
   WorkspacePreset,
 } from './types';
-import { isExternalFileDrag, type TemplateDragPayload } from './utils/dnd';
+import { getActiveDragPayload, isExternalFileDrag, type TemplateDragPayload } from './utils/dnd';
 import {
   isDesktopApp,
   windowClose,
+  windowIsFullscreen,
   windowIsMaximized,
   windowMinimize,
+  windowSetFullscreen,
   windowStartDragging,
   windowToggleMaximize,
 } from './utils/desktopWindow';
@@ -265,10 +272,27 @@ export default function App() {
   const [renderVersion, setRenderVersion] = useState(0);
   const [draggingGutter, setDraggingGutter] = useState<string | null>(null);
   const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
+  const [isAppFullscreen, setIsAppFullscreen] = useState(false);
   const [saveMenuOpen, setSaveMenuOpen] = useState(false);
   const [includeAllMediaOnSave, setIncludeAllMediaOnSave] = useState(false);
   const [isArchivingProject, setIsArchivingProject] = useState(false);
   const [isImportingArchive, setIsImportingArchive] = useState(false);
+  const [isSavingLibrary, setIsSavingLibrary] = useState(false);
+  const [loadingLibrary, setLoadingLibrary] = useState(false);
+  const [savedProjects, setSavedProjects] = useState<
+    Array<{
+      slug: string;
+      name: string;
+      savedAt: string;
+      size: number;
+      clipCount: number;
+      mediaCount: number;
+    }>
+  >([]);
+  const [saveAsOpen, setSaveAsOpen] = useState(false);
+  const [saveAsName, setSaveAsName] = useState('');
+  const [saveAsMode, setSaveAsMode] = useState<'archive' | 'refs'>('archive');
+  const [newProjectConfirmOpen, setNewProjectConfirmOpen] = useState(false);
   const [externalImportOpen, setExternalImportOpen] = useState(false);
   const [reportViewOnly, setReportViewOnly] = useState(false);
   const [lastImportReport, setLastImportReport] = useState<ProjectImportResult | null>(null);
@@ -344,14 +368,19 @@ export default function App() {
   const isDesktop = useMemo(() => isDesktopApp(), []);
   const [isWinMaximized, setIsWinMaximized] = useState(false);
 
-  // Keep fullscreen state synced with browser/Esc exits
+  // Keep fullscreen states synced with browser/Esc exits
   useEffect(() => {
     const onFsChange = () => {
       setIsPreviewFullscreen(document.fullscreenElement === previewStageRef.current);
+      if (!isDesktop) {
+        setIsAppFullscreen(document.fullscreenElement === document.documentElement);
+      } else if (document.fullscreenElement === document.documentElement) {
+        setIsAppFullscreen(true);
+      }
     };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+  }, [isDesktop]);
 
   // Close save, studio & layout menus on outside click
   useEffect(() => {
@@ -381,12 +410,37 @@ export default function App() {
     }
   }, []);
 
+  const toggleAppFullscreen = useCallback(async () => {
+    const next = !isAppFullscreen;
+    if (isDesktop) {
+      const ok = await windowSetFullscreen(next);
+      if (ok) {
+        setIsAppFullscreen(next);
+        return;
+      }
+    }
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        setIsAppFullscreen(false);
+      } else {
+        await document.documentElement.requestFullscreen();
+        setIsAppFullscreen(true);
+      }
+    } catch {
+      // Fallback: ignore if browser denies fullscreen
+    }
+  }, [isAppFullscreen, isDesktop]);
+
   useEffect(() => {
     if (!isDesktop) return;
     let active = true;
     const syncMax = () => {
       void windowIsMaximized().then((max) => {
         if (active) setIsWinMaximized(max);
+      });
+      void windowIsFullscreen().then((fs) => {
+        if (active) setIsAppFullscreen(fs);
       });
     };
     syncMax();
@@ -1114,6 +1168,31 @@ export default function App() {
   useEffect(() => {
     let dragDepth = 0;
 
+    // Capture-phase guard for Linux/WebKit2GTK: ALWAYS prevent the WebView from
+    // navigating to a dropped file and turning Quick Cut into a fullscreen media player.
+    const onCaptureDragOver = (e: DragEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable = Boolean(
+        target &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      );
+      if (inEditable && !e.dataTransfer?.files?.length) return;
+      if (!getActiveDragPayload() || (e.dataTransfer?.files && e.dataTransfer.files.length > 0)) {
+        e.preventDefault();
+        if (e.dataTransfer && isExternalFileDrag(e)) {
+          e.dataTransfer.dropEffect = 'copy';
+        }
+      }
+    };
+
+    const onCaptureDrop = (e: DragEvent) => {
+      const hasExternal = isExternalFileDrag(e) || Boolean(e.dataTransfer?.files?.length);
+      if (hasExternal || !getActiveDragPayload()) {
+        // Prevent browser navigation immediately; bubble handler below still runs import
+        e.preventDefault();
+      }
+    };
+
     const onDragEnter = (e: DragEvent) => {
       if (externalImportOpenRef.current || !isExternalFileDrag(e)) return;
       e.preventDefault();
@@ -1140,10 +1219,12 @@ export default function App() {
     const onDrop = (e: DragEvent) => {
       dragDepth = 0;
       setIsGlobalFileDrag(false);
-      if (e.defaultPrevented || externalImportOpenRef.current || !isExternalFileDrag(e)) return;
-      e.preventDefault();
       const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
-      if (files.length === 0) return;
+      if (files.length === 0 || externalImportOpenRef.current) return;
+      // Note: capture handler already called preventDefault(), so only check if a
+      // dedicated child dropzone already imported these files via custom marker.
+      if ((e as DragEvent & { __qcHandled?: boolean }).__qcHandled) return;
+      e.preventDefault();
 
       // If dropped directly onto a Timeline track lane, place directly onto that track & time
       const els = document.elementsFromPoint(e.clientX, e.clientY);
@@ -1168,11 +1249,15 @@ export default function App() {
       }
     };
 
+    window.addEventListener('dragover', onCaptureDragOver, true);
+    window.addEventListener('drop', onCaptureDrop, true);
     window.addEventListener('dragenter', onDragEnter);
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('dragleave', onDragLeave);
     window.addEventListener('drop', onDrop);
     return () => {
+      window.removeEventListener('dragover', onCaptureDragOver, true);
+      window.removeEventListener('drop', onCaptureDrop, true);
       window.removeEventListener('dragenter', onDragEnter);
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('dragleave', onDragLeave);
@@ -2921,72 +3006,353 @@ export default function App() {
     [handleDropTemplateOnTimeline]
   );
 
-  // Compact .qcs project archive save / open / local snapshot
-  const handleSaveProjectArchive = useCallback(async () => {
-    setIsArchivingProject(true);
-    try {
-      const res = await fetch('/api/project/export', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          project: projectRef.current,
-          includeAllMedia: includeAllMediaOnSave,
-        }),
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Projektarchiv konnte nicht erstellt werden.');
-      }
-      const blob = await res.blob();
-      const safeStem = (projectRef.current.name || 'projekt')
-        .replace(/[^a-zA-Z0-9._-]+/g, '_')
-        .replace(/^_+|_+$/g, '') || 'projekt';
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${safeStem}.qcs`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setSaveMenuOpen(false);
-      showToast(`Projekt „${safeStem}.qcs“ inkl. Medien gespeichert.`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.', 'error');
-    } finally {
-      setIsArchivingProject(false);
-    }
-  }, [includeAllMediaOnSave, showToast]);
+  // Re-attach existing server-side All-I proxies after loading any project
+  const reconcileProxies = useCallback(
+    async (loadedProject: ProjectState) => {
+      const videoAssets = loadedProject.media.filter(
+        (m) => m.type === 'video' && Boolean(m.serverFile)
+      );
+      if (videoAssets.length === 0) return;
 
-  const handleImportProjectArchive = useCallback(async (file: File) => {
-    setIsImportingArchive(true);
-    try {
-      const res = await fetch('/api/project/import', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: file,
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.project) {
-        throw new Error(data.error || '.qcs-Datei konnte nicht geladen werden.');
+      const updates = new Map<
+        string,
+        {
+          proxyStatus: 'none' | 'generating' | 'ready' | 'error';
+          proxyProgress: number;
+          proxySize: number;
+          previewUrl?: string;
+        }
+      >();
+      const generating: Array<{ id: string; serverFile: string }> = [];
+
+      await Promise.all(
+        videoAssets.map(async (asset) => {
+          try {
+            const res = await fetch(
+              `/api/media/${encodeURIComponent(asset.serverFile)}/proxy/status`
+            );
+            if (!res.ok) return;
+            const data = (await res.json()) as {
+              status: 'none' | 'generating' | 'ready' | 'error';
+              progress: number;
+              size: number;
+              url?: string;
+            };
+            if (data.status === 'ready' || data.status === 'generating') {
+              updates.set(asset.id, {
+                proxyStatus: data.status,
+                proxyProgress: data.progress,
+                proxySize: data.size,
+                previewUrl: data.status === 'ready' ? data.url : undefined,
+              });
+              if (data.status === 'generating') {
+                generating.push({ id: asset.id, serverFile: asset.serverFile });
+              }
+            }
+          } catch {
+            // ignore network hiccup during proxy reconciliation
+          }
+        })
+      );
+
+      if (updates.size > 0) {
+        setProject((prev) => ({
+          ...prev,
+          media: prev.media.map((m) => {
+            const u = updates.get(m.id);
+            if (!u) return m;
+            return {
+              ...m,
+              proxyStatus: u.proxyStatus,
+              proxyProgress: u.proxyProgress,
+              proxySize: u.proxySize,
+              ...(u.previewUrl ? { previewUrl: u.previewUrl } : {}),
+            };
+          }),
+        }));
       }
-      snapshotHistory();
-      setProject(data.project as ProjectState);
-      setSelectedClipIds([]);
-      setSelectedPopupId(null);
-      setSelectedSubtitleId(null);
-      setSaveMenuOpen(false);
-      seekTo(0);
-      showToast(`Projekt „${data.project.name || file.name}“ geladen.`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Laden fehlgeschlagen.', 'error');
+      for (const g of generating) {
+        pollProxyStatus(g.id, g.serverFile);
+      }
+    },
+    [pollProxyStatus]
+  );
+
+  // Server-side Project Library (overwrite by name/slug — zero duplicates)
+  const fetchSavedProjects = useCallback(async () => {
+    setLoadingLibrary(true);
+    try {
+      const res = await fetch('/api/projects');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        projects?: Array<{
+          slug: string;
+          name: string;
+          savedAt: string;
+          size: number;
+          clipCount: number;
+          mediaCount: number;
+        }>;
+      };
+      if (Array.isArray(data.projects)) {
+        setSavedProjects(data.projects);
+      }
+    } catch {
+      // ignore offline hiccup
     } finally {
-      setIsImportingArchive(false);
+      setLoadingLibrary(false);
     }
+  }, []);
+
+  useEffect(() => {
+    if (saveMenuOpen) {
+      void fetchSavedProjects();
+    }
+  }, [saveMenuOpen, fetchSavedProjects]);
+
+  const executeNewProject = useCallback(() => {
+    const fresh = makeInitialProject(settingsRef.current.workflow);
+    fresh.id = `proj_${Date.now()}`;
+    snapshotHistory();
+    setProject(fresh);
+    setSelectedClipIds([]);
+    setSelectedPopupId(null);
+    setSelectedSubtitleId(null);
+    setIsPlaying(false);
+    setNewProjectConfirmOpen(false);
+    setSaveMenuOpen(false);
+    seekTo(0);
+    showToast('Neues Projekt erstellt.');
   }, [seekTo, showToast, snapshotHistory]);
 
+  const handleNewProject = useCallback(() => {
+    setSaveMenuOpen(false);
+    const hasContent =
+      projectRef.current.clips.length > 0 || projectRef.current.media.length > 0;
+    if (hasContent) {
+      setNewProjectConfirmOpen(true);
+    } else {
+      executeNewProject();
+    }
+  }, [executeNewProject]);
+
+  const handleSaveProjectToLibrary = useCallback(
+    async (overrideName?: string) => {
+      const targetName = (overrideName ?? projectRef.current.name).trim() || 'Mein Projekt';
+      setIsSavingLibrary(true);
+      try {
+        const nextProject =
+          targetName !== projectRef.current.name
+            ? { ...projectRef.current, name: targetName }
+            : projectRef.current;
+        const res = await fetch('/api/projects/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project: nextProject, name: targetName }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          slug?: string;
+          name?: string;
+          overwritten?: boolean;
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(data.error || 'Projekt konnte nicht gespeichert werden.');
+        }
+        if (targetName !== projectRef.current.name) {
+          setProject((prev) => ({ ...prev, name: targetName }));
+        }
+        setSaveMenuOpen(false);
+        setSaveAsOpen(false);
+        void fetchSavedProjects();
+        showToast(
+          data.overwritten
+            ? `Projekt „${targetName}“ überschrieben.`
+            : `Projekt „${targetName}“ gespeichert.`
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.', 'error');
+      } finally {
+        setIsSavingLibrary(false);
+      }
+    },
+    [fetchSavedProjects, showToast]
+  );
+
+  const handleOpenLibraryProject = useCallback(
+    async (slug: string) => {
+      setIsImportingArchive(true);
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(slug)}`);
+        const data = (await res.json().catch(() => ({}))) as {
+          project?: ProjectState;
+          error?: string;
+        };
+        if (!res.ok || !data.project) {
+          throw new Error(data.error || 'Projekt konnte nicht geladen werden.');
+        }
+        snapshotHistory();
+        setProject(data.project);
+        setSelectedClipIds([]);
+        setSelectedPopupId(null);
+        setSelectedSubtitleId(null);
+        setSaveMenuOpen(false);
+        seekTo(0);
+        void reconcileProxies(data.project);
+        showToast(`Projekt „${data.project.name || slug}“ geladen.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Laden fehlgeschlagen.', 'error');
+      } finally {
+        setIsImportingArchive(false);
+      }
+    },
+    [reconcileProxies, seekTo, showToast, snapshotHistory]
+  );
+
+  const handleDeleteLibraryProject = useCallback(
+    async (slug: string, name: string) => {
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(slug)}`, {
+          method: 'DELETE',
+        });
+        if (!res.ok) throw new Error('Projekt konnte nicht gelöscht werden.');
+        setSavedProjects((prev) => prev.filter((p) => p.slug !== slug));
+        showToast(`Projekt „${name}“ entfernt.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Löschen fehlgeschlagen.', 'error');
+      }
+    },
+    [showToast]
+  );
+
+  // Compact .qcs project archive save (with media OR reference-only) / open / local snapshot
+  const handleSaveProjectArchive = useCallback(
+    async (opts?: { referenceOnly?: boolean; customName?: string; usePicker?: boolean }) => {
+      const referenceOnly = Boolean(opts?.referenceOnly);
+      const effectiveName = (opts?.customName ?? projectRef.current.name).trim() || 'projekt';
+      setIsArchivingProject(true);
+      try {
+        const exportProject =
+          effectiveName !== projectRef.current.name
+            ? { ...projectRef.current, name: effectiveName }
+            : projectRef.current;
+        const res = await fetch('/api/project/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project: exportProject,
+            includeAllMedia: includeAllMediaOnSave,
+            referenceOnly,
+          }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || 'Projektarchiv konnte nicht erstellt werden.');
+        }
+        const blob = await res.blob();
+        const safeStem =
+          effectiveName.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'projekt';
+        const filename = referenceOnly ? `${safeStem}.refs.qcs` : `${safeStem}.qcs`;
+
+        let savedViaPicker = false;
+        const winWithPicker = window as Window & {
+          showSaveFilePicker?: (options?: {
+            suggestedName?: string;
+            types?: Array<{ description: string; accept: Record<string, string[]> }>;
+          }) => Promise<{
+            createWritable: () => Promise<{
+              write: (data: Blob) => Promise<void>;
+              close: () => Promise<void>;
+            }>;
+          }>;
+        };
+        if (opts?.usePicker && typeof winWithPicker.showSaveFilePicker === 'function') {
+          try {
+            const handle = await winWithPicker.showSaveFilePicker({
+              suggestedName: filename,
+              types: [
+                {
+                  description: referenceOnly
+                    ? 'Quick Cut Projekt (nur Referenzen)'
+                    : 'Quick Cut Projektarchiv',
+                  accept: { 'application/octet-stream': ['.qcs'] },
+                },
+              ],
+            });
+            const writable = await handle.createWritable();
+            await writable.write(blob);
+            await writable.close();
+            savedViaPicker = true;
+          } catch (pickerErr) {
+            if ((pickerErr as Error)?.name === 'AbortError') {
+              return;
+            }
+          }
+        }
+        if (!savedViaPicker) {
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          a.click();
+          URL.revokeObjectURL(url);
+        }
+        if (effectiveName !== projectRef.current.name) {
+          setProject((prev) => ({ ...prev, name: effectiveName }));
+        }
+        setSaveMenuOpen(false);
+        setSaveAsOpen(false);
+        showToast(
+          referenceOnly
+            ? `Referenz-Projekt „${filename}“ gespeichert (ohne Videodaten).`
+            : `Projekt „${filename}“ inkl. Medien gespeichert.`
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.', 'error');
+      } finally {
+        setIsArchivingProject(false);
+      }
+    },
+    [includeAllMediaOnSave, showToast]
+  );
+
+  const handleImportProjectArchive = useCallback(
+    async (file: File) => {
+      setIsImportingArchive(true);
+      try {
+        const res = await fetch('/api/project/import', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: file,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.project) {
+          throw new Error(data.error || '.qcs-Datei konnte nicht geladen werden.');
+        }
+        const loaded = data.project as ProjectState;
+        snapshotHistory();
+        setProject(loaded);
+        setSelectedClipIds([]);
+        setSelectedPopupId(null);
+        setSelectedSubtitleId(null);
+        setSaveMenuOpen(false);
+        seekTo(0);
+        void reconcileProxies(loaded);
+        showToast(`Projekt „${loaded.name || file.name}“ geladen.`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Laden fehlgeschlagen.', 'error');
+      } finally {
+        setIsImportingArchive(false);
+      }
+    },
+    [reconcileProxies, seekTo, showToast, snapshotHistory]
+  );
+
   const handleSaveProjectJsonOnly = useCallback(() => {
-    const safeStem = (projectRef.current.name || 'projekt')
-      .replace(/[^a-zA-Z0-9._-]+/g, '_')
-      .replace(/^_+|_+$/g, '') || 'projekt';
+    const safeStem =
+      (projectRef.current.name || 'projekt')
+        .replace(/[^a-zA-Z0-9._-]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'projekt';
     const blob = new Blob([JSON.stringify(projectRef.current, null, 2)], {
       type: 'application/json',
     });
@@ -3025,11 +3391,12 @@ export default function App() {
       setProject(parsed);
       setSaveMenuOpen(false);
       seekTo(0);
+      void reconcileProxies(parsed);
       showToast(`Zwischenstand „${parsed.name}“ geladen.`);
     } catch {
       showToast('Zwischenstand konnte nicht gelesen werden.', 'error');
     }
-  }, [seekTo, showToast, snapshotHistory]);
+  }, [reconcileProxies, seekTo, showToast, snapshotHistory]);
 
   // Global customizable keyboard shortcuts (all studio features)
   useEffect(() => {
@@ -3043,6 +3410,13 @@ export default function App() {
             target.isContentEditable)
       );
       if (showSplash) return;
+
+      if (e.key === 'F11') {
+        e.preventDefault();
+        void toggleAppFullscreen();
+        return;
+      }
+
       if (inInput) return;
 
       const hk = settingsRef.current.hotkeys;
@@ -3321,7 +3695,7 @@ export default function App() {
         switchStudioMode('transitions');
       } else if (matchesHotkey(e, hk.saveProject)) {
         e.preventDefault();
-        void handleSaveProjectArchive();
+        void handleSaveProjectToLibrary();
       } else if (matchesHotkey(e, hk.quickSaveLocal)) {
         e.preventDefault();
         handleQuickSaveLocal();
@@ -3348,10 +3722,11 @@ export default function App() {
     handleCaptureScreenshot,
     handleGroupSelected,
     handleQuickSaveLocal,
-    handleSaveProjectArchive,
+    handleSaveProjectToLibrary,
     handleSetInOut,
     handleUngroupSelected,
     handleUnifiedSelect,
+    toggleAppFullscreen,
     isPlaying,
     resetTransform,
     seekTo,
@@ -3734,59 +4109,161 @@ export default function App() {
 
             {saveMenuOpen && (
               <div
-                className={`studio-popover absolute left-0 z-50 w-72 rounded-2xl p-2.5 space-y-1.5 ${
+                className={`studio-popover absolute left-0 z-[120] w-80 rounded-2xl p-2.5 space-y-1.5 ${
                   layout.headerPosition === 'bottom' ? 'bottom-full mb-2' : 'top-full mt-2'
                 }`}
               >
-                <div className="px-2 pb-1">
-                  <div className="text-[11px] font-bold text-zinc-100">Projekt-Speichermenü</div>
-                  <div className="text-[10px] text-zinc-500">
-                    Kompaktes <span className="font-mono text-zinc-300">.qcs</span>-Format inkl. Medien
+                <div className="flex items-center justify-between px-2 pb-1">
+                  <div>
+                    <div className="text-[11px] font-bold text-zinc-100">Projekt-Speichermenü</div>
+                    <div className="text-[10px] text-zinc-500">
+                      Überschreibt gleichnamige Projekte direkt
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={handleNewProject}
+                    className="studio-btn flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold text-zinc-200 cursor-pointer"
+                    title="Neues leeres Projekt starten"
+                  >
+                    <FilePlus2 className="h-3 w-3 text-emerald-300" />
+                    Neu
+                  </button>
                 </div>
 
-                <label className="studio-well flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300">
+                <button
+                  type="button"
+                  disabled={isSavingLibrary}
+                  onClick={() => void handleSaveProjectToLibrary()}
+                  className="studio-btn-primary flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {isSavingLibrary ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate">
+                      {isSavingLibrary ? 'Speichere…' : 'Speichern'}
+                    </div>
+                    <div className="truncate text-[9px] font-normal opacity-80">
+                      „{project.name || 'Mein Projekt'}“ überschreiben (Strg+S)
+                    </div>
+                  </div>
+                </button>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSaveAsName(project.name || 'Mein Projekt');
+                      setSaveAsMode('archive');
+                      setSaveMenuOpen(false);
+                      setSaveAsOpen(true);
+                    }}
+                    className="studio-btn flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-semibold cursor-pointer"
+                  >
+                    <Save className="h-3 w-3 text-sky-300" />
+                    Speichern unter…
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isImportingArchive}
+                    onClick={() => projectFileInputRef.current?.click()}
+                    className="studio-btn flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    {isImportingArchive ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <FolderOpen className="h-3 w-3 text-indigo-300" />
+                    )}
+                    .qcs öffnen
+                  </button>
+                </div>
+
+                {/* Saved Projects Library */}
+                <div className="studio-well rounded-xl p-2 space-y-1">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                      <FolderKanban className="h-3 w-3" />
+                      Gespeicherte Projekte
+                    </span>
+                    {loadingLibrary && <Loader2 className="h-3 w-3 animate-spin text-zinc-500" />}
+                  </div>
+                  {savedProjects.length === 0 ? (
+                    <div className="px-1 py-2 text-[10px] text-zinc-500">
+                      Noch keine gespeicherten Projekte.
+                    </div>
+                  ) : (
+                    <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+                      {savedProjects.map((sp) => (
+                        <div
+                          key={sp.slug}
+                          className="group flex items-center gap-1 rounded-lg bg-white/[0.03] px-2 py-1.5 hover:bg-white/[0.07]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenLibraryProject(sp.slug)}
+                            className="min-w-0 flex-1 text-left cursor-pointer"
+                            title={`${sp.clipCount} Clips · ${sp.mediaCount} Medien`}
+                          >
+                            <div className="truncate text-[11px] font-semibold text-zinc-100">
+                              {sp.name}
+                            </div>
+                            <div className="text-[9px] text-zinc-500">
+                              {sp.clipCount} Clips · {sp.mediaCount} Medien
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteLibraryProject(sp.slug, sp.name)}
+                            className="rounded p-1 text-zinc-500 opacity-60 hover:bg-rose-500/20 hover:text-rose-300 hover:opacity-100 cursor-pointer"
+                            title={`„${sp.name}“ löschen`}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <label className="studio-well flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[10.5px] text-zinc-300">
                   <input
                     type="checkbox"
                     checked={includeAllMediaOnSave}
                     onChange={(e) => setIncludeAllMediaOnSave(e.target.checked)}
                     className="accent-[var(--qc-accent)]"
                   />
-                  <span>Alle Medien im Medienlager einpacken</span>
+                  <span>Alle Lager-Medien in .qcs packen</span>
                 </label>
 
-                <button
-                  type="button"
-                  disabled={isArchivingProject}
-                  onClick={() => void handleSaveProjectArchive()}
-                  className="studio-btn-primary flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                >
-                  {isArchivingProject ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <Save className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <div className="min-w-0">
-                    <div>{isArchivingProject ? 'Packe Archiv…' : 'Speichern als .qcs'}</div>
-                    <div className="text-[9px] font-normal opacity-80">
-                      Projekt + {includeAllMediaOnSave ? 'alle' : 'genutzte'} Medien
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isImportingArchive}
-                  onClick={() => projectFileInputRef.current?.click()}
-                  className="studio-btn flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                >
-                  {isImportingArchive ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <FolderOpen className="h-3.5 w-3.5 shrink-0 text-indigo-300" />
-                  )}
-                  <span>{isImportingArchive ? 'Entpacke…' : 'Projekt öffnen (.qcs)'}</span>
-                </button>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isArchivingProject}
+                    onClick={() => void handleSaveProjectArchive({ referenceOnly: false })}
+                    className="studio-btn flex items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-semibold disabled:opacity-50 cursor-pointer"
+                    title="Komplettes Archiv inkl. Videodateien herunterladen"
+                  >
+                    {isArchivingProject ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Download className="h-3 w-3 text-zinc-300" />
+                    )}
+                    .qcs inkl. Medien
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isArchivingProject}
+                    onClick={() => void handleSaveProjectArchive({ referenceOnly: true })}
+                    className="studio-btn flex items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-semibold disabled:opacity-50 cursor-pointer"
+                    title="Sehr kleine Datei – nur Videoreferenzen ohne eingebettete Medien"
+                  >
+                    <FileJson className="h-3 w-3 text-emerald-300" />
+                    Nur Referenzen
+                  </button>
+                </div>
 
                 <button
                   type="button"
@@ -3795,7 +4272,7 @@ export default function App() {
                     setReportViewOnly(false);
                     setExternalImportOpen(true);
                   }}
-                  className="studio-btn flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold cursor-pointer"
+                  className="studio-btn flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-[11px] font-semibold cursor-pointer"
                 >
                   <FileArchive className="h-3.5 w-3.5 shrink-0 text-amber-300" />
                   <div className="min-w-0">
@@ -3826,11 +4303,11 @@ export default function App() {
                   </button>
                 )}
 
-                <div className="pt-1 flex gap-1.5">
+                <div className="pt-0.5 flex gap-1.5">
                   <button
                     type="button"
                     onClick={handleQuickSaveLocal}
-                    className="studio-btn flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-semibold cursor-pointer"
+                    className="studio-btn flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold cursor-pointer"
                     title="Metadaten lokal speichern"
                   >
                     <HardDrive className="h-3 w-3 text-teal-300" />
@@ -3839,7 +4316,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleLoadLocalSnapshot}
-                    className="studio-btn flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-semibold cursor-pointer"
+                    className="studio-btn flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold cursor-pointer"
                     title="Letzten lokalen Zwischenstand laden"
                   >
                     Laden
@@ -3847,7 +4324,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleSaveProjectJsonOnly}
-                    className="studio-btn flex items-center justify-center gap-1 rounded-lg px-2.5 py-1.5 text-[10px] font-semibold cursor-pointer"
+                    className="studio-btn flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[10px] font-semibold cursor-pointer"
                     title="Nur Projektstruktur als JSON sichern"
                   >
                     <FileJson className="h-3 w-3 text-amber-300" />
@@ -4103,6 +4580,23 @@ export default function App() {
             </button>
           </>
         )}
+
+        <button
+          type="button"
+          data-no-drag="true"
+          onClick={() => void toggleAppFullscreen()}
+          title={isAppFullscreen ? 'Vollbild beenden (F11)' : 'Quick Cut Vollbild (F11)'}
+          aria-label={isAppFullscreen ? 'Vollbild beenden' : 'Quick Cut Vollbild'}
+          className={`flex h-8 w-8 items-center justify-center rounded-lg shrink-0 cursor-pointer ${
+            isAppFullscreen ? 'studio-btn-active' : 'studio-btn'
+          }`}
+        >
+          {isAppFullscreen ? (
+            <Shrink className="h-3.5 w-3.5" />
+          ) : (
+            <Expand className="h-3.5 w-3.5" />
+          )}
+        </button>
 
         {showHeaderWinControls && (
           <div
@@ -5122,6 +5616,156 @@ export default function App() {
           open={shortcutsOpen}
           onClose={() => setShortcutsOpen(false)}
         />
+
+        {/* Save As Modal */}
+        {saveAsOpen && (
+          <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs">
+            <div className="studio-popover w-full max-w-md rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-bold text-zinc-100">Projekt speichern unter…</h2>
+                  <p className="text-[11px] text-zinc-400">
+                    Gleichnamige Projekte in der Bibliothek werden sauber überschrieben.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSaveAsOpen(false)}
+                  className="studio-btn flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold text-zinc-300">Projektname</label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={saveAsName}
+                  onChange={(e) => setSaveAsName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      void handleSaveProjectToLibrary(saveAsName);
+                    } else if (e.key === 'Escape') {
+                      setSaveAsOpen(false);
+                    }
+                  }}
+                  placeholder="Mein Projekt"
+                  className="studio-well w-full rounded-xl px-3 py-2 text-xs text-zinc-100 outline-none focus:ring-1 focus:ring-[var(--qc-accent)]"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-zinc-300">Datei-Export-Modus</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSaveAsMode('archive')}
+                    className={`rounded-xl px-3 py-2.5 text-left text-[11px] cursor-pointer ${
+                      saveAsMode === 'archive' ? 'studio-btn-active' : 'studio-btn'
+                    }`}
+                  >
+                    <div className="font-semibold">Mit Medien (.qcs)</div>
+                    <div className="text-[9.5px] opacity-75">Portabel, größere Datei</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSaveAsMode('refs')}
+                    className={`rounded-xl px-3 py-2.5 text-left text-[11px] cursor-pointer ${
+                      saveAsMode === 'refs' ? 'studio-btn-active' : 'studio-btn'
+                    }`}
+                  >
+                    <div className="font-semibold">Nur Referenzen</div>
+                    <div className="text-[9.5px] opacity-75">Sehr klein, ohne Videos</div>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSaveAsOpen(false)}
+                  className="studio-btn rounded-xl px-3 py-2 text-xs font-semibold cursor-pointer"
+                >
+                  Abbrechen
+                </button>
+                <button
+                  type="button"
+                  disabled={isArchivingProject || !saveAsName.trim()}
+                  onClick={() =>
+                    void handleSaveProjectArchive({
+                      referenceOnly: saveAsMode === 'refs',
+                      customName: saveAsName,
+                      usePicker: true,
+                    })
+                  }
+                  className="studio-btn flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {isArchivingProject ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  Als Datei speichern
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingLibrary || !saveAsName.trim()}
+                  onClick={() => void handleSaveProjectToLibrary(saveAsName)}
+                  className="studio-btn-primary flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {isSavingLibrary ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  In Bibliothek speichern
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* New Project Confirmation Modal */}
+        {newProjectConfirmOpen && (
+          <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs">
+            <div className="studio-popover w-full max-w-sm rounded-2xl p-5 space-y-4">
+              <div className="space-y-1">
+                <h2 className="text-sm font-bold text-zinc-100">Neues Projekt starten?</h2>
+                <p className="text-[11px] text-zinc-400">
+                  Das aktuelle Projekt „{project.name}“ enthält Medien oder Clips. Möchtest du es vorher speichern oder direkt ein leeres Projekt starten?
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewProjectConfirmOpen(false)}
+                  className="studio-btn rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                >
+                  Abbrechen
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await handleSaveProjectToLibrary();
+                    executeNewProject();
+                  }}
+                  className="studio-btn rounded-xl px-3 py-1.5 text-xs font-semibold text-emerald-300 cursor-pointer"
+                >
+                  Speichern &amp; Neu
+                </button>
+                <button
+                  type="button"
+                  onClick={executeNewProject}
+                  className="studio-btn-primary rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                >
+                  Ohne Speichern neu
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Soft Floating Toast */}
         {toast && (

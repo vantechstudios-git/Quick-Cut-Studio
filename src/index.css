@@ -8,6 +8,7 @@
 }
 
 :root {
+  color-scheme: dark;
   --qc-app-bg: #0b0b10;
   --qc-panel-bg: #121218;
   --qc-surface-bg: #181822;
@@ -78,6 +79,18 @@
     color: #f4f4f7;
     font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
     overflow: hidden;
+  }
+
+  select {
+    color-scheme: dark;
+    background-color: var(--qc-btn-bg);
+    color: #f4f4f8;
+  }
+
+  select option,
+  select optgroup {
+    background-color: var(--qc-popover-bg);
+    color: #f4f4f8;
   }
 
   * {
@@ -494,6 +507,18 @@
 .qc-app-shell {
   padding: var(--qc-outer-pad, var(--qc-user-gap, 10px));
   gap: var(--qc-panel-gap, var(--qc-user-gap, 10px));
+}
+
+/* Keep header & its dropdown menus strictly above panels that use clip-path / backdrop-filter */
+.qc-header {
+  position: relative;
+  z-index: 60;
+  overflow: visible !important;
+  clip-path: none !important;
+}
+
+.studio-popover {
+  z-index: 120;
 }
 
 .qc-preview-col,

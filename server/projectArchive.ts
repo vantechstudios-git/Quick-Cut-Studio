@@ -6,6 +6,7 @@ import type { MediaAsset, ProjectState } from '../src/types';
 import {
   ALLOWED_MEDIA_EXTENSIONS,
   MEDIA_DIR,
+  PROXY_DIR,
   resolveInside,
   THUMBS_DIR,
 } from './ffmpegUtils';
@@ -24,8 +25,44 @@ export interface QcsMediaEntry {
 export interface QcsManifest {
   format: 'QCS1';
   savedAt: string;
+  referenceOnly?: boolean;
   project: ProjectState;
   mediaEntries: QcsMediaEntry[];
+}
+
+export function sanitizeProjectSlug(name: string): string {
+  const cleaned = String(name || 'projekt')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80);
+  return cleaned || 'projekt';
+}
+
+export function relinkProjectProxies(project: ProjectState): ProjectState {
+  const nextMedia = project.media.map((asset) => {
+    if (!asset.serverFile) return asset;
+    const url = `/api/media/${asset.serverFile}`;
+    const nextAsset: MediaAsset = { ...asset, url };
+
+    if (asset.type === 'video') {
+      const cachedProxyName = `${path.parse(asset.serverFile).name}_proxy.mp4`;
+      const cachedProxyPath = resolveInside(PROXY_DIR, cachedProxyName);
+      if (cachedProxyPath && fs.existsSync(cachedProxyPath)) {
+        const stat = fs.statSync(cachedProxyPath);
+        if (stat.isFile() && stat.size > 4096) {
+          nextAsset.proxyStatus = 'ready';
+          nextAsset.proxyProgress = 100;
+          nextAsset.proxySize = stat.size;
+          nextAsset.previewUrl = `/api/media/proxy/${asset.serverFile}`;
+        }
+      }
+    }
+    return nextAsset;
+  });
+  return { ...project, media: nextMedia };
 }
 
 function sanitizeArchiveFileStem(name: string): string {
@@ -81,10 +118,11 @@ function copyFileSlice(
 export async function streamProjectArchive(
   res: Response,
   project: ProjectState,
-  includeAllMedia = false
+  includeAllMedia = false,
+  referenceOnly = false
 ): Promise<void> {
   const usedMediaIds = new Set(project.clips.map((c) => c.mediaId));
-  const selectedAssets = includeAllMedia
+  const selectedAssets = includeAllMedia || referenceOnly
     ? project.media
     : project.media.filter((m) => usedMediaIds.has(m.id));
 
@@ -95,47 +133,63 @@ export async function streamProjectArchive(
     entry: QcsMediaEntry;
   }> = [];
 
-  for (const asset of selectedAssets) {
-    const mediaPath = resolveInside(MEDIA_DIR, asset.serverFile);
-    if (!mediaPath || !fs.existsSync(mediaPath)) continue;
-    const stat = fs.statSync(mediaPath);
-    if (!stat.isFile()) continue;
+  if (!referenceOnly) {
+    for (const asset of selectedAssets) {
+      const mediaPath = resolveInside(MEDIA_DIR, asset.serverFile);
+      if (!mediaPath || !fs.existsSync(mediaPath)) continue;
+      const stat = fs.statSync(mediaPath);
+      if (!stat.isFile()) continue;
 
-    const ext = path.extname(asset.serverFile).toLowerCase() || '.mp4';
-    let thumbPath: string | null = null;
-    let thumbSize = 0;
+      const ext = path.extname(asset.serverFile).toLowerCase() || '.mp4';
+      let thumbPath: string | null = null;
+      let thumbSize = 0;
 
-    if (asset.thumbnailUrl) {
-      const thumbFile = path.basename(asset.thumbnailUrl.split('?')[0]);
-      const candidate = resolveInside(THUMBS_DIR, thumbFile);
-      if (candidate && fs.existsSync(candidate)) {
-        const tStat = fs.statSync(candidate);
-        if (tStat.isFile() && tStat.size > 0) {
-          thumbPath = candidate;
-          thumbSize = tStat.size;
+      if (asset.thumbnailUrl) {
+        const thumbFile = path.basename(asset.thumbnailUrl.split('?')[0]);
+        const candidate = resolveInside(THUMBS_DIR, thumbFile);
+        if (candidate && fs.existsSync(candidate)) {
+          const tStat = fs.statSync(candidate);
+          if (tStat.isFile() && tStat.size > 0) {
+            thumbPath = candidate;
+            thumbSize = tStat.size;
+          }
         }
       }
-    }
 
-    const entry: QcsMediaEntry = {
-      id: asset.id,
-      originalServerFile: asset.serverFile,
-      ext,
-      size: stat.size,
-      thumbSize,
-    };
-    mediaEntries.push(entry);
-    filePlans.push({ mediaPath, thumbPath, entry });
+      const entry: QcsMediaEntry = {
+        id: asset.id,
+        originalServerFile: asset.serverFile,
+        ext,
+        size: stat.size,
+        thumbSize,
+      };
+      mediaEntries.push(entry);
+      filePlans.push({ mediaPath, thumbPath, entry });
+    }
+  } else {
+    for (const asset of selectedAssets) {
+      const ext = path.extname(asset.serverFile || '.mp4').toLowerCase() || '.mp4';
+      mediaEntries.push({
+        id: asset.id,
+        originalServerFile: asset.serverFile,
+        ext,
+        size: 0,
+        thumbSize: 0,
+      });
+    }
   }
 
   const archivedProject: ProjectState = {
     ...project,
-    media: selectedAssets.filter((m) => mediaEntries.some((e) => e.id === m.id)),
+    media: referenceOnly
+      ? selectedAssets
+      : selectedAssets.filter((m) => mediaEntries.some((e) => e.id === m.id)),
   };
 
   const manifest: QcsManifest = {
     format: 'QCS1',
     savedAt: new Date().toISOString(),
+    referenceOnly,
     project: archivedProject,
     mediaEntries,
   };
@@ -210,6 +264,11 @@ export async function unpackProjectArchive(archivePath: string): Promise<Project
     throw new Error('Inkompatible .qcs-Version.');
   }
 
+  if (manifest.referenceOnly) {
+    // Reference-only archive: keep original serverFile links and re-attach all existing proxies
+    return relinkProjectProxies(manifest.project);
+  }
+
   let cursor = 8 + manifestBuf.length;
   const restoredMediaByOldId = new Map<string, MediaAsset>();
 
@@ -246,6 +305,34 @@ export async function unpackProjectArchive(archivePath: string): Promise<Project
       cursor += entry.thumbSize;
     }
 
+    // Re-use existing cached All-I proxy from PROXY_DIR if originalServerFile matches
+    let proxyStatus: MediaAsset['proxyStatus'] = 'none';
+    let proxyProgress = 0;
+    let proxySize = 0;
+    let previewUrl: string | undefined;
+    if (entry.originalServerFile) {
+      const origProxyName = `${path.parse(entry.originalServerFile).name}_proxy.mp4`;
+      const origProxyPath = resolveInside(PROXY_DIR, origProxyName);
+      if (origProxyPath && fs.existsSync(origProxyPath)) {
+        const pStat = fs.statSync(origProxyPath);
+        if (pStat.isFile() && pStat.size > 4096) {
+          const newProxyName = `${newId}_proxy.mp4`;
+          const newProxyPath = resolveInside(PROXY_DIR, newProxyName);
+          if (newProxyPath) {
+            try {
+              fs.copyFileSync(origProxyPath, newProxyPath);
+              proxyStatus = 'ready';
+              proxyProgress = 100;
+              proxySize = pStat.size;
+              previewUrl = `/api/media/proxy/${newServerFile}`;
+            } catch {
+              // ignore copy failure and fall back to regenerating
+            }
+          }
+        }
+      }
+    }
+
     const oldAsset = manifest.project.media.find((m) => m.id === entry.id);
     if (oldAsset) {
       restoredMediaByOldId.set(entry.id, {
@@ -253,10 +340,11 @@ export async function unpackProjectArchive(archivePath: string): Promise<Project
         id: newId,
         serverFile: newServerFile,
         url: `/api/media/${newServerFile}`,
-        previewUrl: undefined,
+        previewUrl,
         thumbnailUrl,
-        proxyStatus: 'none',
-        proxyProgress: 0,
+        proxyStatus,
+        proxyProgress,
+        proxySize,
         size: entry.size,
       });
     }

@@ -134,6 +134,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
     }
     e.preventDefault();
     e.stopPropagation();
+    (e.nativeEvent as DragEvent & { __qcHandled?: boolean }).__qcHandled = true;
     setIsDragging(false);
     const files = Array.from(e.dataTransfer.files);
     if (files.length > 0) {

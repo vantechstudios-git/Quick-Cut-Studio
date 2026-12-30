@@ -68,3 +68,24 @@ export async function windowIsMaximized(): Promise<boolean> {
     return false;
   }
 }
+
+export async function windowSetFullscreen(fullscreen: boolean): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return false;
+  try {
+    await invoke('plugin:window|set_fullscreen', { value: fullscreen });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function windowIsFullscreen(): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return false;
+  try {
+    return Boolean(await invoke<boolean>('plugin:window|is_fullscreen'));
+  } catch {
+    return false;
+  }
+}
