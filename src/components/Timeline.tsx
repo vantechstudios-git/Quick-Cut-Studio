@@ -2036,17 +2036,23 @@ export const Timeline: React.FC<TimelineProps> = ({
                     );
                   })()}
 
-                  {/* Rounded tactile trim handles */}
+                  {/* Generous tactile trim handles (wide invisible hit zone + crisp grip bar) */}
                   {!track.locked && (
                     <>
                       <div
-                        className="absolute inset-y-1.5 left-0.5 w-1.5 cursor-ew-resize rounded-full bg-white/0 transition-colors group-hover:bg-white/25 hover:!bg-white/60"
+                        className="group/handle absolute inset-y-0 left-0 z-20 flex w-3.5 max-w-[30%] cursor-ew-resize items-center justify-start pl-0.5"
+                        title="Anfang trimmen (kürzer oder länger ziehen)"
                         onPointerDown={(e) => startClipDrag(e, clip, 'clip-trim-l', track)}
-                      />
+                      >
+                        <span className="h-[68%] w-[3px] rounded-full bg-white/0 transition-all duration-100 group-hover:bg-white/40 group-hover/handle:!h-[82%] group-hover/handle:!w-1.5 group-hover/handle:!bg-[var(--qc-accent)] group-hover/handle:shadow-[0_0_8px_var(--qc-accent)]" />
+                      </div>
                       <div
-                        className="absolute inset-y-1.5 right-0.5 w-1.5 cursor-ew-resize rounded-full bg-white/0 transition-colors group-hover:bg-white/25 hover:!bg-white/60"
+                        className="group/handle absolute inset-y-0 right-0 z-20 flex w-3.5 max-w-[30%] cursor-ew-resize items-center justify-end pr-0.5"
+                        title="Ende trimmen (kürzer oder länger ziehen)"
                         onPointerDown={(e) => startClipDrag(e, clip, 'clip-trim-r', track)}
-                      />
+                      >
+                        <span className="h-[68%] w-[3px] rounded-full bg-white/0 transition-all duration-100 group-hover:bg-white/40 group-hover/handle:!h-[82%] group-hover/handle:!w-1.5 group-hover/handle:!bg-[var(--qc-accent)] group-hover/handle:shadow-[0_0_8px_var(--qc-accent)]" />
+                      </div>
                     </>
                   )}
                 </div>
@@ -2149,7 +2155,8 @@ export const Timeline: React.FC<TimelineProps> = ({
                 {/* Left trim handle */}
                 {!track.locked && (
                   <div
-                    className="h-full w-2 shrink-0 cursor-ew-resize bg-white/0 hover:bg-white/35"
+                    className="group/handle flex h-full w-3 max-w-[30%] shrink-0 cursor-ew-resize items-center justify-start pl-0.5"
+                    title="Anfang trimmen"
                     onPointerDown={(e) => {
                       if (e.button !== 0) return;
                       e.stopPropagation();
@@ -2169,7 +2176,9 @@ export const Timeline: React.FC<TimelineProps> = ({
                         speed: 1,
                       };
                     }}
-                  />
+                  >
+                    <span className="h-[65%] w-[3px] rounded-full bg-white/0 transition-all duration-100 group-hover/handle:h-[82%] group-hover/handle:w-1 group-hover/handle:bg-white" />
+                  </div>
                 )}
                 <div className="flex min-w-0 flex-1 items-center gap-1 px-1 text-[10px] font-bold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.75)]">
                   {popup.groupId && (
@@ -2184,7 +2193,8 @@ export const Timeline: React.FC<TimelineProps> = ({
                 {/* Right trim handle */}
                 {!track.locked && (
                   <div
-                    className="h-full w-2 shrink-0 cursor-ew-resize bg-white/0 hover:bg-white/35"
+                    className="group/handle flex h-full w-3 max-w-[30%] shrink-0 cursor-ew-resize items-center justify-end pr-0.5"
+                    title="Ende trimmen"
                     onPointerDown={(e) => {
                       if (e.button !== 0) return;
                       e.stopPropagation();
@@ -2204,7 +2214,9 @@ export const Timeline: React.FC<TimelineProps> = ({
                         speed: 1,
                       };
                     }}
-                  />
+                  >
+                    <span className="h-[65%] w-[3px] rounded-full bg-white/0 transition-all duration-100 group-hover/handle:h-[82%] group-hover/handle:w-1 group-hover/handle:bg-white" />
+                  </div>
                 )}
               </div>
             );
@@ -2937,7 +2949,8 @@ export const Timeline: React.FC<TimelineProps> = ({
                         )}
                         <span className="truncate">{sub.text || 'Untertitel'}</span>
                         <div
-                          className="absolute inset-y-1 right-0.5 w-1.5 cursor-ew-resize rounded-full bg-white/0 group-hover:bg-white/25 hover:!bg-white/60"
+                          className="group/handle absolute inset-y-0 right-0 flex w-3 max-w-[30%] cursor-ew-resize items-center justify-end pr-0.5"
+                          title="Ende trimmen"
                           onPointerDown={(e) => {
                             e.stopPropagation();
                             onSelectSubtitle(sub.id);
@@ -2955,7 +2968,9 @@ export const Timeline: React.FC<TimelineProps> = ({
                               speed: 1,
                             };
                           }}
-                        />
+                        >
+                          <span className="h-[65%] w-[3px] rounded-full bg-white/0 transition-all duration-100 group-hover:bg-white/35 group-hover/handle:!h-[82%] group-hover/handle:!w-1 group-hover/handle:!bg-[var(--qc-accent)]" />
+                        </div>
                       </div>
                     );
                   })}

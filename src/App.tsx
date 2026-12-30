@@ -274,6 +274,7 @@ export default function App() {
   const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false);
   const [isAppFullscreen, setIsAppFullscreen] = useState(false);
   const [saveMenuOpen, setSaveMenuOpen] = useState(false);
+  const [loadMenuOpen, setLoadMenuOpen] = useState(false);
   const [includeAllMediaOnSave, setIncludeAllMediaOnSave] = useState(false);
   const [isArchivingProject, setIsArchivingProject] = useState(false);
   const [isImportingArchive, setIsImportingArchive] = useState(false);
@@ -311,6 +312,7 @@ export default function App() {
   const previewStageRef = useRef<HTMLDivElement | null>(null);
   const previewRef = useRef<PreviewCanvasHandle | null>(null);
   const saveMenuRef = useRef<HTMLDivElement | null>(null);
+  const loadMenuRef = useRef<HTMLDivElement | null>(null);
   const layoutMenuRef = useRef<HTMLDivElement | null>(null);
   const studioMenuRef = useRef<HTMLDivElement | null>(null);
   const projectFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -382,12 +384,15 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, [isDesktop]);
 
-  // Close save, studio & layout menus on outside click
+  // Close save, load, studio & layout menus on outside click
   useEffect(() => {
-    if (!saveMenuOpen && !studioMenuOpen && !layoutMenuOpen) return;
+    if (!saveMenuOpen && !loadMenuOpen && !studioMenuOpen && !layoutMenuOpen) return;
     const onClickOutside = (e: MouseEvent) => {
       if (saveMenuOpen && saveMenuRef.current && !saveMenuRef.current.contains(e.target as Node)) {
         setSaveMenuOpen(false);
+      }
+      if (loadMenuOpen && loadMenuRef.current && !loadMenuRef.current.contains(e.target as Node)) {
+        setLoadMenuOpen(false);
       }
       if (studioMenuOpen && studioMenuRef.current && !studioMenuRef.current.contains(e.target as Node)) {
         setStudioMenuOpen(false);
@@ -398,7 +403,7 @@ export default function App() {
     };
     window.addEventListener('mousedown', onClickOutside);
     return () => window.removeEventListener('mousedown', onClickOutside);
-  }, [saveMenuOpen, studioMenuOpen, layoutMenuOpen]);
+  }, [saveMenuOpen, loadMenuOpen, studioMenuOpen, layoutMenuOpen]);
 
   const togglePreviewFullscreen = useCallback(() => {
     const el = previewStageRef.current;
@@ -3105,10 +3110,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (saveMenuOpen) {
+    if (loadMenuOpen) {
       void fetchSavedProjects();
     }
-  }, [saveMenuOpen, fetchSavedProjects]);
+  }, [loadMenuOpen, fetchSavedProjects]);
 
   const executeNewProject = useCallback(() => {
     const fresh = makeInitialProject(settingsRef.current.workflow);
@@ -3121,12 +3126,14 @@ export default function App() {
     setIsPlaying(false);
     setNewProjectConfirmOpen(false);
     setSaveMenuOpen(false);
+    setLoadMenuOpen(false);
     seekTo(0);
     showToast('Neues Projekt erstellt.');
   }, [seekTo, showToast, snapshotHistory]);
 
   const handleNewProject = useCallback(() => {
     setSaveMenuOpen(false);
+    setLoadMenuOpen(false);
     const hasContent =
       projectRef.current.clips.length > 0 || projectRef.current.media.length > 0;
     if (hasContent) {
@@ -3197,6 +3204,7 @@ export default function App() {
         setSelectedPopupId(null);
         setSelectedSubtitleId(null);
         setSaveMenuOpen(false);
+        setLoadMenuOpen(false);
         seekTo(0);
         void reconcileProxies(data.project);
         showToast(`Projekt „${data.project.name || slug}“ geladen.`);
@@ -3336,6 +3344,7 @@ export default function App() {
         setSelectedPopupId(null);
         setSelectedSubtitleId(null);
         setSaveMenuOpen(false);
+        setLoadMenuOpen(false);
         seekTo(0);
         void reconcileProxies(loaded);
         showToast(`Projekt „${loaded.name || file.name}“ geladen.`);
@@ -3390,6 +3399,7 @@ export default function App() {
       snapshotHistory();
       setProject(parsed);
       setSaveMenuOpen(false);
+      setLoadMenuOpen(false);
       seekTo(0);
       void reconcileProxies(parsed);
       showToast(`Zwischenstand „${parsed.name}“ geladen.`);
@@ -4080,55 +4090,64 @@ export default function App() {
             aria-label="Projektname"
           />
 
-          {/* Compact Project Save Menu next to project name */}
+          {/* Instant Quick-Save Icon Button + Split Speichern & Laden Menus */}
+          <input
+            ref={projectFileInputRef}
+            type="file"
+            accept=".qcs,application/octet-stream"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleImportProjectArchive(file);
+              e.target.value = '';
+            }}
+          />
+
+          <button
+            type="button"
+            data-no-drag="true"
+            disabled={isSavingLibrary}
+            onClick={() => void handleSaveProjectToLibrary()}
+            className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg shrink-0 disabled:opacity-50 cursor-pointer"
+            title={`Sofort speichern (${formatHotkeyDisplay(hotkeys.saveProject)})`}
+            aria-label="Projekt sofort speichern"
+          >
+            {isSavingLibrary ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Save className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          {/* Speichern Menu */}
           <div ref={saveMenuRef} className="relative" data-no-drag="true">
             <button
               type="button"
-              onClick={() => setSaveMenuOpen((o) => !o)}
+              onClick={() => {
+                setLoadMenuOpen(false);
+                setSaveMenuOpen((o) => !o);
+              }}
               className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
                 saveMenuOpen ? 'studio-btn-active' : 'studio-btn'
               }`}
-              title={`Projekt speichern oder öffnen (${formatHotkeyDisplay(hotkeys.saveProject)})`}
+              title={`Speicher-Optionen (${formatHotkeyDisplay(hotkeys.saveProject)})`}
             >
               <Save className="h-3.5 w-3.5" />
               <span className="hidden md:inline">Speichern</span>
               <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
 
-            <input
-              ref={projectFileInputRef}
-              type="file"
-              accept=".qcs,application/octet-stream"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleImportProjectArchive(file);
-                e.target.value = '';
-              }}
-            />
-
             {saveMenuOpen && (
               <div
-                className={`studio-popover absolute left-0 z-[120] w-80 rounded-2xl p-2.5 space-y-1.5 ${
+                className={`studio-popover absolute left-0 z-[120] w-72 rounded-2xl p-2.5 space-y-1.5 ${
                   layout.headerPosition === 'bottom' ? 'bottom-full mb-2' : 'top-full mt-2'
                 }`}
               >
-                <div className="flex items-center justify-between px-2 pb-1">
-                  <div>
-                    <div className="text-[11px] font-bold text-zinc-100">Projekt-Speichermenü</div>
-                    <div className="text-[10px] text-zinc-500">
-                      Überschreibt gleichnamige Projekte direkt
-                    </div>
+                <div className="px-2 pb-0.5">
+                  <div className="text-[11px] font-bold text-zinc-100">Speichern</div>
+                  <div className="text-[10px] text-zinc-500">
+                    Überschreibt gleichnamige Projekte direkt
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleNewProject}
-                    className="studio-btn flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold text-zinc-200 cursor-pointer"
-                    title="Neues leeres Projekt starten"
-                  >
-                    <FilePlus2 className="h-3 w-3 text-emerald-300" />
-                    Neu
-                  </button>
                 </div>
 
                 <button
@@ -4152,81 +4171,19 @@ export default function App() {
                   </div>
                 </button>
 
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSaveAsName(project.name || 'Mein Projekt');
-                      setSaveAsMode('archive');
-                      setSaveMenuOpen(false);
-                      setSaveAsOpen(true);
-                    }}
-                    className="studio-btn flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-semibold cursor-pointer"
-                  >
-                    <Save className="h-3 w-3 text-sky-300" />
-                    Speichern unter…
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isImportingArchive}
-                    onClick={() => projectFileInputRef.current?.click()}
-                    className="studio-btn flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
-                  >
-                    {isImportingArchive ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <FolderOpen className="h-3 w-3 text-indigo-300" />
-                    )}
-                    .qcs öffnen
-                  </button>
-                </div>
-
-                {/* Saved Projects Library */}
-                <div className="studio-well rounded-xl p-2 space-y-1">
-                  <div className="flex items-center justify-between px-1">
-                    <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
-                      <FolderKanban className="h-3 w-3" />
-                      Gespeicherte Projekte
-                    </span>
-                    {loadingLibrary && <Loader2 className="h-3 w-3 animate-spin text-zinc-500" />}
-                  </div>
-                  {savedProjects.length === 0 ? (
-                    <div className="px-1 py-2 text-[10px] text-zinc-500">
-                      Noch keine gespeicherten Projekte.
-                    </div>
-                  ) : (
-                    <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
-                      {savedProjects.map((sp) => (
-                        <div
-                          key={sp.slug}
-                          className="group flex items-center gap-1 rounded-lg bg-white/[0.03] px-2 py-1.5 hover:bg-white/[0.07]"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => void handleOpenLibraryProject(sp.slug)}
-                            className="min-w-0 flex-1 text-left cursor-pointer"
-                            title={`${sp.clipCount} Clips · ${sp.mediaCount} Medien`}
-                          >
-                            <div className="truncate text-[11px] font-semibold text-zinc-100">
-                              {sp.name}
-                            </div>
-                            <div className="text-[9px] text-zinc-500">
-                              {sp.clipCount} Clips · {sp.mediaCount} Medien
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteLibraryProject(sp.slug, sp.name)}
-                            className="rounded p-1 text-zinc-500 opacity-60 hover:bg-rose-500/20 hover:text-rose-300 hover:opacity-100 cursor-pointer"
-                            title={`„${sp.name}“ löschen`}
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSaveAsName(project.name || 'Mein Projekt');
+                    setSaveAsMode('archive');
+                    setSaveMenuOpen(false);
+                    setSaveAsOpen(true);
+                  }}
+                  className="studio-btn flex w-full items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-semibold cursor-pointer"
+                >
+                  <Save className="h-3 w-3 text-sky-300" />
+                  Speichern unter…
+                </button>
 
                 <label className="studio-well flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-[10.5px] text-zinc-300">
                   <input
@@ -4265,10 +4222,148 @@ export default function App() {
                   </button>
                 </div>
 
+                <div className="pt-0.5 flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleQuickSaveLocal}
+                    className="studio-btn flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold cursor-pointer"
+                    title="Metadaten lokal zwischenspeichern"
+                  >
+                    <HardDrive className="h-3 w-3 text-teal-300" />
+                    Lokal sichern
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveProjectJsonOnly}
+                    className="studio-btn flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[10px] font-semibold cursor-pointer"
+                    title="Nur Projektstruktur als JSON sichern"
+                  >
+                    <FileJson className="h-3 w-3 text-amber-300" />
+                    JSON
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Laden Menu */}
+          <div ref={loadMenuRef} className="relative" data-no-drag="true">
+            <button
+              type="button"
+              onClick={() => {
+                setSaveMenuOpen(false);
+                setLoadMenuOpen((o) => !o);
+              }}
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+                loadMenuOpen ? 'studio-btn-active' : 'studio-btn'
+              }`}
+              title="Projekt öffnen, neu starten oder importieren"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Laden</span>
+              <ChevronDown className="h-3 w-3 opacity-70" />
+            </button>
+
+            {loadMenuOpen && (
+              <div
+                className={`studio-popover absolute left-0 z-[120] w-80 rounded-2xl p-2.5 space-y-1.5 ${
+                  layout.headerPosition === 'bottom' ? 'bottom-full mb-2' : 'top-full mt-2'
+                }`}
+              >
+                <div className="flex items-center justify-between px-2 pb-0.5">
+                  <div>
+                    <div className="text-[11px] font-bold text-zinc-100">Laden &amp; Import</div>
+                    <div className="text-[10px] text-zinc-500">
+                      Projekte öffnen, starten oder importieren
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleNewProject}
+                    className="studio-btn flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold text-zinc-200 cursor-pointer"
+                    title="Neues leeres Projekt starten"
+                  >
+                    <FilePlus2 className="h-3 w-3 text-emerald-300" />
+                    Neu
+                  </button>
+                </div>
+
+                {/* Saved Projects Library */}
+                <div className="studio-well rounded-xl p-2 space-y-1">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                      <FolderKanban className="h-3 w-3" />
+                      Gespeicherte Projekte
+                    </span>
+                    {loadingLibrary && <Loader2 className="h-3 w-3 animate-spin text-zinc-500" />}
+                  </div>
+                  {savedProjects.length === 0 ? (
+                    <div className="px-1 py-2 text-[10px] text-zinc-500">
+                      Noch keine gespeicherten Projekte.
+                    </div>
+                  ) : (
+                    <div className="max-h-44 overflow-y-auto space-y-1 pr-0.5">
+                      {savedProjects.map((sp) => (
+                        <div
+                          key={sp.slug}
+                          className="group flex items-center gap-1 rounded-lg bg-white/[0.03] px-2 py-1.5 hover:bg-white/[0.07]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenLibraryProject(sp.slug)}
+                            className="min-w-0 flex-1 text-left cursor-pointer"
+                            title={`${sp.clipCount} Clips · ${sp.mediaCount} Medien`}
+                          >
+                            <div className="truncate text-[11px] font-semibold text-zinc-100">
+                              {sp.name}
+                            </div>
+                            <div className="text-[9px] text-zinc-500">
+                              {sp.clipCount} Clips · {sp.mediaCount} Medien
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteLibraryProject(sp.slug, sp.name)}
+                            className="rounded p-1 text-zinc-500 opacity-60 hover:bg-rose-500/20 hover:text-rose-300 hover:opacity-100 cursor-pointer"
+                            title={`„${sp.name}“ löschen`}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isImportingArchive}
+                    onClick={() => projectFileInputRef.current?.click()}
+                    className="studio-btn flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    {isImportingArchive ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <FolderOpen className="h-3 w-3 text-indigo-300" />
+                    )}
+                    .qcs öffnen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLoadLocalSnapshot}
+                    className="studio-btn flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[11px] font-semibold cursor-pointer"
+                    title="Letzten lokalen Zwischenstand laden"
+                  >
+                    <HardDrive className="h-3 w-3 text-teal-300" />
+                    Lokaler Stand
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
-                    setSaveMenuOpen(false);
+                    setLoadMenuOpen(false);
                     setReportViewOnly(false);
                     setExternalImportOpen(true);
                   }}
@@ -4287,7 +4382,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      setSaveMenuOpen(false);
+                      setLoadMenuOpen(false);
                       setReportViewOnly(true);
                       setExternalImportOpen(true);
                     }}
@@ -4302,35 +4397,6 @@ export default function App() {
                     </span>
                   </button>
                 )}
-
-                <div className="pt-0.5 flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={handleQuickSaveLocal}
-                    className="studio-btn flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold cursor-pointer"
-                    title="Metadaten lokal speichern"
-                  >
-                    <HardDrive className="h-3 w-3 text-teal-300" />
-                    Lokal
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleLoadLocalSnapshot}
-                    className="studio-btn flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold cursor-pointer"
-                    title="Letzten lokalen Zwischenstand laden"
-                  >
-                    Laden
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveProjectJsonOnly}
-                    className="studio-btn flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[10px] font-semibold cursor-pointer"
-                    title="Nur Projektstruktur als JSON sichern"
-                  >
-                    <FileJson className="h-3 w-3 text-amber-300" />
-                    JSON
-                  </button>
-                </div>
               </div>
             )}
           </div>

@@ -196,12 +196,16 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
   previewQualityRef.current = previewQuality;
   const lastSeekTimeRef = useRef<Map<string, number>>(new Map());
   const lastDriftFixRef = useRef<Map<string, number>>(new Map());
-  const pendingSeekRef = useRef<Map<string, { target: number; issuedAt: number }>>(new Map());
+  const pendingSeekRef = useRef<Map<string, { target: number; issuedAt: number; retries?: number }>>(new Map());
   const masterBufferWatchRef = useRef<{ clipId: string | null; since: number; lastTime: number; rekicked: boolean }>({
     clipId: null,
     since: 0,
     lastTime: -1,
     rekicked: false,
+  });
+  const masterSyncLockRef = useRef<{ clipId: string | null; locked: boolean }>({
+    clipId: null,
+    locked: false,
   });
   const lastHandledSeekVersionRef = useRef<number>(seekVersion);
   const prevIsPlayingRef = useRef<boolean>(isPlaying);
@@ -294,12 +298,30 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
     }
   }, [videoClips, audioClips]);
 
+  // Reset live-stream proxy offsets as soon as a cached seekable MP4 proxy is ready
+  useEffect(() => {
+    setProxyStartByClip((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const clip of videoClips) {
+        const asset = mediaMap.get(clip.mediaId);
+        if (asset?.proxyStatus === 'ready' && (next[clip.id] ?? 0) > 0) {
+          next[clip.id] = 0;
+          lastProxyReloadTargetRef.current.set(clip.id, 0);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [videoClips, mediaMap]);
+
   // Clear drift & play-blocked bookkeeping when playback toggles
   useEffect(() => {
     lastDriftFixRef.current.clear();
     playBlockedRef.current.clear();
     if (!isPlaying) {
       primaryPlaybackStateRef.current = 'idle';
+      masterSyncLockRef.current = { clipId: null, locked: false };
     }
   }, [isPlaying, primaryPlaybackStateRef]);
 
@@ -801,7 +823,12 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : targetElTime + 1;
       const clamped = Math.max(0, Math.min(dur - 0.005, targetElTime));
       if (force) {
-        pendingSeekRef.current.set(clipId, { target: clamped, issuedAt: now });
+        const prevPending = pendingSeekRef.current.get(clipId);
+        pendingSeekRef.current.set(clipId, {
+          target: clamped,
+          issuedAt: now,
+          retries: prevPending && Math.abs(prevPending.target - clamped) < 0.05 ? (prevPending.retries ?? 0) + 1 : 0,
+        });
       }
       if (!isMediaSeekableAt(el, clamped)) {
         return false;
@@ -821,7 +848,12 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       try {
         el.currentTime = clamped;
         lastSeekTimeRef.current.set(clipId, now);
-        pendingSeekRef.current.set(clipId, { target: clamped, issuedAt: now });
+        const prevPending = pendingSeekRef.current.get(clipId);
+        pendingSeekRef.current.set(clipId, {
+          target: clamped,
+          issuedAt: now,
+          retries: prevPending && Math.abs(prevPending.target - clamped) < 0.05 ? (prevPending.retries ?? 0) : 0,
+        });
         return true;
       } catch {
         return false;
@@ -878,8 +910,16 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
 
     let nextPrimaryState: 'idle' | 'playing' | 'buffering' = 'idle';
 
-    // Determine upfront whether the master clip is currently buffering so secondary clips
-    // pause cleanly instead of playing forward and drift-seeking backward in a loop.
+    // Reset master sync lock on explicit user seek, fresh play start, or master clip handoff
+    if (isExplicitSeek || justStartedPlaying || masterSyncLockRef.current.clipId !== masterClipId) {
+      masterSyncLockRef.current = { clipId: masterClipId, locked: false };
+      if (isExplicitSeek) {
+        pendingSeekRef.current.clear();
+      }
+    }
+
+    // Determine upfront whether the master clip is currently buffering / converging to the playhead
+    // so secondary clips pause cleanly instead of playing forward and drift-seeking backward in a loop.
     let masterIsBuffering = false;
     if (playing && masterClipId) {
       const mClip = proj.clips.find((c) => c.id === masterClipId);
@@ -889,11 +929,22 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           : audioElsRef.current.get(mClip.id)
         : undefined;
       if (mClip && mEl && !mEl.error && !playBlockedRef.current.has(mClip.id)) {
+        const mAsset = proj.media.find((m) => m.id === mClip.mediaId);
+        const mUseProxy = mClip.kind === 'video' && getUseProxy(mClip.id, mClip.mediaId);
+        const mLiveNonSeekable = mAsset?.proxyStatus !== 'ready' && isLiveProxyStream(mEl, mUseProxy);
+        const mProxyOffset = mLiveNonSeekable ? (proxyStartRef.current[mClip.id] ?? 0) : 0;
+        const mSpeed = clampClipSpeed(mClip.speed || 1);
+        const mTargetSource = Math.max(mClip.trimStart, Math.min(mClip.trimEnd, mClip.trimStart + (t - mClip.start) * mSpeed));
+        const mTargetElTime = Math.max(0, mTargetSource - mProxyOffset);
+        const mFarFromPlayhead = Math.abs(mEl.currentTime - mTargetElTime) > 0.25;
+
         const bw = masterBufferWatchRef.current;
         const mStuck =
           pendingSeekRef.current.has(mClip.id) ||
           mEl.seeking ||
           mEl.readyState < 3 ||
+          !masterSyncLockRef.current.locked ||
+          mFarFromPlayhead ||
           (mEl.paused && !mEl.ended);
         if (mStuck && !isExplicitSeek) {
           if (bw.clipId !== mClip.id || Math.abs(mEl.currentTime - bw.lastTime) > 0.04) {
@@ -903,11 +954,11 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
             bw.rekicked = false;
           }
           const stalledMs = now - bw.since;
-          if (stalledMs > 700 && !bw.rekicked && mEl.readyState >= 2) {
+          if (stalledMs > 700 && !bw.rekicked && mEl.readyState >= 2 && !mFarFromPlayhead) {
             bw.rekicked = true;
             mEl.play().catch(() => {});
           }
-          masterIsBuffering = stalledMs <= 1600;
+          masterIsBuffering = stalledMs <= 1800 || mFarFromPlayhead;
         } else {
           bw.clipId = mClip.id;
           bw.since = now;
@@ -932,8 +983,12 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           : audioElsRef.current.get(clip.id);
       if (!el) continue;
 
+      const asset = proj.media.find((m) => m.id === clip.mediaId);
       const useProxy = clip.kind === 'video' && getUseProxy(clip.id, clip.mediaId);
-      const proxyOffset = useProxy ? (proxyStartRef.current[clip.id] ?? 0) : 0;
+      // Cached MP4 proxies ignore ?start= on the server and always start at byte/time 0!
+      // Only treat proxyStart as a time offset when streaming a live non-seekable transcode.
+      const liveNonSeekable = asset?.proxyStatus !== 'ready' && isLiveProxyStream(el, useProxy);
+      const proxyOffset = liveNonSeekable ? (proxyStartRef.current[clip.id] ?? 0) : 0;
       const isMaster = clip.id === masterClipId;
 
       const speed = clampClipSpeed(clip.speed || 1);
@@ -973,12 +1028,18 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           el.volume = routedViaWebAudio ? 1 : vol;
         }
 
-        const liveNonSeekable = isLiveProxyStream(el, useProxy);
-
-        // Always clear stale pending seeks after a tighter timeout or once settled
+        // Only clear pending seek once the element actually reached target (or re-issue if it stalled)
         const pending = pendingSeekRef.current.get(clip.id);
-        if (pending && ((!el.seeking && Math.abs(el.currentTime - pending.target) <= 0.14) || now - pending.issuedAt > 950)) {
-          pendingSeekRef.current.delete(clip.id);
+        if (pending) {
+          const errDist = Math.abs(el.currentTime - pending.target);
+          if (!el.seeking && errDist <= 0.14) {
+            pendingSeekRef.current.delete(clip.id);
+          } else if (!liveNonSeekable && !el.seeking && now - pending.issuedAt > 650 && (pending.retries ?? 0) < 3) {
+            issueSeek(clip.id, el, pending.target, true);
+          } else if (now - pending.issuedAt > 3500) {
+            // Hard safety cap: never snap playhead to the wrong spot; clear and let drift guard decide
+            pendingSeekRef.current.delete(clip.id);
+          }
         }
 
         if (playing) {
@@ -989,77 +1050,105 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           if (isMaster) {
             const currentSourceTime = proxyOffset + el.currentTime;
             const currentTimelineTime = start + (currentSourceTime - clip.trimStart) / speed;
+            const elDistanceFromTarget = Math.abs(el.currentTime - targetElTime);
+            const timelineDrift = Math.abs(currentTimelineTime - t);
 
             if (playBlockedRef.current.has(clip.id) || el.error) {
               nextPrimaryState = 'idle';
             } else if (isExplicitSeek) {
-              // User explicitly jumped while playing: force-seek immediately and hold playhead at target!
+              // User explicitly jumped while playing: pause first, seek immediately, hold playhead at target!
+              masterSyncLockRef.current = { clipId: clip.id, locked: false };
               if (liveNonSeekable) {
-                if (Math.abs(targetSourceTime - currentSourceTime) > 0.65) {
+                if (Math.abs(targetSourceTime - currentSourceTime) > 0.35) {
+                  if (!el.paused) el.pause();
                   scheduleProxyReload(clip.id, targetSourceTime, true);
                   nextPrimaryState = 'buffering';
                 } else {
+                  if (el.paused) {
+                    el.play().catch(() => playBlockedRef.current.add(clip.id));
+                  }
                   nextPrimaryState = el.readyState >= 3 ? 'playing' : 'buffering';
                 }
               } else {
-                const issued = issueSeek(clip.id, el, targetElTime, true);
-                if (el.paused) {
-                  el.play().catch(() => {
-                    playBlockedRef.current.add(clip.id);
-                  });
+                if (!el.paused && elDistanceFromTarget > 0.12) {
+                  el.pause();
                 }
-                nextPrimaryState = issued || el.seeking || el.readyState < 3 ? 'buffering' : 'playing';
+                const issued = issueSeek(clip.id, el, targetElTime, true);
+                if (!issued && elDistanceFromTarget <= 0.14 && el.paused) {
+                  el.play().catch(() => playBlockedRef.current.add(clip.id));
+                }
+                nextPrimaryState = issued || el.seeking || el.readyState < 3 || elDistanceFromTarget > 0.14 ? 'buffering' : 'playing';
               }
             } else if (pendingSeekRef.current.has(clip.id)) {
-              // Wait for the requested seek to finish before trusting el.currentTime as master clock
+              // Wait for the requested seek to FINISH before calling play() or trusting el.currentTime!
               const pSeek = pendingSeekRef.current.get(clip.id)!;
-              if (!liveNonSeekable && el.readyState >= 1 && !el.seeking && Math.abs(el.currentTime - pSeek.target) > 0.14) {
+              const pDist = Math.abs(el.currentTime - pSeek.target);
+              if (!liveNonSeekable && el.readyState >= 1 && !el.seeking && pDist > 0.14) {
                 issueSeek(clip.id, el, pSeek.target, true);
               }
-              if (el.paused) {
-                el.play().catch(() => {
-                  playBlockedRef.current.add(clip.id);
-                });
+              if (pDist <= 0.14 && !el.seeking && el.paused) {
+                el.play().catch(() => playBlockedRef.current.add(clip.id));
+              } else if (pDist > 0.25 && !el.paused) {
+                // Prevent browser/WebKit from playing old frame audio while seek is pending
+                el.pause();
               }
               nextPrimaryState = 'buffering';
             } else if (el.paused) {
               // Initial start or clip handoff during playback
               if (liveNonSeekable) {
-                if (Math.abs(targetSourceTime - currentSourceTime) > 0.85) {
+                if (Math.abs(targetSourceTime - currentSourceTime) > 0.4) {
                   scheduleProxyReload(clip.id, targetSourceTime, true);
                   nextPrimaryState = 'buffering';
                 } else {
-                  el.play().catch(() => {
-                    playBlockedRef.current.add(clip.id);
-                  });
+                  masterSyncLockRef.current = { clipId: clip.id, locked: true };
+                  el.play().catch(() => playBlockedRef.current.add(clip.id));
                   nextPrimaryState = el.readyState >= 3 ? 'playing' : 'buffering';
                 }
               } else {
-                const needsInitialSeek =
-                  isMediaSeekableAt(el, targetElTime) && Math.abs(el.currentTime - targetElTime) > 0.06;
-                if (needsInitialSeek) {
+                const seekableNow = isMediaSeekableAt(el, targetElTime);
+                if (seekableNow && elDistanceFromTarget > 0.16) {
+                  // Seek FIRST, wait for onSeeked/convergence before calling el.play()!
+                  masterSyncLockRef.current = { clipId: clip.id, locked: false };
                   issueSeek(clip.id, el, targetElTime, true);
-                  el.play().catch(() => {
-                    playBlockedRef.current.add(clip.id);
-                  });
                   nextPrimaryState = 'buffering';
-                } else if (!isMediaSeekableAt(el, targetElTime) && targetElTime > 0.25) {
-                  // Metadata not ready yet; remember desired seek target and don't play from 0!
-                  pendingSeekRef.current.set(clip.id, { target: targetElTime, issuedAt: now });
+                } else if (!seekableNow && targetElTime > 0.12) {
+                  // Metadata/range not ready yet; remember desired target and NEVER play from 0!
+                  masterSyncLockRef.current = { clipId: clip.id, locked: false };
+                  pendingSeekRef.current.set(clip.id, { target: targetElTime, issuedAt: now, retries: 0 });
                   nextPrimaryState = 'buffering';
                 } else {
-                  el.play().catch(() => {
-                    playBlockedRef.current.add(clip.id);
-                  });
+                  masterSyncLockRef.current = { clipId: clip.id, locked: true };
+                  el.play().catch(() => playBlockedRef.current.add(clip.id));
                   nextPrimaryState = el.readyState >= 3 && !el.seeking ? 'playing' : 'buffering';
                 }
               }
+            } else if (!masterSyncLockRef.current.locked || timelineDrift > 0.65) {
+              // Playhead-authority guard: NEVER let a rogue/stale el.currentTime yank the timeline!
+              if (liveNonSeekable) {
+                if (Math.abs(targetSourceTime - currentSourceTime) > 0.65) {
+                  if (!el.paused) el.pause();
+                  scheduleProxyReload(clip.id, targetSourceTime, true);
+                  nextPrimaryState = 'buffering';
+                } else {
+                  masterSyncLockRef.current = { clipId: clip.id, locked: true };
+                  nextPrimaryState = el.readyState >= 3 ? 'playing' : 'buffering';
+                }
+              } else if (elDistanceFromTarget > 0.22) {
+                masterSyncLockRef.current = { clipId: clip.id, locked: false };
+                if (!el.paused) el.pause();
+                issueSeek(clip.id, el, targetElTime, true);
+                nextPrimaryState = 'buffering';
+              } else {
+                masterSyncLockRef.current = { clipId: clip.id, locked: true };
+                nextPrimaryState = el.seeking || el.readyState < 3 ? 'buffering' : 'playing';
+              }
             } else if (el.seeking || el.readyState < 3) {
-              // Buffering or completing seek: hold playhead briefly, but recover after stall timeout
+              // Buffering or completing seek: hold playhead briefly, pause before falling back to RAF clock
               const bw = masterBufferWatchRef.current;
               const stalledMs = bw.clipId === clip.id ? now - bw.since : 0;
-              if (stalledMs > 1600 && !el.seeking) {
-                if (el.paused && !el.ended) el.play().catch(() => {});
+              if (stalledMs > 1800 && !el.seeking) {
+                if (!el.paused) el.pause();
+                masterSyncLockRef.current = { clipId: clip.id, locked: false };
                 nextPrimaryState = 'idle';
               } else {
                 nextPrimaryState = 'buffering';
@@ -1069,7 +1158,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
               nextPrimaryState = 'idle';
               onPlayheadSyncRef.current(end);
             } else {
-              // Master clock drives the playhead smoothly! Never drift-seek the master clip.
+              // Master clock is locked and matches playhead: drive the playhead smoothly!
               nextPrimaryState = 'playing';
               const clampedTimeline = Math.max(start, Math.min(end, currentTimelineTime));
               onPlayheadSyncRef.current(clampedTimeline);
@@ -1077,7 +1166,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           } else {
             // Secondary clip (overlay video or background audio)
             if (masterIsBuffering && !isExplicitSeek) {
-              // Pause secondary clips while the master buffers so audio never loops on the spot!
+              // Pause secondary clips while the master seeks/buffers so audio never loops or plays out of sync!
               if (!el.paused) el.pause();
             } else {
               if (isExplicitSeek && !liveNonSeekable) {
@@ -1089,10 +1178,15 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
                 }
               }
               if (el.paused && !el.ended) {
-                if (!liveNonSeekable && Math.abs(el.currentTime - targetElTime) > 0.08) {
+                if (
+                  !liveNonSeekable &&
+                  isMediaSeekableAt(el, targetElTime) &&
+                  Math.abs(el.currentTime - targetElTime) > 0.18
+                ) {
                   issueSeek(clip.id, el, targetElTime, justStartedPlaying || isExplicitSeek);
+                } else {
+                  el.play().catch(() => {});
                 }
-                el.play().catch(() => {});
               } else if (!el.seeking && el.readyState >= 3 && !liveNonSeekable && isMediaSeekableAt(el, targetElTime)) {
                 const drift = Math.abs(el.currentTime - targetElTime);
                 const lastFix = lastDriftFixRef.current.get(clip.id) ?? 0;
@@ -2039,14 +2133,15 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           const asset = mediaMap.get(clip.mediaId);
           if (!asset || asset.type === 'image') return null;
           const useProxy = Boolean(asset.previewUrl) || proxyFallbackIds.has(clip.id);
+          const isCachedProxy = asset.proxyStatus === 'ready';
           const baseProxyUrl = asset.previewUrl || `/api/media/proxy/${asset.serverFile}`;
-          const proxyStart = proxyStartByClip[clip.id] ?? 0;
+          const proxyStart = isCachedProxy ? 0 : (proxyStartByClip[clip.id] ?? 0);
           const videoSrc = useProxy
-            ? (proxyStart > 0.5 ? `${baseProxyUrl}?start=${proxyStart.toFixed(2)}` : baseProxyUrl)
+            ? (!isCachedProxy && proxyStart > 0.5 ? `${baseProxyUrl}?start=${proxyStart.toFixed(2)}` : baseProxyUrl)
             : asset.url;
           return (
             <video
-              key={`${clip.id}_${useProxy ? `px_${proxyStart}` : 'orig'}`}
+              key={`${clip.id}_${useProxy ? (isCachedProxy ? 'px_cached' : `px_${proxyStart}`) : 'orig'}`}
               ref={(el) => {
                 if (el) videoElsRef.current.set(clip.id, el);
                 else videoElsRef.current.delete(clip.id);
@@ -2057,6 +2152,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
               playsInline
               onLoadedMetadata={(e) => {
                 const vid = e.currentTarget;
+                const liveStream = !isCachedProxy && isLiveProxyStream(vid, useProxy);
                 const pending = pendingSeekRef.current.get(clip.id);
                 const t = playheadRef.current;
                 const dur = getClipDuration(clip);
@@ -2065,8 +2161,8 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
                   t >= clip.start && t < clip.start + dur
                     ? Math.max(clip.trimStart, Math.min(clip.trimEnd, clip.trimStart + (t - clip.start) * speed))
                     : Math.max(0.02, clip.trimStart);
-                const desired = pending ? pending.target : Math.max(0, activeTarget - proxyStart);
-                if (!useProxy && isMediaSeekableAt(vid, desired) && Math.abs(vid.currentTime - desired) > 0.04) {
+                const desired = pending ? pending.target : Math.max(0, activeTarget - (liveStream ? proxyStart : 0));
+                if (!liveStream && isMediaSeekableAt(vid, desired) && Math.abs(vid.currentTime - desired) > 0.04) {
                   try {
                     vid.currentTime = desired;
                   } catch {
@@ -2079,9 +2175,10 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
               onCanPlay={() => renderFrameRef.current?.()}
               onSeeked={(e) => {
                 const vid = e.currentTarget;
+                const liveStream = !isCachedProxy && isLiveProxyStream(vid, useProxy);
                 const pending = pendingSeekRef.current.get(clip.id);
                 if (pending) {
-                  if (!useProxy && Math.abs(vid.currentTime - pending.target) > 0.08 && isMediaSeekableAt(vid, pending.target)) {
+                  if (!liveStream && Math.abs(vid.currentTime - pending.target) > 0.14 && isMediaSeekableAt(vid, pending.target)) {
                     try {
                       vid.currentTime = pending.target;
                     } catch {
