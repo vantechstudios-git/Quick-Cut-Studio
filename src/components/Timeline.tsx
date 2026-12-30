@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -10,6 +10,7 @@ import {
   Flag,
   Group,
   Keyboard,
+  Loader2,
   Lock,
   Magnet,
   Maximize2,
@@ -112,6 +113,7 @@ interface TimelineProps {
   onFreezeFrame?: (clipId: string) => void;
   onReverseClip?: (clipId: string) => void;
   onStabilizeClip?: (clipId: string) => void;
+  proTask?: { kind: 'freeze' | 'reverse' | 'stabilize'; clipId: string; label: string } | null;
   onOpenAutoCut?: () => void;
   onOpenShortcuts?: () => void;
   onToggleFade: (clipId: string) => void;
@@ -172,6 +174,83 @@ interface ContextMenuState {
   y: number;
   clipId: string;
 }
+
+const ClampedFixedPopover: React.FC<{
+  anchorX: number;
+  anchorY: number;
+  offsetX?: number;
+  offsetY?: number;
+  padding?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  className?: string;
+  children: React.ReactNode;
+}> = ({
+  anchorX,
+  anchorY,
+  offsetX = 0,
+  offsetY = 0,
+  padding = 8,
+  flipX = true,
+  flipY = true,
+  className = '',
+  children,
+}) => {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; ready: boolean }>({
+    left: Math.max(padding, anchorX + offsetX),
+    top: Math.max(padding, anchorY + offsetY),
+    ready: false,
+  });
+
+  useLayoutEffect(() => {
+    const compute = () => {
+      const el = ref.current;
+      if (!el) return;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const rect = el.getBoundingClientRect();
+      const w = rect.width;
+      const h = rect.height;
+
+      let left = anchorX + offsetX;
+      if (flipX && left + w > vw - padding && anchorX - w >= padding) {
+        left = anchorX - w;
+      }
+      left = Math.max(padding, Math.min(vw - w - padding, left));
+
+      let top = anchorY + offsetY;
+      if (flipY && top + h > vh - padding && anchorY - h >= padding) {
+        top = anchorY - h;
+      }
+      top = Math.max(padding, Math.min(vh - h - padding, top));
+
+      setPos({ left, top, ready: true });
+    };
+
+    compute();
+    window.addEventListener('resize', compute);
+    return () => window.removeEventListener('resize', compute);
+  }, [anchorX, anchorY, offsetX, offsetY, padding, flipX, flipY]);
+
+  return (
+    <div
+      ref={ref}
+      className={className}
+      style={{
+        left: `${pos.left}px`,
+        top: `${pos.top}px`,
+        maxHeight: `calc(100vh - ${padding * 2}px)`,
+        maxWidth: `calc(100vw - ${padding * 2}px)`,
+        overflowY: 'auto',
+        visibility: pos.ready ? 'visible' : 'hidden',
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {children}
+    </div>
+  );
+};
 
 interface MarkerMenuState {
   x: number;
@@ -258,6 +337,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   onFreezeFrame,
   onReverseClip,
   onStabilizeClip,
+  proTask = null,
   onOpenAutoCut,
   onOpenShortcuts,
   onToggleFade,
@@ -1721,6 +1801,23 @@ export const Timeline: React.FC<TimelineProps> = ({
                       </div>
                     );
                   })()}
+                  {proTask && proTask.clipId === clip.id && (
+                    <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center gap-1 rounded-lg bg-black/65 px-2 backdrop-blur-[1px]">
+                      <div className="flex max-w-full items-center gap-1 text-[9.5px] font-semibold text-amber-200">
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin text-amber-300" />
+                        <span className="truncate">
+                          {proTask.kind === 'reverse'
+                            ? 'Reverse…'
+                            : proTask.kind === 'stabilize'
+                              ? 'Stabilisiere…'
+                              : 'Standbild…'}
+                        </span>
+                      </div>
+                      <div className="h-1 w-full max-w-[110px] overflow-hidden rounded-full bg-white/15">
+                        <div className="qc-progress-indeterminate h-full rounded-full bg-gradient-to-r from-sky-400 via-[var(--qc-accent)] to-amber-300" />
+                      </div>
+                    </div>
+                  )}
                   {/* Audio waveform decorative pattern */}
                   {!isVideo && (
                     <div className="pointer-events-none absolute inset-x-1 bottom-1 top-1 flex items-center justify-between gap-[2px] opacity-50">
@@ -3053,13 +3150,10 @@ export const Timeline: React.FC<TimelineProps> = ({
 
       {/* Right-click context menu */}
       {contextMenu && contextClip && (
-        <div
+        <ClampedFixedPopover
+          anchorX={contextMenu.x}
+          anchorY={contextMenu.y}
           className="studio-popover fixed z-50 min-w-[225px] rounded-xl p-1.5"
-          style={{
-            left: Math.min(window.innerWidth - 240, contextMenu.x),
-            top: Math.min(window.innerHeight - 290, contextMenu.y),
-          }}
-          onClick={(e) => e.stopPropagation()}
         >
           <button
             type="button"
@@ -3130,39 +3224,54 @@ export const Timeline: React.FC<TimelineProps> = ({
           {contextClip.kind === 'video' && !contextClip.isAdjustmentLayer && onFreezeFrame && (
             <button
               type="button"
-              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-sky-200 hover:bg-[#222232] cursor-pointer"
+              disabled={Boolean(proTask)}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-sky-200 hover:bg-[#222232] disabled:opacity-45 cursor-pointer"
               onClick={() => {
                 onFreezeFrame(contextClip.id);
                 setContextMenu(null);
               }}
             >
-              <Snowflake className="h-3.5 w-3.5 text-sky-400" />
+              {proTask?.kind === 'freeze' && proTask.clipId === contextClip.id ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+              ) : (
+                <Snowflake className="h-3.5 w-3.5 text-sky-400" />
+              )}
               Standbild (Freeze Frame)
             </button>
           )}
           {contextClip.kind === 'video' && !contextClip.isAdjustmentLayer && onReverseClip && (
             <button
               type="button"
-              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-200 hover:bg-[#222232] cursor-pointer"
+              disabled={Boolean(proTask)}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-200 hover:bg-[#222232] disabled:opacity-45 cursor-pointer"
               onClick={() => {
                 onReverseClip(contextClip.id);
                 setContextMenu(null);
               }}
             >
-              <RotateCcw className="h-3.5 w-3.5 text-sky-400" />
+              {proTask?.kind === 'reverse' && proTask.clipId === contextClip.id ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+              ) : (
+                <RotateCcw className="h-3.5 w-3.5 text-sky-400" />
+              )}
               Rückwärts abspielen (Reverse)
             </button>
           )}
           {contextClip.kind === 'video' && !contextClip.isAdjustmentLayer && onStabilizeClip && (
             <button
               type="button"
-              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-200 hover:bg-[#222232] cursor-pointer"
+              disabled={Boolean(proTask)}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-zinc-200 hover:bg-[#222232] disabled:opacity-45 cursor-pointer"
               onClick={() => {
                 onStabilizeClip(contextClip.id);
                 setContextMenu(null);
               }}
             >
-              <Wand2 className="h-3.5 w-3.5 text-emerald-400" />
+              {proTask?.kind === 'stabilize' && proTask.clipId === contextClip.id ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+              ) : (
+                <Wand2 className="h-3.5 w-3.5 text-emerald-400" />
+              )}
               Video stabilisieren
             </button>
           )}
@@ -3257,18 +3366,20 @@ export const Timeline: React.FC<TimelineProps> = ({
             <Trash2 className="h-3.5 w-3.5" />
             Löschen
           </button>
-        </div>
+        </ClampedFixedPopover>
       )}
 
       {/* Transition picker popover */}
       {transPicker && pickerClip && (
-        <div
+        <ClampedFixedPopover
+          anchorX={transPicker.x}
+          anchorY={transPicker.y}
+          offsetX={-168}
+          offsetY={-320}
+          padding={12}
+          flipX={false}
+          flipY={false}
           className="studio-popover fixed z-50 w-84 rounded-2xl p-3.5"
-          style={{
-            left: Math.max(12, Math.min(window.innerWidth - 348, transPicker.x - 168)),
-            top: Math.max(12, Math.min(window.innerHeight - 370, transPicker.y - 320)),
-          }}
-          onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between pb-2.5">
             <span
@@ -3336,18 +3447,16 @@ export const Timeline: React.FC<TimelineProps> = ({
               );
             })}
           </div>
-        </div>
+        </ClampedFixedPopover>
       )}
 
       {/* Colored Timeline Marker dropdown popover */}
       {markerMenu && (onAddMarker || onUpdateMarker) && (
-        <div
+        <ClampedFixedPopover
+          anchorX={markerMenu.x}
+          anchorY={markerMenu.y}
+          padding={12}
           className="studio-popover fixed z-50 w-64 rounded-xl p-3 space-y-2.5"
-          style={{
-            left: Math.max(12, Math.min(window.innerWidth - 270, markerMenu.x)),
-            top: Math.max(12, Math.min(window.innerHeight - 230, markerMenu.y)),
-          }}
-          onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-1.5 text-xs font-bold text-zinc-100">
@@ -3402,7 +3511,7 @@ export const Timeline: React.FC<TimelineProps> = ({
               Markierung löschen
             </button>
           )}
-        </div>
+        </ClampedFixedPopover>
       )}
     </section>
   );

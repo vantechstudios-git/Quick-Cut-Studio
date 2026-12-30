@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Minimize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
+import { Loader2, Minimize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   clampClipSpeed,
   getAspectRatioSpec,
@@ -36,6 +36,12 @@ import {
 import { applyLutToImageData, ensureLutLoaded, getCachedLut } from '../utils/lutParser';
 import { LiveAudioFxManager } from '../utils/liveAudioFx';
 import { applyCanvas2DChromaKey, WebGLCompositor } from '../utils/webglCompositor';
+import {
+  computeDynamicRamConfig,
+  ramClipCache,
+  type SystemMemoryInfo,
+} from '../utils/ramClipCache';
+import type { MediaCacheMode } from '../settings';
 import type { AudioMeterSnapshot } from './AudioMixer';
 
 const FS_MIN_ZOOM = 1;
@@ -68,8 +74,11 @@ interface PreviewCanvasProps {
   isPlaying: boolean;
   selectedClipIds: string[];
   selectedPopupId: string | null;
+  selectedSubtitleId?: string | null;
   onSelectClip: (id: string, additive?: boolean) => void;
   onSelectPopup: (id: string | null) => void;
+  onSelectSubtitle?: (id: string | null) => void;
+  onClearSelection?: () => void;
   onUpdateClip: (id: string, patch: Partial<VideoClip>, recordHistory?: boolean) => void;
   onUpdatePopup: (id: string, patch: Partial<PopupItem>, recordHistory?: boolean) => void;
   onSnapshotHistory: () => void;
@@ -79,6 +88,10 @@ interface PreviewCanvasProps {
   seekVersion: number;
   renderEngine?: 'webgl2' | 'canvas2d';
   previewQuality?: PreviewQuality;
+  mediaCacheMode?: MediaCacheMode;
+  ramCacheAutoLimit?: boolean;
+  ramCacheMaxMb?: number;
+  systemMemory?: SystemMemoryInfo;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
   customEffects?: CustomEffectDef[];
@@ -95,6 +108,26 @@ interface ClipBox {
   w: number;
   h: number;
   rotation: number;
+}
+
+interface OverlayBox {
+  id: string;
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+  label: string;
+}
+
+interface HoverTarget {
+  kind: 'clip' | 'popup' | 'subtitle';
+  id: string;
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+  rotation: number;
+  label: string;
 }
 
 const PREWARM_LEAD_SEC = 0.4;
@@ -136,8 +169,11 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
   isPlaying,
   selectedClipIds,
   selectedPopupId,
+  selectedSubtitleId = null,
   onSelectClip,
   onSelectPopup,
+  onSelectSubtitle,
+  onClearSelection,
   onUpdateClip,
   onUpdatePopup,
   onSnapshotHistory,
@@ -147,6 +183,10 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
   seekVersion,
   renderEngine = 'webgl2',
   previewQuality = 1,
+  mediaCacheMode = 'disk',
+  ramCacheAutoLimit = true,
+  ramCacheMaxMb = 1024,
+  systemMemory,
   isFullscreen = false,
   onToggleFullscreen,
   customEffects = [],
@@ -197,6 +237,11 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
   const lastSeekTimeRef = useRef<Map<string, number>>(new Map());
   const lastDriftFixRef = useRef<Map<string, number>>(new Map());
   const pendingSeekRef = useRef<Map<string, { target: number; issuedAt: number; retries?: number }>>(new Map());
+  const queuedSeekRef = useRef<Map<string, number>>(new Map());
+  const pausedSeekTimerRef = useRef<number | null>(null);
+  const loadingShowTimerRef = useRef<number | null>(null);
+  const loadingLabelRef = useRef<string | null>(null);
+  const [previewLoadingLabel, setPreviewLoadingLabel] = useState<string | null>(null);
   const masterBufferWatchRef = useRef<{ clipId: string | null; since: number; lastTime: number; rekicked: boolean }>({
     clipId: null,
     since: 0,
@@ -212,6 +257,8 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
   const seekVersionRef = useRef<number>(seekVersion);
   seekVersionRef.current = seekVersion;
   const clipBoxesRef = useRef<Map<string, ClipBox>>(new Map());
+  const popupBoxesRef = useRef<Map<string, OverlayBox>>(new Map());
+  const subtitleBoxRef = useRef<OverlayBox | null>(null);
 
   const projectRef = useRef(project);
   projectRef.current = project;
@@ -220,8 +267,13 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
 
   const [snapGuide, setSnapGuide] = useState<{ x: boolean; y: boolean }>({ x: false, y: false });
   const [activeOverlayBoxes, setActiveOverlayBoxes] = useState<ClipBox[]>([]);
+  const [activePopupBoxes, setActivePopupBoxes] = useState<OverlayBox[]>([]);
+  const [activeSubtitleBox, setActiveSubtitleBox] = useState<OverlayBox | null>(null);
+  const [hoverTarget, setHoverTarget] = useState<HoverTarget | null>(null);
   const [proxyFallbackIds, setProxyFallbackIds] = useState<Set<string>>(() => new Set());
   const [proxyStartByClip, setProxyStartByClip] = useState<Record<string, number>>({});
+  const [ramStats, setRamStats] = useState(() => ramClipCache.getStats());
+  const [ramVersion, setRamVersion] = useState(0);
   const proxyStartRef = useRef<Record<string, number>>({});
   proxyStartRef.current = proxyStartByClip;
   const proxyFallbackRef = useRef<Set<string>>(proxyFallbackIds);
@@ -242,6 +294,8 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
   meterRefHolder.current = meterRef;
   const meterPhaseRef = useRef<number>(0);
   const lastBoxesKeyRef = useRef('');
+  const lastPopupBoxesKeyRef = useRef('');
+  const lastSubtitleBoxKeyRef = useRef('');
   const onPlayheadSyncRef = useRef(onPlayheadSync);
   onPlayheadSyncRef.current = onPlayheadSync;
   const playBlockedRef = useRef<Set<string>>(new Set());
@@ -258,6 +312,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
     rectH: number;
     boxCx: number;
     boxCy: number;
+    hasMoved?: boolean;
   } | null>(null);
 
   const spec = useMemo(() => getAspectRatioSpec(project.aspectRatio), [project.aspectRatio]);
@@ -284,6 +339,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         lastGoodFrameRef.current.delete(id);
         lastGoodFrameTimeRef.current.delete(id);
         pendingSeekRef.current.delete(id);
+        queuedSeekRef.current.delete(id);
       }
     }
     const aIds = new Set(audioClips.map((c) => c.id));
@@ -294,9 +350,101 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         el.load();
         audioElsRef.current.delete(id);
         pendingSeekRef.current.delete(id);
+        queuedSeekRef.current.delete(id);
       }
     }
   }, [videoClips, audioClips]);
+
+  // Clear pending timers on unmount
+  useEffect(() => {
+    return () => {
+      if (pausedSeekTimerRef.current !== null) {
+        window.clearTimeout(pausedSeekTimerRef.current);
+        pausedSeekTimerRef.current = null;
+      }
+      if (loadingShowTimerRef.current !== null) {
+        window.clearTimeout(loadingShowTimerRef.current);
+        loadingShowTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Subscribe to RAM clip cache changes so components swap cleanly to blob: URLs once loaded
+  useEffect(() => {
+    return ramClipCache.subscribe(() => {
+      setRamStats(ramClipCache.getStats());
+      setRamVersion((v) => v + 1);
+    });
+  }, []);
+
+  // Load active timeline clips into RAM when mediaCacheMode === 'ram', or release RAM immediately on 'disk'
+  useEffect(() => {
+    if (mediaCacheMode !== 'ram') {
+      ramClipCache.clearAll();
+      return;
+    }
+    const dynamicRam = computeDynamicRamConfig(systemMemory);
+    const effectiveLimitMb = ramCacheAutoLimit
+      ? dynamicRam.recommendedMb
+      : Math.max(256, Math.min(dynamicRam.maxManualMb, ramCacheMaxMb || dynamicRam.recommendedMb));
+    const maxBytes = effectiveLimitMb * 1024 * 1024;
+    ramClipCache.trimToMaxBytes(maxBytes);
+    const activeKeys = new Set<string>();
+    const toLoad: Array<{ key: string; url: string; knownSizeBytes?: number }> = [];
+
+    for (const clip of videoClips) {
+      const asset = mediaMap.get(clip.mediaId);
+      if (!asset || asset.type === 'image' || asset.offline) continue;
+      // Only cache seekable files (cached All-I proxy or original media); never buffer live transcode streams
+      const isCachedProxy = asset.proxyStatus === 'ready' && Boolean(asset.previewUrl);
+      const useProxy = Boolean(asset.previewUrl) || proxyFallbackIds.has(clip.id);
+      if (useProxy && !isCachedProxy) continue;
+      const sourceUrl = isCachedProxy ? asset.previewUrl! : asset.url;
+      if (!sourceUrl) continue;
+      const key = `${asset.id}::${isCachedProxy ? 'proxy' : 'orig'}`;
+      if (!activeKeys.has(key)) {
+        activeKeys.add(key);
+        toLoad.push({
+          key,
+          url: sourceUrl,
+          knownSizeBytes: !isCachedProxy && asset.size > 0 ? asset.size : undefined,
+        });
+      }
+    }
+
+    for (const clip of audioClips) {
+      const asset = mediaMap.get(clip.mediaId);
+      if (!asset || asset.offline || !asset.url) continue;
+      const key = `${asset.id}::audio`;
+      if (!activeKeys.has(key)) {
+        activeKeys.add(key);
+        toLoad.push({
+          key,
+          url: asset.url,
+          knownSizeBytes: asset.size > 0 ? asset.size : undefined,
+        });
+      }
+    }
+
+    ramClipCache.releaseUnused(activeKeys);
+
+    // Load clips sequentially to avoid saturating disk/CPU on weaker PCs
+    let cancelled = false;
+    (async () => {
+      for (const item of toLoad) {
+        if (cancelled) break;
+        if (ramClipCache.getCachedUrl(item.key, item.url)) continue;
+        await ramClipCache.ensureCached(item.key, item.url, {
+          maxBytes,
+          knownSizeBytes: item.knownSizeBytes,
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mediaCacheMode, ramCacheAutoLimit, ramCacheMaxMb, systemMemory, videoClips, audioClips, mediaMap, proxyFallbackIds]);
 
   // Reset live-stream proxy offsets as soon as a cached seekable MP4 proxy is ready
   useEffect(() => {
@@ -382,21 +530,43 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         if (!el) return;
 
         const cache = lastGoodFrameRef.current.get(clip.id);
+        const cachedAt = lastGoodFrameTimeRef.current.get(clip.id);
+        const isFullCapture = cw > spec.previewWidth + 1;
+        const canReusePausedCache =
+          !isPlayingRef.current &&
+          !isFullCapture &&
+          !el.seeking &&
+          cache &&
+          cache.width > 0 &&
+          cachedAt !== undefined &&
+          Math.abs(cachedAt - el.currentTime) < 0.004;
 
-        if (el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0 && (!el.seeking || !cache)) {
+        if (canReusePausedCache) {
+          source = cache;
+          sw = cache.width;
+          sh = cache.height;
+        } else if (el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0 && (!el.seeking || !cache)) {
           let frameCanvas = cache;
           if (!frameCanvas) {
             frameCanvas = document.createElement('canvas');
             lastGoodFrameRef.current.set(clip.id, frameCanvas);
           }
-          if (frameCanvas.width !== el.videoWidth || frameCanvas.height !== el.videoHeight) {
-            frameCanvas.width = el.videoWidth;
-            frameCanvas.height = el.videoHeight;
+          // Cap offscreen preview frame cache to preview resolution so weak PCs don't copy 4K buffers every tick
+          const qNow = previewQualityRef.current || 1;
+          const maxCacheW = isFullCapture
+            ? el.videoWidth
+            : Math.min(el.videoWidth, Math.max(480, Math.round(spec.previewWidth * qNow * 1.15)));
+          const scaleRatio = maxCacheW / Math.max(1, el.videoWidth);
+          const dstW = Math.max(1, Math.round(el.videoWidth * scaleRatio));
+          const dstH = Math.max(1, Math.round(el.videoHeight * scaleRatio));
+          if (frameCanvas.width !== dstW || frameCanvas.height !== dstH) {
+            frameCanvas.width = dstW;
+            frameCanvas.height = dstH;
           }
           const fctx = frameCanvas.getContext('2d');
           if (fctx) {
             try {
-              fctx.drawImage(el, 0, 0, frameCanvas.width, frameCanvas.height);
+              fctx.drawImage(el, 0, 0, dstW, dstH);
               lastGoodFrameTimeRef.current.set(clip.id, el.currentTime);
             } catch {
               // Keep previously cached valid frame on transient decode error
@@ -487,6 +657,8 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       const finalW = drawW * combinedScale;
       const finalH = drawH * combinedScale;
 
+      const baseMat = ctx.getTransform();
+      const shadowBackingScale = Math.hypot(baseMat.a, baseMat.b) || 1;
       ctx.translate(cx, cy);
       ctx.rotate(totalRot);
       const sx = (clip.flipH ? -1 : 1) * (anim.scaleX ?? 1);
@@ -596,7 +768,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       const blendMode = clip.blendMode && clip.blendMode !== 'source-over' ? clip.blendMode : 'source-over';
       ctx.globalCompositeOperation = blendMode as GlobalCompositeOperation;
 
-      // Apply edge crop & corner radius clip path
+      // Apply edge crop & corner radius geometry (shared by shadow & clip path)
       const hasEdgeCrop =
         cropEval.cropLeft > 0.001 ||
         cropEval.cropRight > 0.001 ||
@@ -604,20 +776,11 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         cropEval.cropBottom > 0.001 ||
         cropEval.cornerRadius > 0.001;
 
-      if (hasEdgeCrop) {
-        const cl = -finalW / 2 + finalW * cropEval.cropLeft;
-        const ct = -finalH / 2 + finalH * cropEval.cropTop;
-        const cwid = Math.max(1, finalW * (1 - cropEval.cropLeft - cropEval.cropRight));
-        const chei = Math.max(1, finalH * (1 - cropEval.cropTop - cropEval.cropBottom));
-        const cr = Math.min(cwid, chei) * 0.5 * cropEval.cornerRadius;
-        ctx.beginPath();
-        if (typeof ctx.roundRect === 'function') {
-          ctx.roundRect(cl, ct, cwid, chei, cr);
-        } else {
-          ctx.rect(cl, ct, cwid, chei);
-        }
-        ctx.clip();
-      }
+      const cl = hasEdgeCrop ? -finalW / 2 + finalW * cropEval.cropLeft : -finalW / 2;
+      const ct = hasEdgeCrop ? -finalH / 2 + finalH * cropEval.cropTop : -finalH / 2;
+      const cwid = hasEdgeCrop ? Math.max(1, finalW * (1 - cropEval.cropLeft - cropEval.cropRight)) : finalW;
+      const chei = hasEdgeCrop ? Math.max(1, finalH * (1 - cropEval.cropTop - cropEval.cropBottom)) : finalH;
+      const cr = hasEdgeCrop ? Math.min(cwid, chei) * 0.5 * cropEval.cornerRadius : 0;
 
       const mask: ClipMaskSettings | undefined = clip.mask;
       const hasShapeMask = Boolean(mask?.enabled && mask.shape !== 'none');
@@ -649,6 +812,8 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         }
       };
 
+      // Pre-build masked buffer if shape mask is active so shadow & foreground share it
+      let maskedBuf: HTMLCanvasElement | null = null;
       if (hasShapeMask && mask) {
         const mw = Math.max(2, Math.round(finalW));
         const mh = Math.max(2, Math.round(finalH));
@@ -700,11 +865,89 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           mCtx.globalCompositeOperation = mask.invert ? 'destination-out' : 'destination-in';
           mCtx.drawImage(sBuf, 0, 0, mw, mh);
           mCtx.restore();
-
-          ctx.drawImage(mBuf, -finalW / 2, -finalH / 2, finalW, finalH);
-        } else {
-          drawGradedInto(ctx, -finalW / 2, -finalH / 2, finalW, finalH);
+          maskedBuf = mBuf;
         }
+      }
+
+      // Render drop shadow / shading strictly behind the clip and outside the edge-crop clip path
+      const clipShadow = clip.shadow;
+      if (clipShadow?.enabled && (clipShadow.opacity ?? 0) > 0.005) {
+        const refScale = Math.min(cw, ch) / 1080;
+        const rawHex = (clipShadow.color || '#000000').replace('#', '').trim();
+        const hexFull = rawHex.length === 3 ? rawHex.split('').map((c: string) => c + c).join('') : rawHex.padEnd(6, '0').slice(0, 6);
+        const rCol = parseInt(hexFull.slice(0, 2), 16) || 0;
+        const gCol = parseInt(hexFull.slice(2, 4), 16) || 0;
+        const bCol = parseInt(hexFull.slice(4, 6), 16) || 0;
+        const shAlpha = Math.max(0, Math.min(1, clipShadow.opacity ?? 0.65));
+        const shBlurPx = Math.max(0, (clipShadow.blur ?? 32) * refScale * shadowBackingScale);
+        const shOffXPx = (clipShadow.offsetX ?? 0) * refScale * shadowBackingScale;
+        const shOffYPx = (clipShadow.offsetY ?? 14) * refScale * shadowBackingScale;
+        const shSpreadLogical = Math.max(0, (clipShadow.spread ?? 0) * refScale);
+        const rgbaShadow = `rgba(${rCol},${gCol},${bCol},${shAlpha.toFixed(3)})`;
+        const useSilhouette = Boolean(maskedBuf) || hasChromaKey || (asset?.type === 'image' && shSpreadLogical < 0.5 && !hasEdgeCrop);
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.shadowColor = rgbaShadow;
+        ctx.shadowBlur = shBlurPx;
+        ctx.shadowOffsetX = shOffXPx;
+        ctx.shadowOffsetY = shOffYPx;
+
+        if (useSilhouette) {
+          const silSource: CanvasImageSource = maskedBuf ?? lutAppliedSource;
+          const sSx = maskedBuf ? 0 : lutSx;
+          const sSy = maskedBuf ? 0 : lutSy;
+          const sSw = maskedBuf ? maskedBuf.width : lutSw;
+          const sSh = maskedBuf ? maskedBuf.height : lutSh;
+          if (shSpreadLogical >= 0.5) {
+            ctx.drawImage(
+              silSource,
+              sSx,
+              sSy,
+              sSw,
+              sSh,
+              -finalW / 2 - shSpreadLogical,
+              -finalH / 2 - shSpreadLogical,
+              finalW + shSpreadLogical * 2,
+              finalH + shSpreadLogical * 2
+            );
+          } else {
+            ctx.drawImage(silSource, sSx, sSy, sSw, sSh, -finalW / 2, -finalH / 2, finalW, finalH);
+          }
+        } else {
+          const rx = cl - shSpreadLogical;
+          const ry = ct - shSpreadLogical;
+          const rw = cwid + shSpreadLogical * 2;
+          const rh = chei + shSpreadLogical * 2;
+          const rr = Math.min(rw, rh) * 0.5 > 0 ? Math.min(Math.min(rw, rh) * 0.5, cr + shSpreadLogical) : 0;
+          ctx.beginPath();
+          if (typeof ctx.roundRect === 'function' && rr > 0.5) {
+            ctx.roundRect(rx, ry, rw, rh, rr);
+          } else {
+            ctx.rect(rx, ry, rw, rh);
+          }
+          ctx.fillStyle = shSpreadLogical >= 0.5
+            ? `rgba(${rCol},${gCol},${bCol},${shAlpha.toFixed(3)})`
+            : `rgba(${rCol},${gCol},${bCol},1)`;
+          ctx.fill();
+        }
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
+        ctx.restore();
+      }
+
+      if (hasEdgeCrop) {
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(cl, ct, cwid, chei, cr);
+        } else {
+          ctx.rect(cl, ct, cwid, chei);
+        }
+        ctx.clip();
+      }
+
+      if (maskedBuf) {
+        ctx.drawImage(maskedBuf, -finalW / 2, -finalH / 2, finalW, finalH);
       } else {
         drawGradedInto(ctx, -finalW / 2, -finalH / 2, finalW, finalH);
       }
@@ -819,41 +1062,80 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       }
     };
 
+    const setLoadingHint = (nextLabel: string | null) => {
+      if (nextLabel === loadingLabelRef.current) return;
+      loadingLabelRef.current = nextLabel;
+      if (loadingShowTimerRef.current !== null) {
+        window.clearTimeout(loadingShowTimerRef.current);
+        loadingShowTimerRef.current = null;
+      }
+      if (!nextLabel) {
+        setPreviewLoadingLabel(null);
+      } else {
+        // Small debounce prevents spinner flicker on fast local seeks
+        loadingShowTimerRef.current = window.setTimeout(() => {
+          loadingShowTimerRef.current = null;
+          if (loadingLabelRef.current === nextLabel) {
+            setPreviewLoadingLabel(nextLabel);
+          }
+        }, 140);
+      }
+    };
+
+    const schedulePausedSeekCheck = (delayMs = 180) => {
+      if (pausedSeekTimerRef.current !== null) return;
+      pausedSeekTimerRef.current = window.setTimeout(() => {
+        pausedSeekTimerRef.current = null;
+        if (!isPlayingRef.current) {
+          renderFrameRef.current?.();
+        }
+      }, delayMs);
+    };
+
     const issueSeek = (clipId: string, el: HTMLMediaElement, targetElTime: number, force: boolean) => {
       const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : targetElTime + 1;
       const clamped = Math.max(0, Math.min(dur - 0.005, targetElTime));
-      if (force) {
-        const prevPending = pendingSeekRef.current.get(clipId);
-        pendingSeekRef.current.set(clipId, {
-          target: clamped,
-          issuedAt: now,
-          retries: prevPending && Math.abs(prevPending.target - clamped) < 0.05 ? (prevPending.retries ?? 0) + 1 : 0,
-        });
-      }
-      if (!isMediaSeekableAt(el, clamped)) {
-        return false;
-      }
       const diff = Math.abs(el.currentTime - clamped);
       if (diff <= 0.025) {
         pendingSeekRef.current.delete(clipId);
+        queuedSeekRef.current.delete(clipId);
+        return false;
+      }
+      if (!isMediaSeekableAt(el, clamped)) {
+        // Remember latest target so onProgress/onCanPlay/watchdog seeks immediately once buffered
+        queuedSeekRef.current.set(clipId, clamped);
+        if (!playing) schedulePausedSeekCheck(220);
+        return false;
+      }
+      // On weak hardware while paused/scrubbing, NEVER spam-cancel an in-flight GOP decode on every mousemove.
+      // Queue only the latest target and flush it immediately when onSeeked completes!
+      if (!playing && el.seeking) {
+        queuedSeekRef.current.set(clipId, clamped);
+        schedulePausedSeekCheck(220);
         return false;
       }
       if (!force && el.seeking) {
+        queuedSeekRef.current.set(clipId, clamped);
         return false;
       }
       const lastSeek = lastSeekTimeRef.current.get(clipId) ?? 0;
-      if (!force && now - lastSeek < 45) {
+      const minGap = playing ? 45 : 65;
+      if (now - lastSeek < minGap && (!force || !playing)) {
+        queuedSeekRef.current.set(clipId, clamped);
+        if (!playing) schedulePausedSeekCheck(minGap - (now - lastSeek) + 20);
         return false;
       }
       try {
+        queuedSeekRef.current.delete(clipId);
         el.currentTime = clamped;
         lastSeekTimeRef.current.set(clipId, now);
         const prevPending = pendingSeekRef.current.get(clipId);
         pendingSeekRef.current.set(clipId, {
           target: clamped,
           issuedAt: now,
-          retries: prevPending && Math.abs(prevPending.target - clamped) < 0.05 ? (prevPending.retries ?? 0) : 0,
+          retries: prevPending && Math.abs(prevPending.target - clamped) < 0.05 ? (prevPending.retries ?? 0) + (force ? 1 : 0) : 0,
         });
+        if (!playing) schedulePausedSeekCheck(260);
         return true;
       } catch {
         return false;
@@ -1297,6 +1579,46 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
     }
 
     primaryPlaybackStateRef.current = playing ? nextPrimaryState : 'idle';
+
+    // Update non-blocking preview loading pill (Proxy / Puffern / Bild wird geladen)
+    let nextLoading: string | null = null;
+    if (proxyReloadTimerRef.current.size > 0) {
+      nextLoading = 'Proxy lädt…';
+    } else if (playing && nextPrimaryState === 'buffering') {
+      nextLoading = 'Puffert…';
+    } else {
+      for (const clip of proj.clips) {
+        if (clip.kind !== 'video' || clip.isAdjustmentLayer) continue;
+        const d = getClipDuration(clip);
+        if (t < clip.start || t >= clip.start + d) continue;
+        if (!isTrackActive(clip.trackId)) continue;
+        const asset = proj.media.find((m) => m.id === clip.mediaId);
+        if (!asset) continue;
+        if (asset.type === 'image') {
+          const img = imageAssetCacheRef.current.get(asset.url);
+          if (img && !img.complete) {
+            nextLoading = 'Bild wird geladen…';
+            break;
+          }
+          continue;
+        }
+        const el = videoElsRef.current.get(clip.id);
+        if (!el || el.error) continue;
+        if (
+          el.seeking ||
+          el.readyState < 2 ||
+          queuedSeekRef.current.has(clip.id) ||
+          pendingSeekRef.current.has(clip.id)
+        ) {
+          nextLoading = 'Bild wird geladen…';
+          break;
+        }
+      }
+    }
+    setLoadingHint(nextLoading);
+    if (!playing && nextLoading === 'Bild wird geladen…') {
+      schedulePausedSeekCheck(260);
+    }
   }, [primaryPlaybackStateRef]);
 
   const renderFrame = useCallback(() => {
@@ -1328,6 +1650,8 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
     ctx.fillRect(0, 0, cw, ch);
 
     clipBoxesRef.current.clear();
+    popupBoxesRef.current.clear();
+    subtitleBoxRef.current = null;
 
     const visibleVideoTracks = proj.tracks
       .filter((tr) => tr.kind === 'video' && tr.visible)
@@ -1615,9 +1939,11 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         const lineHeight = fontSize * 1.28;
         const baseY = ch - ch * 0.065;
 
+        let maxLineW = 0;
         lines.forEach((line, idx) => {
           const y = baseY - (lines.length - 1 - idx) * lineHeight;
           const metrics = ctx.measureText(line);
+          if (metrics.width > maxLineW) maxLineW = metrics.width;
           if (proj.subtitles.style === 'box') {
             const padX = 14;
             const padY = 6;
@@ -1639,6 +1965,16 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
             ctx.fillText(line, cw / 2, y);
           }
         });
+        const totalSubH = Math.max(fontSize + 12, lines.length * lineHeight + 8);
+        const totalSubW = Math.max(80, maxLineW + (proj.subtitles.style === 'box' ? 32 : 20));
+        subtitleBoxRef.current = {
+          id: activeSub.id,
+          cx: cw / 2,
+          cy: baseY - totalSubH / 2 + 4,
+          w: totalSubW,
+          h: totalSubH,
+          label: 'Untertitel',
+        };
         ctx.restore();
       }
     }
@@ -1730,6 +2066,15 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         ctx.fillText(subText, textX, mainY + fsPx * 0.56 + gapY + subFsPx * 0.3);
       }
 
+      popupBoxesRef.current.set(p.id, {
+        id: p.id,
+        cx: x,
+        cy: y,
+        w: Math.max(40, boxW * Math.max(0.2, state.scale || 1)),
+        h: Math.max(24, boxH * Math.max(0.2, state.scale || 1)),
+        label: p.text.trim().slice(0, 22) || 'Pop-up',
+      });
+
       ctx.restore();
     }
 
@@ -1742,6 +2087,24 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
     if (nextKey !== lastBoxesKeyRef.current) {
       lastBoxesKeyRef.current = nextKey;
       setActiveOverlayBoxes(nextBoxes);
+    }
+
+    const nextPopupBoxes = Array.from(popupBoxesRef.current.values());
+    const nextPopupKey = nextPopupBoxes
+      .map((b) => `${b.id}:${b.cx.toFixed(1)},${b.cy.toFixed(1)},${b.w.toFixed(1)},${b.h.toFixed(1)}`)
+      .join('|');
+    if (nextPopupKey !== lastPopupBoxesKeyRef.current) {
+      lastPopupBoxesKeyRef.current = nextPopupKey;
+      setActivePopupBoxes(nextPopupBoxes);
+    }
+
+    const nextSub = subtitleBoxRef.current;
+    const nextSubKey = nextSub
+      ? `${nextSub.id}:${nextSub.cx.toFixed(1)},${nextSub.cy.toFixed(1)},${nextSub.w.toFixed(1)},${nextSub.h.toFixed(1)}`
+      : '';
+    if (nextSubKey !== lastSubtitleBoxKeyRef.current) {
+      lastSubtitleBoxKeyRef.current = nextSubKey;
+      setActiveSubtitleBox(nextSub);
     }
   }, [drawSingleVideoClip, playheadRef, spec.previewHeight, spec.previewWidth, syncMediaAtTime]);
 
@@ -1944,15 +2307,108 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
     }
   };
 
+  // Hit-test all visible viewport items from front (pop-ups) to back (primary video clip)
+  const hitTestViewportAll = useCallback(
+    (px: number, py: number): HoverTarget[] => {
+      const hits: HoverTarget[] = [];
+      const proj = projectRef.current;
+
+      // 1. Pop-ups (topmost drawn last)
+      const popList = Array.from(popupBoxesRef.current.values()).reverse();
+      for (const pb of popList) {
+        const pad = 6;
+        if (
+          px >= pb.cx - pb.w / 2 - pad &&
+          px <= pb.cx + pb.w / 2 + pad &&
+          py >= pb.cy - pb.h / 2 - pad &&
+          py <= pb.cy + pb.h / 2 + pad
+        ) {
+          hits.push({
+            kind: 'popup',
+            id: pb.id,
+            cx: pb.cx,
+            cy: pb.cy,
+            w: pb.w,
+            h: pb.h,
+            rotation: 0,
+            label: pb.label,
+          });
+        }
+      }
+
+      // 2. Subtitle
+      const sub = subtitleBoxRef.current;
+      if (sub) {
+        const pad = 8;
+        if (
+          px >= sub.cx - sub.w / 2 - pad &&
+          px <= sub.cx + sub.w / 2 + pad &&
+          py >= sub.cy - sub.h / 2 - pad &&
+          py <= sub.cy + sub.h / 2 + pad
+        ) {
+          hits.push({
+            kind: 'subtitle',
+            id: sub.id,
+            cx: sub.cx,
+            cy: sub.cy,
+            w: sub.w,
+            h: sub.h,
+            rotation: 0,
+            label: sub.label,
+          });
+        }
+      }
+
+      // 3. Video clips (topmost track drawn last)
+      const clipList = Array.from(clipBoxesRef.current.values()).reverse();
+      for (const cb of clipList) {
+        const clip = proj.clips.find((c): c is VideoClip => c.id === cb.clipId && c.kind === 'video');
+        if (!clip || clip.isAdjustmentLayer) continue;
+        const rad = (-cb.rotation * Math.PI) / 180;
+        const dx = px - cb.cx;
+        const dy = py - cb.cy;
+        const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+        const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+        let minX = -cb.w / 2;
+        let maxX = cb.w / 2;
+        let minY = -cb.h / 2;
+        let maxY = cb.h / 2;
+        if (clip.cropZoom?.enabled) {
+          minX = -cb.w / 2 + cb.w * Math.max(0, Math.min(0.45, clip.cropZoom.cropLeft || 0));
+          maxX = cb.w / 2 - cb.w * Math.max(0, Math.min(0.45, clip.cropZoom.cropRight || 0));
+          minY = -cb.h / 2 + cb.h * Math.max(0, Math.min(0.45, clip.cropZoom.cropTop || 0));
+          maxY = cb.h / 2 - cb.h * Math.max(0, Math.min(0.45, clip.cropZoom.cropBottom || 0));
+        }
+        if (lx >= minX && lx <= maxX && ly >= minY && ly <= maxY) {
+          hits.push({
+            kind: 'clip',
+            id: cb.clipId,
+            cx: cb.cx,
+            cy: cb.cy,
+            w: cb.w,
+            h: cb.h,
+            rotation: cb.rotation,
+            label: clip.name || 'Clip',
+          });
+        }
+      }
+
+      return hits;
+    },
+    []
+  );
+
   // Pointer handlers for direct canvas manipulation
-  const startMoveClip = (e: React.PointerEvent, clip: VideoClip, box: ClipBox) => {
+  const startMoveClip = (e: React.PointerEvent, clip: VideoClip, box: ClipBox, lazySnapshot = false) => {
     if (isFullscreen && fsZoomRef.current > 1.001) return;
     e.stopPropagation();
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return;
     onSelectClip(clip.id, e.shiftKey);
-    onSelectPopup(null);
-    onSnapshotHistory();
+    if (!e.shiftKey) onSelectPopup(null);
+    const track = projectRef.current.tracks.find((tr) => tr.id === clip.trackId);
+    if (track?.locked) return;
+    if (!lazySnapshot) onSnapshotHistory();
     const localT = Math.max(0, Math.min(getClipDuration(clip), playheadRef.current - clip.start));
     const kf = evaluateClipKeyframes(clip, localT);
     dragRef.current = {
@@ -1968,12 +2424,19 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       rectH: rect.height,
       boxCx: box.cx,
       boxCy: box.cy,
+      hasMoved: !lazySnapshot,
     };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture fails
+    }
   };
 
   const startScaleClip = (e: React.PointerEvent, clip: VideoClip, box: ClipBox) => {
     if (isFullscreen && fsZoomRef.current > 1.001) return;
+    const track = projectRef.current.tracks.find((tr) => tr.id === clip.trackId);
+    if (track?.locked) return;
     e.stopPropagation();
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return;
@@ -1996,17 +2459,22 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       rectH: rect.height,
       boxCx: centerScreenX,
       boxCy: centerScreenY,
+      hasMoved: true,
     };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
   };
 
-  const startMovePopup = (e: React.PointerEvent, popup: PopupItem) => {
+  const startMovePopup = (e: React.PointerEvent, popup: PopupItem, lazySnapshot = false) => {
     if (isFullscreen && fsZoomRef.current > 1.001) return;
     e.stopPropagation();
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return;
     onSelectPopup(popup.id);
-    onSnapshotHistory();
+    if (!lazySnapshot) onSnapshotHistory();
     dragRef.current = {
       mode: 'move-popup',
       id: popup.id,
@@ -2020,8 +2488,63 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       rectH: rect.height,
       boxCx: 0,
       boxCy: 0,
+      hasMoved: !lazySnapshot,
     };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if (isFullscreen && fsZoomRef.current > 1.001) return;
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width < 4 || rect.height < 4) return;
+    e.stopPropagation();
+
+    const px = ((e.clientX - rect.left) / rect.width) * spec.previewWidth;
+    const py = ((e.clientY - rect.top) / rect.height) * spec.previewHeight;
+    const hits = hitTestViewportAll(px, py);
+
+    if (hits.length === 0) {
+      if (onClearSelection) onClearSelection();
+      else onSelectPopup(null);
+      setHoverTarget(null);
+      return;
+    }
+
+    // Alt+Click cycles through overlapping items beneath the cursor
+    let chosen = hits[0];
+    if (e.altKey && hits.length > 1) {
+      const curIdx = hits.findIndex(
+        (h) =>
+          (h.kind === 'popup' && h.id === selectedPopupId) ||
+          (h.kind === 'subtitle' && h.id === selectedSubtitleId) ||
+          (h.kind === 'clip' && selectedClipIds.includes(h.id))
+      );
+      chosen = hits[(curIdx + 1) % hits.length];
+    }
+
+    if (chosen.kind === 'popup') {
+      const popup = projectRef.current.popups.find((p) => p.id === chosen.id);
+      if (popup) startMovePopup(e, popup, true);
+      return;
+    }
+
+    if (chosen.kind === 'subtitle') {
+      if (onSelectSubtitle) onSelectSubtitle(chosen.id);
+      return;
+    }
+
+    const clip = projectRef.current.clips.find(
+      (c): c is VideoClip => c.id === chosen.id && c.kind === 'video'
+    );
+    const box = clipBoxesRef.current.get(chosen.id);
+    if (clip && box) {
+      startMoveClip(e, clip, box, true);
+    }
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
@@ -2036,7 +2559,51 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
     }
 
     const drag = dragRef.current;
-    if (!drag) return;
+    if (!drag) {
+      if (isFullscreen && fsZoomRef.current > 1.001) {
+        if (hoverTarget) setHoverTarget(null);
+        return;
+      }
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (rect && rect.width > 4 && rect.height > 4) {
+        const inside =
+          e.clientX >= rect.left &&
+          e.clientX <= rect.right &&
+          e.clientY >= rect.top &&
+          e.clientY <= rect.bottom;
+        if (!inside) {
+          if (hoverTarget) setHoverTarget(null);
+        } else {
+          const px = ((e.clientX - rect.left) / rect.width) * spec.previewWidth;
+          const py = ((e.clientY - rect.top) / rect.height) * spec.previewHeight;
+          const top = hitTestViewportAll(px, py)[0] ?? null;
+          setHoverTarget((prev) => {
+            if (!top && !prev) return null;
+            if (
+              top &&
+              prev &&
+              top.kind === prev.kind &&
+              top.id === prev.id &&
+              Math.abs(top.cx - prev.cx) < 0.5 &&
+              Math.abs(top.cy - prev.cy) < 0.5 &&
+              Math.abs(top.w - prev.w) < 0.5 &&
+              Math.abs(top.h - prev.h) < 0.5
+            ) {
+              return prev;
+            }
+            return top;
+          });
+        }
+      }
+      return;
+    }
+
+    if (!drag.hasMoved) {
+      const moveDist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+      if (moveDist < 3) return;
+      drag.hasMoved = true;
+      onSnapshotHistory();
+    }
 
     if (drag.mode === 'move-clip' || drag.mode === 'move-popup') {
       const dxPct = ((e.clientX - drag.startX) / drag.rectW) * 100;
@@ -2073,7 +2640,8 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       }
     } else if (drag.mode === 'scale-clip') {
       const dist = Math.max(8, Math.hypot(e.clientX - drag.boxCx, e.clientY - drag.boxCy));
-      const nextScale = Math.round(Math.max(0.1, Math.min(3.0, drag.initScale * (dist / drag.initDist))) * 100) / 100;
+      const maxHandleScale = Math.max(4.0, drag.initScale || 1);
+      const nextScale = Math.round(Math.max(0.05, Math.min(maxHandleScale, drag.initScale * (dist / drag.initDist))) * 100) / 100;
       const clip = projectRef.current.clips.find(
         (c): c is VideoClip => c.id === drag.id && c.kind === 'video'
       );
@@ -2108,8 +2676,17 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
     if (!p) return null;
     const t = playheadRef.current;
     if (t < p.start || t > p.end) return null;
-    return p;
-  }, [selectedPopupId, project.popups, playheadRef, renderVersion]);
+    const box = activePopupBoxes.find((b) => b.id === p.id) ?? null;
+    return { popup: p, box };
+  }, [selectedPopupId, project.popups, playheadRef, renderVersion, activePopupBoxes]);
+
+  const showHoverHighlight = useMemo(() => {
+    if (!hoverTarget || (isFullscreen && fsZoom > 1.001)) return false;
+    if (hoverTarget.kind === 'clip' && selectedClipIds.includes(hoverTarget.id)) return false;
+    if (hoverTarget.kind === 'popup' && selectedPopupId === hoverTarget.id) return false;
+    if (hoverTarget.kind === 'subtitle' && selectedSubtitleId === hoverTarget.id) return false;
+    return true;
+  }, [hoverTarget, isFullscreen, fsZoom, selectedClipIds, selectedPopupId, selectedSubtitleId]);
 
   const hasAnyClips = project.clips.length > 0 || project.popups.length > 0 || project.subtitles.items.length > 0;
 
@@ -2136,9 +2713,13 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           const isCachedProxy = asset.proxyStatus === 'ready';
           const baseProxyUrl = asset.previewUrl || `/api/media/proxy/${asset.serverFile}`;
           const proxyStart = isCachedProxy ? 0 : (proxyStartByClip[clip.id] ?? 0);
-          const videoSrc = useProxy
+          const diskVideoSrc = useProxy
             ? (!isCachedProxy && proxyStart > 0.5 ? `${baseProxyUrl}?start=${proxyStart.toFixed(2)}` : baseProxyUrl)
             : asset.url;
+          const canUseRam = mediaCacheMode === 'ram' && (!useProxy || isCachedProxy);
+          const ramKey = `${asset.id}::${isCachedProxy ? 'proxy' : 'orig'}`;
+          const ramUrl = canUseRam && ramVersion >= 0 ? ramClipCache.getCachedUrl(ramKey, diskVideoSrc) : null;
+          const videoSrc = ramUrl || diskVideoSrc;
           return (
             <video
               key={`${clip.id}_${useProxy ? (isCachedProxy ? 'px_cached' : `px_${proxyStart}`) : 'orig'}`}
@@ -2150,10 +2731,10 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
               muted
               preload="auto"
               playsInline
+              onLoadStart={() => renderFrameRef.current?.()}
               onLoadedMetadata={(e) => {
                 const vid = e.currentTarget;
                 const liveStream = !isCachedProxy && isLiveProxyStream(vid, useProxy);
-                const pending = pendingSeekRef.current.get(clip.id);
                 const t = playheadRef.current;
                 const dur = getClipDuration(clip);
                 const speed = clampClipSpeed(clip.speed || 1);
@@ -2161,9 +2742,14 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
                   t >= clip.start && t < clip.start + dur
                     ? Math.max(clip.trimStart, Math.min(clip.trimEnd, clip.trimStart + (t - clip.start) * speed))
                     : Math.max(0.02, clip.trimStart);
-                const desired = pending ? pending.target : Math.max(0, activeTarget - (liveStream ? proxyStart : 0));
+                const queued = queuedSeekRef.current.get(clip.id);
+                const pending = pendingSeekRef.current.get(clip.id);
+                const desired =
+                  queued ??
+                  (pending ? pending.target : Math.max(0, activeTarget - (liveStream ? proxyStart : 0)));
                 if (!liveStream && isMediaSeekableAt(vid, desired) && Math.abs(vid.currentTime - desired) > 0.04) {
                   try {
+                    queuedSeekRef.current.delete(clip.id);
                     vid.currentTime = desired;
                   } catch {
                     // ignore
@@ -2173,20 +2759,43 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
               }}
               onLoadedData={() => renderFrameRef.current?.()}
               onCanPlay={() => renderFrameRef.current?.()}
+              onProgress={() => {
+                if (!isPlayingRef.current && queuedSeekRef.current.has(clip.id)) {
+                  renderFrameRef.current?.();
+                }
+              }}
+              onSeeking={() => renderFrameRef.current?.()}
+              onWaiting={() => renderFrameRef.current?.()}
+              onPlaying={() => renderFrameRef.current?.()}
               onSeeked={(e) => {
                 const vid = e.currentTarget;
                 const liveStream = !isCachedProxy && isLiveProxyStream(vid, useProxy);
+                const t = playheadRef.current;
+                const dur = getClipDuration(clip);
+                const speed = clampClipSpeed(clip.speed || 1);
+                const inActive = t >= clip.start && t < clip.start + dur;
+                // Always prefer the live target computed from playheadRef when paused so rapid scrubbing
+                // NEVER stops on an outdated intermediate frame!
+                const liveTarget = inActive
+                  ? Math.max(0, Math.min(clip.trimEnd, Math.max(clip.trimStart, clip.trimStart + (t - clip.start) * speed)) - (liveStream ? proxyStart : 0))
+                  : null;
+                const queued = queuedSeekRef.current.get(clip.id);
                 const pending = pendingSeekRef.current.get(clip.id);
-                if (pending) {
-                  if (!liveStream && Math.abs(vid.currentTime - pending.target) > 0.14 && isMediaSeekableAt(vid, pending.target)) {
-                    try {
-                      vid.currentTime = pending.target;
-                    } catch {
-                      pendingSeekRef.current.delete(clip.id);
-                    }
-                  } else {
+                const desired = !isPlayingRef.current && liveTarget !== null ? liveTarget : (queued ?? pending?.target ?? null);
+
+                if (!liveStream && desired !== null && Math.abs(vid.currentTime - desired) > 0.06 && isMediaSeekableAt(vid, desired)) {
+                  try {
+                    queuedSeekRef.current.delete(clip.id);
+                    pendingSeekRef.current.set(clip.id, { target: desired, issuedAt: performance.now(), retries: (pending?.retries ?? 0) + 1 });
+                    lastSeekTimeRef.current.set(clip.id, performance.now());
+                    vid.currentTime = desired;
+                  } catch {
                     pendingSeekRef.current.delete(clip.id);
+                    queuedSeekRef.current.delete(clip.id);
                   }
+                } else {
+                  pendingSeekRef.current.delete(clip.id);
+                  queuedSeekRef.current.delete(clip.id);
                 }
                 renderFrameRef.current?.();
               }}
@@ -2205,6 +2814,10 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         {audioClips.map((clip) => {
           const asset = mediaMap.get(clip.mediaId);
           if (!asset) return null;
+          const ramAudioUrl =
+            mediaCacheMode === 'ram' && ramVersion >= 0
+              ? ramClipCache.getCachedUrl(`${asset.id}::audio`, asset.url)
+              : null;
           return (
             <audio
               key={clip.id}
@@ -2212,7 +2825,7 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
                 if (el) audioElsRef.current.set(clip.id, el);
                 else audioElsRef.current.delete(clip.id);
               }}
-              src={asset.url}
+              src={ramAudioUrl || asset.url}
               preload="auto"
               onLoadedMetadata={(e) => {
                 const aud = e.currentTarget;
@@ -2265,15 +2878,14 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           transformOrigin: 'center center',
           transition: isPanning ? 'none' : 'transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1)',
         }}
-        onClick={() => {
-          if (!isFsZoomed) onSelectPopup(null);
-        }}
+        onPointerDown={handleStagePointerDown}
+        onPointerLeave={() => setHoverTarget(null)}
       >
         <canvas
           ref={canvasRef}
           width={Math.max(160, Math.round(spec.previewWidth * previewQuality))}
           height={Math.max(90, Math.round(spec.previewHeight * previewQuality))}
-          className="block h-full w-full"
+          className={`block h-full w-full ${!isFsZoomed && hoverTarget ? 'cursor-pointer' : ''}`}
         />
 
         {/* Empty hint when timeline has no media yet */}
@@ -2309,10 +2921,28 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           <div className="pointer-events-none absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 bg-rose-400/80 shadow-[0_0_10px_rgba(244,63,94,0.75)]" />
         )}
 
+        {/* Subtle hover outline for any unselected clip, pop-up, or subtitle beneath cursor */}
+        {showHoverHighlight && hoverTarget && (
+          <div
+            className="pointer-events-none absolute border border-dashed border-sky-300/75 shadow-[0_0_0_1px_rgba(0,0,0,0.35)]"
+            style={{
+              left: `${(hoverTarget.cx / spec.previewWidth) * 100}%`,
+              top: `${(hoverTarget.cy / spec.previewHeight) * 100}%`,
+              width: `${(hoverTarget.w / spec.previewWidth) * 100}%`,
+              height: `${(hoverTarget.h / spec.previewHeight) * 100}%`,
+              transform: `translate(-50%, -50%) rotate(${hoverTarget.rotation}deg)`,
+            }}
+          >
+            <span className="absolute -top-5 left-0 max-w-[160px] truncate rounded bg-sky-500/90 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow">
+              {hoverTarget.label}
+            </span>
+          </div>
+        )}
+
         {/* Direct manipulation bounding box & 4 corner scale handles */}
         {selectedVideoBox && !isFsZoomed && (
           <div
-            className="absolute cursor-move rounded-md border border-rose-400/80 shadow-[0_0_0_1px_rgba(0,0,0,0.45)]"
+            className="absolute cursor-move rounded-md border border-rose-400/85 shadow-[0_0_0_1px_rgba(0,0,0,0.45)]"
             style={{
               left: `${(selectedVideoBox.box.cx / spec.previewWidth) * 100}%`,
               top: `${(selectedVideoBox.box.cy / spec.previewHeight) * 100}%`,
@@ -2320,7 +2950,11 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
               height: `${(selectedVideoBox.box.h / spec.previewHeight) * 100}%`,
               transform: `translate(-50%, -50%) rotate(${selectedVideoBox.box.rotation}deg)`,
             }}
-            onPointerDown={(e) => startMoveClip(e, selectedVideoBox.clip, selectedVideoBox.box)}
+            onPointerDown={(e) => {
+              // If Alt is held, let stage hit-test cycle to overlapping items underneath
+              if (e.altKey) return;
+              startMoveClip(e, selectedVideoBox.clip, selectedVideoBox.box, true);
+            }}
           >
             {(['tl', 'tr', 'bl', 'br'] as const).map((corner) => (
               <div
@@ -2340,18 +2974,55 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
           </div>
         )}
 
-        {/* Direct drag handle for active selected popup */}
+        {/* Direct selection & drag frame for active selected popup (uses exact measured bounds) */}
         {activeSelectedPopup && !isFsZoomed && (
           <div
-            className={`absolute min-w-[140px] -translate-x-1/2 -translate-y-1/2 cursor-move rounded-lg border border-rose-400/80 bg-rose-500/10 ${
-              activeSelectedPopup.subtitle ? 'h-16 px-4' : 'h-11 px-3'
-            }`}
-            style={{
-              left: `${activeSelectedPopup.xPct}%`,
-              top: `${activeSelectedPopup.yPct}%`,
+            className="absolute -translate-x-1/2 -translate-y-1/2 cursor-move rounded-lg border border-rose-400/85 bg-rose-500/10 shadow-[0_0_0_1px_rgba(0,0,0,0.4)]"
+            style={
+              activeSelectedPopup.box
+                ? {
+                    left: `${(activeSelectedPopup.box.cx / spec.previewWidth) * 100}%`,
+                    top: `${(activeSelectedPopup.box.cy / spec.previewHeight) * 100}%`,
+                    width: `${(activeSelectedPopup.box.w / spec.previewWidth) * 100}%`,
+                    height: `${(activeSelectedPopup.box.h / spec.previewHeight) * 100}%`,
+                  }
+                : {
+                    left: `${activeSelectedPopup.popup.xPct}%`,
+                    top: `${activeSelectedPopup.popup.yPct}%`,
+                    minWidth: 140,
+                    height: activeSelectedPopup.popup.subtitle ? 64 : 44,
+                  }
+            }
+            onPointerDown={(e) => {
+              if (e.altKey) return;
+              startMovePopup(e, activeSelectedPopup.popup, true);
             }}
-            onPointerDown={(e) => startMovePopup(e, activeSelectedPopup)}
           />
+        )}
+
+        {/* Active selection highlight for visible subtitle */}
+        {activeSubtitleBox && selectedSubtitleId === activeSubtitleBox.id && !isFsZoomed && (
+          <div
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-md border border-amber-400/90 bg-amber-400/10 shadow-[0_0_0_1px_rgba(0,0,0,0.4)]"
+            style={{
+              left: `${(activeSubtitleBox.cx / spec.previewWidth) * 100}%`,
+              top: `${(activeSubtitleBox.cy / spec.previewHeight) * 100}%`,
+              width: `${(activeSubtitleBox.w / spec.previewWidth) * 100}%`,
+              height: `${(activeSubtitleBox.h / spec.previewHeight) * 100}%`,
+            }}
+          />
+        )}
+
+        {/* Non-blocking subtle loading pill while seeking, decoding, buffering, reloading proxy, or caching to RAM */}
+        {(previewLoadingLabel || (mediaCacheMode === 'ram' && ramStats.loadingCount > 0)) && hasAnyClips && (
+          <div className="pointer-events-none absolute bottom-3 right-3 z-20 flex items-center gap-1.5 rounded-lg border border-white/10 bg-black/75 px-2.5 py-1 text-[10px] font-semibold text-zinc-100 shadow-lg backdrop-blur-md">
+            <Loader2 className="h-3 w-3 animate-spin text-[var(--qc-accent)]" />
+            <span>
+              {previewLoadingLabel
+                ? previewLoadingLabel
+                : `Clip in RAM… ${ramStats.loadingPct}%`}
+            </span>
+          </div>
         )}
       </div>
 

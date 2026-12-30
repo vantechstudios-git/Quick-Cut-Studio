@@ -254,6 +254,8 @@ export default function App() {
   const [capabilities, setCapabilities] = useState<EncoderAvailability | null>(null);
   const [uploads, setUploads] = useState<ActiveUpload[]>([]);
   const [isGeneratingDemo, setIsGeneratingDemo] = useState(false);
+  const [isCheckingAvailability, setIsCheckingAvailability] = useState(false);
+  const [relinkingMediaId, setRelinkingMediaId] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [toast, setToast] = useState<{ msg: string; kind: 'info' | 'error' } | null>(null);
 
@@ -270,6 +272,13 @@ export default function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [luts, setLuts] = useState<LutRef[]>([]);
   const [proBusy, setProBusy] = useState(false);
+  const [proTask, setProTask] = useState<{
+    kind: 'freeze' | 'reverse' | 'stabilize';
+    clipId: string;
+    label: string;
+    startedAt: number;
+  } | null>(null);
+  const [proElapsedSec, setProElapsedSec] = useState(0);
   const shuttleRateRef = useRef(1);
 
   const [pxPerSec, setPxPerSec] = useState(() => settings.workflow.defaultPxPerSec);
@@ -299,7 +308,7 @@ export default function App() {
   >([]);
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [saveAsName, setSaveAsName] = useState('');
-  const [saveAsMode, setSaveAsMode] = useState<'archive' | 'refs'>('archive');
+  const [saveAsMode, setSaveAsMode] = useState<'archive' | 'refs'>('refs');
   const [newProjectConfirmOpen, setNewProjectConfirmOpen] = useState(false);
   const [externalImportOpen, setExternalImportOpen] = useState(false);
   const [reportViewOnly, setReportViewOnly] = useState(false);
@@ -390,6 +399,20 @@ export default function App() {
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, [isDesktop]);
+
+  // Live elapsed timer for running pro clip jobs (Reverse, Freeze Frame, Stabilize)
+  useEffect(() => {
+    if (!proTask) {
+      setProElapsedSec(0);
+      return;
+    }
+    const update = () => {
+      setProElapsedSec(Math.max(0, Math.floor((Date.now() - proTask.startedAt) / 1000)));
+    };
+    update();
+    const timer = window.setInterval(update, 500);
+    return () => window.clearInterval(timer);
+  }, [proTask]);
 
   // Close save, load, studio & properties menus on outside click
   useEffect(() => {
@@ -1190,10 +1213,11 @@ export default function App() {
         { id: upId, filename: label, pct: 25, chunkIndex: 1, totalChunks: 1 },
       ]);
       try {
+        const importMode = settings.workflow.mediaImportMode ?? 'reference';
         const res = await fetch('/api/media/import-paths', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ paths }),
+          body: JSON.stringify({ paths, mode: importMode }),
         });
         const data = (await res.json()) as { assets?: MediaAsset[]; errors?: string[]; error?: string };
         if (!res.ok) {
@@ -1216,8 +1240,27 @@ export default function App() {
         showToast(msg, 'error');
       }
     },
-    [registerImportedAsset, showToast]
+    [registerImportedAsset, settings.workflow.mediaImportMode, showToast]
   );
+
+  const handlePickLocalFiles = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/media/pick-files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ multiple: true }),
+      });
+      if (!res.ok) return false;
+      const data = (await res.json()) as { supported?: boolean; paths?: string[] };
+      if (!data.supported) return false;
+      if (Array.isArray(data.paths) && data.paths.length > 0) {
+        await handlePathsSelected(data.paths);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, [handlePathsSelected]);
 
   // Global OS external file drop handler: prevents accidental browser navigation and supports dropping files anywhere
   const handleFilesSelectedRef = useRef(handleFilesSelected);
@@ -2375,15 +2418,23 @@ export default function App() {
     [showToast]
   );
 
-  const handleCheckAvailability = useCallback(async () => {
-    const mediaList = projectRef.current.media;
+  const handleCheckAvailability = useCallback(async (opts?: { silentIfOk?: boolean; mediaOverride?: MediaAsset[] }) => {
+    const mediaList = opts?.mediaOverride ?? projectRef.current.media;
     if (mediaList.length === 0) return;
+    setIsCheckingAvailability(true);
     try {
+      const sourcePaths: Record<string, string> = {};
+      for (const m of mediaList) {
+        if (m.serverFile && m.sourcePath) {
+          sourcePaths[m.serverFile] = m.sourcePath;
+        }
+      }
       const res = await fetch('/api/media/check-availability', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           serverFiles: mediaList.map((m) => m.serverFile).filter(Boolean),
+          sourcePaths,
         }),
       });
       if (!res.ok) return;
@@ -2400,16 +2451,19 @@ export default function App() {
       }));
       if (missingCount > 0) {
         showToast(`${missingCount} Mediendatei(en) fehlen – bitte neu verknüpfen.`, 'error');
-      } else {
+      } else if (!opts?.silentIfOk) {
         showToast('Alle Mediendateien sind verfügbar.');
       }
     } catch {
       // silent
+    } finally {
+      setIsCheckingAvailability(false);
     }
   }, [showToast]);
 
   const handleRelinkMedia = useCallback(
     async (asset: MediaAsset, file: File) => {
+      setRelinkingMediaId(asset.id);
       try {
         showToast(`Verknüpfe „${asset.name}“ neu…`);
         const uploaded = await uploadFileInChunks(file, () => {});
@@ -2429,6 +2483,8 @@ export default function App() {
                   size: uploaded.size || m.size,
                   hasAudio: uploaded.hasAudio,
                   offline: false,
+                  isLinked: false,
+                  sourcePath: undefined,
                 }
               : m
           ),
@@ -2437,6 +2493,8 @@ export default function App() {
         showToast(`„${asset.name}“ erfolgreich neu verknüpft.`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Neuverknüpfung fehlgeschlagen.', 'error');
+      } finally {
+        setRelinkingMediaId(null);
       }
     },
     [showToast]
@@ -2533,6 +2591,12 @@ export default function App() {
       const relT = Math.max(0, Math.min(getClipDuration(clip), playheadRef.current - clip.start));
       const sourceTime = clip.trimStart + relT * (clip.speed || 1);
       setProBusy(true);
+      setProTask({
+        kind: 'freeze',
+        clipId: clip.id,
+        label: `Standbild wird aus „${clip.name}“ erstellt…`,
+        startedAt: Date.now(),
+      });
       try {
         const res = await fetch('/api/media/freeze-frame', {
           method: 'POST',
@@ -2562,6 +2626,7 @@ export default function App() {
         showToast(err instanceof Error ? err.message : 'Standbild fehlgeschlagen.', 'error');
       } finally {
         setProBusy(false);
+        setProTask(null);
       }
     },
     [handleUnifiedSelect, showToast, snapshotHistory]
@@ -2574,7 +2639,12 @@ export default function App() {
       const asset = projectRef.current.media.find((m) => m.id === clip.mediaId);
       if (!asset?.serverFile) return;
       setProBusy(true);
-      showToast('Berechne Rückwärts-Video mit FFmpeg…');
+      setProTask({
+        kind: 'reverse',
+        clipId: clip.id,
+        label: `Rückwärts-Video wird für „${clip.name}“ berechnet…`,
+        startedAt: Date.now(),
+      });
       try {
         const res = await fetch(`/api/media/${encodeURIComponent(asset.serverFile)}/reverse`, {
           method: 'POST',
@@ -2610,6 +2680,7 @@ export default function App() {
         showToast(err instanceof Error ? err.message : 'Reverse fehlgeschlagen.', 'error');
       } finally {
         setProBusy(false);
+        setProTask(null);
       }
     },
     [showToast, snapshotHistory]
@@ -2622,7 +2693,12 @@ export default function App() {
       const asset = projectRef.current.media.find((m) => m.id === clip.mediaId);
       if (!asset?.serverFile) return;
       setProBusy(true);
-      showToast('Stabilisiere Video (kann einen Moment dauern)…');
+      setProTask({
+        kind: 'stabilize',
+        clipId: clip.id,
+        label: `Video „${clip.name}“ wird stabilisiert…`,
+        startedAt: Date.now(),
+      });
       try {
         const res = await fetch(`/api/media/${encodeURIComponent(asset.serverFile)}/stabilize`, {
           method: 'POST',
@@ -2648,6 +2724,7 @@ export default function App() {
         showToast(err instanceof Error ? err.message : 'Stabilisierung fehlgeschlagen.', 'error');
       } finally {
         setProBusy(false);
+        setProTask(null);
       }
     },
     [showToast, snapshotHistory]
@@ -3319,6 +3396,7 @@ export default function App() {
         setLoadMenuOpen(false);
         seekTo(0);
         void reconcileProxies(data.project);
+        void handleCheckAvailability({ silentIfOk: true, mediaOverride: data.project.media });
         showToast(`Projekt „${data.project.name || slug}“ geladen.`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Laden fehlgeschlagen.', 'error');
@@ -3326,7 +3404,7 @@ export default function App() {
         setIsImportingArchive(false);
       }
     },
-    [reconcileProxies, seekTo, showToast, snapshotHistory]
+    [handleCheckAvailability, reconcileProxies, seekTo, showToast, snapshotHistory]
   );
 
   const handleDeleteLibraryProject = useCallback(
@@ -3348,7 +3426,7 @@ export default function App() {
   // Compact .qcs project archive save (with media OR reference-only) / open / local snapshot
   const handleSaveProjectArchive = useCallback(
     async (opts?: { referenceOnly?: boolean; customName?: string; usePicker?: boolean }) => {
-      const referenceOnly = Boolean(opts?.referenceOnly);
+      const referenceOnly = opts?.referenceOnly ?? true;
       const effectiveName = (opts?.customName ?? projectRef.current.name).trim() || 'projekt';
       setIsArchivingProject(true);
       try {
@@ -3459,6 +3537,7 @@ export default function App() {
         setLoadMenuOpen(false);
         seekTo(0);
         void reconcileProxies(loaded);
+        void handleCheckAvailability({ silentIfOk: true, mediaOverride: loaded.media });
         showToast(`Projekt „${loaded.name || file.name}“ geladen.`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Laden fehlgeschlagen.', 'error');
@@ -3466,7 +3545,7 @@ export default function App() {
         setIsImportingArchive(false);
       }
     },
-    [reconcileProxies, seekTo, showToast, snapshotHistory]
+    [handleCheckAvailability, reconcileProxies, seekTo, showToast, snapshotHistory]
   );
 
   const handleSaveProjectJsonOnly = useCallback(() => {
@@ -4330,6 +4409,16 @@ export default function App() {
                   <button
                     type="button"
                     disabled={isArchivingProject}
+                    onClick={() => void handleSaveProjectArchive({ referenceOnly: true })}
+                    className="studio-btn flex items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-semibold disabled:opacity-50 cursor-pointer"
+                    title="Sehr kleine Datei – nur Videoreferenzen ohne eingebettete Medien (Standard)"
+                  >
+                    <FileJson className="h-3 w-3 text-emerald-300" />
+                    Nur Referenzen
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isArchivingProject}
                     onClick={() => void handleSaveProjectArchive({ referenceOnly: false })}
                     className="studio-btn flex items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-semibold disabled:opacity-50 cursor-pointer"
                     title="Komplettes Archiv inkl. Videodateien herunterladen"
@@ -4340,16 +4429,6 @@ export default function App() {
                       <Download className="h-3 w-3 text-zinc-300" />
                     )}
                     .qcs inkl. Medien
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isArchivingProject}
-                    onClick={() => void handleSaveProjectArchive({ referenceOnly: true })}
-                    className="studio-btn flex items-center justify-center gap-1 rounded-xl px-2 py-1.5 text-[10px] font-semibold disabled:opacity-50 cursor-pointer"
-                    title="Sehr kleine Datei – nur Videoreferenzen ohne eingebettete Medien"
-                  >
-                    <FileJson className="h-3 w-3 text-emerald-300" />
-                    Nur Referenzen
                   </button>
                 </div>
 
@@ -4502,9 +4581,9 @@ export default function App() {
                 >
                   <FileArchive className="h-3.5 w-3.5 shrink-0 text-amber-300" />
                   <div className="min-w-0">
-                    <div>Filmora / Camtasia importieren…</div>
+                    <div>Projekt importieren…</div>
                     <div className="text-[9px] font-normal text-zinc-500">
-                      .tscproj, .camproj, .wfp, .wfpbundle
+                      .mlt, .tscproj, .camproj, .wfp
                     </div>
                   </div>
                 </button>
@@ -4963,6 +5042,31 @@ export default function App() {
     </header>
   );
 
+  const mediaUsageCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const c of project.clips) {
+      if (!c.mediaId) continue;
+      counts[c.mediaId] = (counts[c.mediaId] ?? 0) + 1;
+    }
+    return counts;
+  }, [project.clips]);
+
+  const handleSelectClipsForMedia = useCallback(
+    (asset: MediaAsset) => {
+      const clipIds = projectRef.current.clips
+        .filter((c) => c.mediaId === asset.id)
+        .map((c) => c.id);
+      if (clipIds.length === 0) return;
+      handleUnifiedSelect({ clipIds, popupIds: [], subtitleIds: [] });
+      showToast(
+        clipIds.length === 1
+          ? `1 Clip mit „${asset.name}“ markiert`
+          : `${clipIds.length} Clips mit „${asset.name}“ markiert`
+      );
+    },
+    [handleUnifiedSelect, showToast]
+  );
+
   const renderPanel = (key: PanelKey) => {
     if (key === 'media') {
       return (
@@ -4980,6 +5084,8 @@ export default function App() {
             onTabChange={setMediaBinTab}
             onFilesSelected={handleFilesSelected}
             onPathsSelected={(paths) => void handlePathsSelected(paths)}
+            mediaImportMode={settings.workflow.mediaImportMode}
+            onPickLocalFiles={handlePickLocalFiles}
             onAddMediaToTimeline={(asset) => addMediaToTimeline(asset)}
             onDeleteMedia={deleteMedia}
             onGenerateDemo={handleGenerateDemo}
@@ -4997,6 +5103,10 @@ export default function App() {
             onAddAdjustmentLayer={handleAddAdjustmentLayer}
             onRelinkMedia={(asset, file) => void handleRelinkMedia(asset, file)}
             onCheckAvailability={() => void handleCheckAvailability()}
+            isCheckingAvailability={isCheckingAvailability}
+            relinkingMediaId={relinkingMediaId}
+            mediaUsageCounts={mediaUsageCounts}
+            onSelectClipsForMedia={handleSelectClipsForMedia}
           />
         </div>
       );
@@ -5084,6 +5194,7 @@ export default function App() {
             customEffects={allEffects}
             luts={luts}
             proBusy={proBusy}
+            proTask={proTask}
             onUploadLut={(f) => void handleUploadLut(f)}
             onFreezeFrame={(id) => void handleFreezeFrame(id)}
             onReverseClip={(id) => void handleReverseClip(id)}
@@ -5110,8 +5221,35 @@ export default function App() {
             isPlaying={isPlaying}
             selectedClipIds={selectedClipIds}
             selectedPopupId={selectedPopupId}
+            selectedSubtitleId={selectedSubtitleId}
             onSelectClip={selectClip}
-            onSelectPopup={setSelectedPopupId}
+            onSelectPopup={(id) => {
+              setSelectedPopupId(id);
+              setSelectedPopupIds(id ? [id] : []);
+              if (id) {
+                setSelectedClipIds([]);
+                setSelectedSubtitleId(null);
+                setSelectedSubtitleIds([]);
+                setInspectorTab('popups');
+              }
+            }}
+            onSelectSubtitle={(id) => {
+              setSelectedSubtitleId(id);
+              setSelectedSubtitleIds(id ? [id] : []);
+              if (id) {
+                setSelectedClipIds([]);
+                setSelectedPopupId(null);
+                setSelectedPopupIds([]);
+                setInspectorTab('subtitles');
+              }
+            }}
+            onClearSelection={() => {
+              setSelectedClipIds([]);
+              setSelectedPopupId(null);
+              setSelectedPopupIds([]);
+              setSelectedSubtitleId(null);
+              setSelectedSubtitleIds([]);
+            }}
             onUpdateClip={updateClip}
             onUpdatePopup={(id, patch, rec) => {
               if (rec) snapshotHistory();
@@ -5128,6 +5266,10 @@ export default function App() {
             seekVersion={seekVersion}
             renderEngine={settings.workflow.renderEngine}
             previewQuality={previewQuality}
+            mediaCacheMode={settings.workflow.mediaCacheMode}
+            ramCacheAutoLimit={settings.workflow.ramCacheAutoLimit}
+            ramCacheMaxMb={settings.workflow.ramCacheMaxMb}
+            systemMemory={capabilities?.systemMemory}
             isFullscreen={isPreviewFullscreen}
             onToggleFullscreen={togglePreviewFullscreen}
             customEffects={allEffects}
@@ -5635,6 +5777,7 @@ export default function App() {
         onFreezeFrame={(id) => void handleFreezeFrame(id)}
         onReverseClip={(id) => void handleReverseClip(id)}
         onStabilizeClip={(id) => void handleStabilizeClip(id)}
+        proTask={proTask}
         onOpenAutoCut={() => setAutoCutOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onUndo={undo}
@@ -5985,6 +6128,16 @@ export default function App() {
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
+                    onClick={() => setSaveAsMode('refs')}
+                    className={`rounded-xl px-3 py-2.5 text-left text-[11px] cursor-pointer ${
+                      saveAsMode === 'refs' ? 'studio-btn-active' : 'studio-btn'
+                    }`}
+                  >
+                    <div className="font-semibold">Nur Referenzen</div>
+                    <div className="text-[9.5px] opacity-75">Standard · sehr klein</div>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setSaveAsMode('archive')}
                     className={`rounded-xl px-3 py-2.5 text-left text-[11px] cursor-pointer ${
                       saveAsMode === 'archive' ? 'studio-btn-active' : 'studio-btn'
@@ -5992,16 +6145,6 @@ export default function App() {
                   >
                     <div className="font-semibold">Mit Medien (.qcs)</div>
                     <div className="text-[9.5px] opacity-75">Portabel, größere Datei</div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSaveAsMode('refs')}
-                    className={`rounded-xl px-3 py-2.5 text-left text-[11px] cursor-pointer ${
-                      saveAsMode === 'refs' ? 'studio-btn-active' : 'studio-btn'
-                    }`}
-                  >
-                    <div className="font-semibold">Nur Referenzen</div>
-                    <div className="text-[9.5px] opacity-75">Sehr klein, ohne Videos</div>
                   </button>
                 </div>
               </div>
@@ -6092,6 +6235,33 @@ export default function App() {
         )}
 
         {/* Soft Floating Toast */}
+        {proTask && (
+          <div
+            className={`studio-popover fixed z-50 w-72 space-y-2 rounded-xl px-3.5 py-2.5 shadow-2xl ${
+              !settingsOpen && studioMode === 'cut'
+                ? toast
+                  ? 'bottom-28 right-4'
+                  : 'bottom-16 right-4'
+                : toast
+                  ? 'bottom-16 right-5'
+                  : 'bottom-5 right-5'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-zinc-100">
+              <span className="flex min-w-0 items-center gap-2">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--qc-accent)]" />
+                <span className="truncate">{proTask.label}</span>
+              </span>
+              <span className="shrink-0 font-mono text-[10px] tabular-nums text-zinc-400">
+                {proElapsedSec}s
+              </span>
+            </div>
+            <div className="studio-well h-1.5 w-full overflow-hidden rounded-full">
+              <div className="qc-progress-indeterminate h-full rounded-full bg-gradient-to-r from-sky-400 via-[var(--qc-accent)] to-amber-300" />
+            </div>
+          </div>
+        )}
+
         {toast && (
           <div
             className={`studio-popover fixed z-50 rounded-xl px-4 py-2.5 text-xs font-medium ${

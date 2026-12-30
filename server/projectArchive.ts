@@ -7,7 +7,9 @@ import {
   ALLOWED_MEDIA_EXTENSIONS,
   MEDIA_DIR,
   PROXY_DIR,
+  registerLinkedMedia,
   resolveInside,
+  resolveMediaFilePath,
   THUMBS_DIR,
 } from './ffmpegUtils';
 
@@ -44,6 +46,9 @@ export function sanitizeProjectSlug(name: string): string {
 export function relinkProjectProxies(project: ProjectState): ProjectState {
   const nextMedia = project.media.map((asset) => {
     if (!asset.serverFile) return asset;
+    if (asset.isLinked && asset.sourcePath && fs.existsSync(asset.sourcePath)) {
+      registerLinkedMedia(asset.serverFile, asset.sourcePath);
+    }
     const url = `/api/media/${asset.serverFile}`;
     const nextAsset: MediaAsset = { ...asset, url };
 
@@ -135,7 +140,7 @@ export async function streamProjectArchive(
 
   if (!referenceOnly) {
     for (const asset of selectedAssets) {
-      const mediaPath = resolveInside(MEDIA_DIR, asset.serverFile);
+      const mediaPath = resolveMediaFilePath(asset.serverFile);
       if (!mediaPath || !fs.existsSync(mediaPath)) continue;
       const stat = fs.statSync(mediaPath);
       if (!stat.isFile()) continue;

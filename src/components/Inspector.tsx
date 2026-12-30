@@ -9,6 +9,7 @@ import {
   EyeOff,
   Film,
   Layers,
+  Loader2,
   Magnet,
   Music,
   Plus,
@@ -50,6 +51,7 @@ import type {
   ClipBlendMode,
   ClipKeyframe,
   ClipMaskSettings,
+  ClipShadowSettings,
   ColorWheelValues,
   CustomEffectDef,
   KeyframeEasing,
@@ -70,7 +72,9 @@ import type {
 } from '../types';
 import {
   CHROMA_PRESET_COLORS,
+  CLIP_SHADOW_PRESETS,
   DEFAULT_CHROMA_KEY,
+  DEFAULT_CLIP_SHADOW,
   DEFAULT_PRO_GRADE,
 } from '../studioLibrary';
 import { ColorWheel } from './ColorWheel';
@@ -124,6 +128,7 @@ interface InspectorProps {
   customEffects?: CustomEffectDef[];
   luts?: LutRef[];
   proBusy?: boolean;
+  proTask?: { kind: 'freeze' | 'reverse' | 'stabilize'; clipId: string; label: string } | null;
   onUploadLut?: (file: File) => void;
   onFreezeFrame?: (clipId: string) => void;
   onReverseClip?: (clipId: string) => void;
@@ -167,17 +172,26 @@ function hexToWheel(hex: string, prevMaster: number): ColorWheelValues {
   };
 }
 
-const KF_PROPS: Array<{ id: KeyframeProperty; label: string; unit: string; min: number; max: number; step: number }> = [
-  { id: 'xPct', label: 'Position X', unit: '%', min: -100, max: 200, step: 1 },
-  { id: 'yPct', label: 'Position Y', unit: '%', min: -100, max: 200, step: 1 },
-  { id: 'scale', label: 'Skalierung', unit: 'x', min: 0.1, max: 3.0, step: 0.01 },
-  { id: 'rotation', label: 'Rotation', unit: '°', min: -180, max: 180, step: 1 },
+const KF_PROPS: Array<{
+  id: KeyframeProperty;
+  label: string;
+  unit: string;
+  min: number;
+  max: number;
+  step: number;
+  inputMin?: number;
+  inputMax?: number;
+}> = [
+  { id: 'xPct', label: 'Position X', unit: '%', min: -100, max: 200, step: 1, inputMin: -500, inputMax: 500 },
+  { id: 'yPct', label: 'Position Y', unit: '%', min: -100, max: 200, step: 1, inputMin: -500, inputMax: 500 },
+  { id: 'scale', label: 'Skalierung', unit: 'x', min: 0.1, max: 4.0, step: 0.01, inputMin: 0.01, inputMax: 20.0 },
+  { id: 'rotation', label: 'Rotation', unit: '°', min: -180, max: 180, step: 1, inputMin: -3600, inputMax: 3600 },
   { id: 'opacity', label: 'Deckkraft', unit: '%', min: 0.0, max: 1.0, step: 0.01 },
-  { id: 'brightness', label: 'Helligkeit', unit: '', min: -0.5, max: 0.5, step: 0.01 },
-  { id: 'contrast', label: 'Kontrast', unit: '', min: 0.5, max: 2.0, step: 0.02 },
-  { id: 'saturation', label: 'Sättigung', unit: '', min: 0, max: 2.5, step: 0.02 },
+  { id: 'brightness', label: 'Helligkeit', unit: '', min: -0.5, max: 0.5, step: 0.01, inputMin: -1.0, inputMax: 1.0 },
+  { id: 'contrast', label: 'Kontrast', unit: '', min: 0.5, max: 2.0, step: 0.02, inputMin: 0.0, inputMax: 5.0 },
+  { id: 'saturation', label: 'Sättigung', unit: '', min: 0, max: 2.5, step: 0.02, inputMin: 0.0, inputMax: 5.0 },
   { id: 'vignette', label: 'Vignette', unit: '%', min: 0, max: 1.0, step: 0.02 },
-  { id: 'blur', label: 'Blur', unit: 'px', min: 0, max: 20, step: 0.5 },
+  { id: 'blur', label: 'Blur', unit: 'px', min: 0, max: 20, step: 0.5, inputMin: 0, inputMax: 100 },
 ];
 
 const KF_EASINGS: Array<{ id: KeyframeEasing; label: string }> = [
@@ -192,6 +206,8 @@ const SliderRow: React.FC<{
   valueLabel: string;
   min: number;
   max: number;
+  inputMin?: number;
+  inputMax?: number;
   step: number;
   value: number;
   onChange: (v: number) => void;
@@ -209,6 +225,8 @@ const SliderRow: React.FC<{
   valueLabel,
   min,
   max,
+  inputMin,
+  inputMax,
   step,
   value,
   onChange,
@@ -226,6 +244,11 @@ const SliderRow: React.FC<{
   const [draft, setDraft] = useState('');
   const altHeldRef = useRef(false);
 
+  const allowOutOfBounds = inputMin !== undefined || inputMax !== undefined;
+  const effectiveMin = inputMin ?? min;
+  const effectiveMax = inputMax ?? max;
+  const isOutOfBounds = value < min - 0.0001 || value > max + 0.0001;
+
   const computedPrecision =
     precision ??
     (() => {
@@ -242,7 +265,7 @@ const SliderRow: React.FC<{
     const parsedDisplay = Number(cleaned);
     if (!Number.isFinite(parsedDisplay)) return;
     const rawVal = parsedDisplay / displayScale;
-    const clamped = Math.min(max, Math.max(min, rawVal));
+    const clamped = Math.min(effectiveMax, Math.max(effectiveMin, rawVal));
     onStart?.();
     onChange(Number(clamped.toFixed(4)));
   };
@@ -294,7 +317,7 @@ const SliderRow: React.FC<{
                     setEditing(false);
                   }
                 }}
-                className="w-12 bg-transparent text-right font-mono text-[11px] font-medium tabular-nums text-zinc-100 outline-none"
+                className="w-14 bg-transparent text-right font-mono text-[11px] font-medium tabular-nums text-zinc-100 outline-none"
                 aria-label={`${label} Wert eingeben`}
               />
               {unit && <span className="font-mono text-[10px] text-zinc-400">{unit}</span>}
@@ -306,8 +329,16 @@ const SliderRow: React.FC<{
                 setDraft((value * displayScale).toFixed(computedPrecision));
                 setEditing(true);
               }}
-              className="rounded px-1.5 py-0.5 font-mono font-medium tabular-nums text-zinc-200 transition-colors hover:bg-white/10 hover:text-white cursor-text"
-              title="Klicken, um einen exakten Wert einzugeben"
+              className={`rounded px-1.5 py-0.5 font-mono font-medium tabular-nums transition-colors cursor-text ${
+                isOutOfBounds
+                  ? 'bg-amber-500/15 text-amber-200 ring-1 ring-amber-400/40 hover:bg-amber-500/25'
+                  : 'text-zinc-200 hover:bg-white/10 hover:text-white'
+              }`}
+              title={
+                allowOutOfBounds
+                  ? 'Klicken, um einen exakten Wert einzugeben (auch über Reglergrenzen hinaus)'
+                  : 'Klicken, um einen exakten Wert einzugeben'
+              }
             >
               {valueLabel}
             </button>
@@ -363,7 +394,7 @@ const SliderRow: React.FC<{
           min={min}
           max={max}
           step={step}
-          value={value}
+          value={Math.max(min, Math.min(max, value))}
           onPointerDown={(e) => {
             altHeldRef.current = e.altKey;
             onStart?.();
@@ -405,6 +436,7 @@ export const Inspector: React.FC<InspectorProps> = ({
   customEffects = [],
   luts = [],
   proBusy = false,
+  proTask = null,
   onUploadLut,
   onFreezeFrame,
   onReverseClip,
@@ -829,6 +861,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                 valueLabel={`${evaluated.xPct.toFixed(0)}%`}
                 min={-100}
                 max={200}
+                inputMin={-500}
+                inputMax={500}
                 step={1}
                 value={evaluated.xPct}
                 snapPoints={[0, 50, 100]}
@@ -845,6 +879,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                 valueLabel={`${evaluated.yPct.toFixed(0)}%`}
                 min={-100}
                 max={200}
+                inputMin={-500}
+                inputMax={500}
                 step={1}
                 value={evaluated.yPct}
                 snapPoints={[0, 50, 100]}
@@ -860,10 +896,12 @@ export const Inspector: React.FC<InspectorProps> = ({
                 label="Skalierung"
                 valueLabel={`${Math.round(evaluated.scale * 100)}%`}
                 min={0.1}
-                max={3.0}
+                max={4.0}
+                inputMin={0.01}
+                inputMax={20.0}
                 step={0.01}
                 value={evaluated.scale}
-                snapPoints={[0.5, 1.0, 1.5, 2.0]}
+                snapPoints={[0.5, 1.0, 1.5, 2.0, 3.0, 4.0]}
                 snapEnabled={sliderSnapEnabled}
                 displayScale={100}
                 unit="%"
@@ -878,6 +916,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                 valueLabel={`${evaluated.rotation.toFixed(0)}°`}
                 min={-180}
                 max={180}
+                inputMin={-3600}
+                inputMax={3600}
                 step={1}
                 value={evaluated.rotation}
                 snapPoints={[-180, -90, -45, 0, 45, 90, 180]}
@@ -931,6 +971,174 @@ export const Inspector: React.FC<InspectorProps> = ({
               </button>
             )}
 
+            {!vClip.isAdjustmentLayer && (() => {
+              const shadow: ClipShadowSettings = {
+                ...DEFAULT_CLIP_SHADOW,
+                ...(vClip.shadow ?? {}),
+              };
+              const updateShadow = (patch: Partial<ClipShadowSettings>, record = false) =>
+                onUpdateClip(vClip.id, { shadow: { ...shadow, ...patch } }, record);
+              const activePresetId = shadow.enabled
+                ? CLIP_SHADOW_PRESETS.find(
+                    (p) =>
+                      p.settings.color.toLowerCase() === shadow.color.toLowerCase() &&
+                      Math.abs(p.settings.opacity - shadow.opacity) < 0.02 &&
+                      Math.abs(p.settings.blur - shadow.blur) < 1 &&
+                      Math.abs(p.settings.offsetX - shadow.offsetX) < 1 &&
+                      Math.abs(p.settings.offsetY - shadow.offsetY) < 1 &&
+                      Math.abs(p.settings.spread - shadow.spread) < 1
+                  )?.id
+                : undefined;
+
+              return (
+                <div className="studio-surface space-y-2.5 rounded-xl p-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <Layers className="h-3.5 w-3.5 text-[var(--qc-accent)]" />
+                      <span className="text-xs font-semibold text-zinc-100">Schattierung</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {shadow.enabled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSnapshotHistory();
+                            onUpdateClip(vClip.id, { shadow: { ...DEFAULT_CLIP_SHADOW, enabled: true } }, true);
+                          }}
+                          className="rounded px-1.5 py-0.5 text-[10px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer"
+                          title="Schattierung auf Standardwerte zurücksetzen"
+                        >
+                          Reset
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSnapshotHistory();
+                          updateShadow({ enabled: !shadow.enabled }, true);
+                        }}
+                        className={`rounded-md px-2.5 py-0.5 text-[10px] font-bold uppercase cursor-pointer ${
+                          shadow.enabled ? 'bg-[var(--qc-accent)] text-white' : 'bg-zinc-800 text-zinc-400'
+                        }`}
+                      >
+                        {shadow.enabled ? 'Aktiv' : 'Aus'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-1">
+                    {CLIP_SHADOW_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          onSnapshotHistory();
+                          onUpdateClip(
+                            vClip.id,
+                            { shadow: { enabled: true, ...preset.settings } },
+                            true
+                          );
+                        }}
+                        className={`rounded-lg px-1 py-1.5 text-[10px] font-semibold transition cursor-pointer ${
+                          activePresetId === preset.id ? 'studio-btn-active' : 'studio-btn text-zinc-300'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {shadow.enabled && (
+                    <div className="space-y-2.5 pt-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-zinc-300">Farbe</span>
+                        <div className="flex items-center gap-1.5">
+                          {['#000000', '#0f172a', '#ffffff', '#38bdf8', '#f59e0b'].map((hex) => (
+                            <button
+                              key={hex}
+                              type="button"
+                              onClick={() => {
+                                onSnapshotHistory();
+                                updateShadow({ color: hex }, true);
+                              }}
+                              className={`h-5 w-5 rounded-md border transition cursor-pointer ${
+                                shadow.color.toLowerCase() === hex
+                                  ? 'border-white ring-1 ring-[var(--qc-accent)]'
+                                  : 'border-white/20 hover:border-white/50'
+                              }`}
+                              style={{ backgroundColor: hex }}
+                              title={hex}
+                            />
+                          ))}
+                          <input
+                            type="color"
+                            value={shadow.color}
+                            onChange={(e) => updateShadow({ color: e.target.value }, false)}
+                            onBlur={(e) => updateShadow({ color: e.target.value }, true)}
+                            className="h-5 w-6 cursor-pointer rounded border border-white/15 bg-transparent p-0"
+                            title="Eigene Schattenfarbe wählen"
+                          />
+                        </div>
+                      </div>
+
+                      <SliderRow
+                        label="Deckkraft"
+                        valueLabel={`${Math.round(shadow.opacity * 100)}%`}
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={shadow.opacity}
+                        onStart={onSnapshotHistory}
+                        onChange={(opacity) => updateShadow({ opacity }, false)}
+                      />
+                      <SliderRow
+                        label="Weichheit"
+                        valueLabel={`${Math.round(shadow.blur)} px`}
+                        min={0}
+                        max={120}
+                        step={1}
+                        value={shadow.blur}
+                        onStart={onSnapshotHistory}
+                        onChange={(blur) => updateShadow({ blur }, false)}
+                      />
+                      <div className="grid grid-cols-2 gap-2">
+                        <SliderRow
+                          label="Versatz X"
+                          valueLabel={`${Math.round(shadow.offsetX)} px`}
+                          min={-150}
+                          max={150}
+                          step={1}
+                          value={shadow.offsetX}
+                          onStart={onSnapshotHistory}
+                          onChange={(offsetX) => updateShadow({ offsetX }, false)}
+                        />
+                        <SliderRow
+                          label="Versatz Y"
+                          valueLabel={`${Math.round(shadow.offsetY)} px`}
+                          min={-150}
+                          max={150}
+                          step={1}
+                          value={shadow.offsetY}
+                          onStart={onSnapshotHistory}
+                          onChange={(offsetY) => updateShadow({ offsetY }, false)}
+                        />
+                      </div>
+                      <SliderRow
+                        label="Ausbreitung"
+                        valueLabel={`${Math.round(shadow.spread)} px`}
+                        min={0}
+                        max={80}
+                        step={1}
+                        value={shadow.spread}
+                        onStart={onSnapshotHistory}
+                        onChange={(spread) => updateShadow({ spread }, false)}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {!vClip.isAdjustmentLayer && (onFreezeFrame || onReverseClip || onStabilizeClip) && (
               <div className="studio-surface space-y-2 rounded-xl p-3">
                 <span className="text-[11px] font-semibold text-zinc-300">Pro-Clip-Aktionen</span>
@@ -943,7 +1151,11 @@ export const Inspector: React.FC<InspectorProps> = ({
                       className="studio-btn flex flex-col items-center gap-1 rounded-lg py-2 px-1 text-[10px] font-semibold text-sky-200 disabled:opacity-45 cursor-pointer"
                       title="Standbild am Playhead erzeugen"
                     >
-                      <Snowflake className="h-3.5 w-3.5 text-sky-400" />
+                      {proTask?.kind === 'freeze' && proTask.clipId === vClip.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+                      ) : (
+                        <Snowflake className="h-3.5 w-3.5 text-sky-400" />
+                      )}
                       Standbild
                     </button>
                   )}
@@ -955,7 +1167,11 @@ export const Inspector: React.FC<InspectorProps> = ({
                       className="studio-btn flex flex-col items-center gap-1 rounded-lg py-2 px-1 text-[10px] font-semibold text-zinc-200 disabled:opacity-45 cursor-pointer"
                       title="Clip rückwärts berechnen (FFmpeg)"
                     >
-                      <RotateCcw className="h-3.5 w-3.5 text-sky-300" />
+                      {proTask?.kind === 'reverse' && proTask.clipId === vClip.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300" />
+                      ) : (
+                        <RotateCcw className="h-3.5 w-3.5 text-sky-300" />
+                      )}
                       Rückwärts
                     </button>
                   )}
@@ -967,13 +1183,25 @@ export const Inspector: React.FC<InspectorProps> = ({
                       className="studio-btn flex flex-col items-center gap-1 rounded-lg py-2 px-1 text-[10px] font-semibold text-emerald-200 disabled:opacity-45 cursor-pointer"
                       title="Verwackeltes Video stabilisieren (FFmpeg vidstab/deshake)"
                     >
-                      <Wand2 className="h-3.5 w-3.5 text-emerald-400" />
+                      {proTask?.kind === 'stabilize' && proTask.clipId === vClip.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                      ) : (
+                        <Wand2 className="h-3.5 w-3.5 text-emerald-400" />
+                      )}
                       Stabilisieren
                     </button>
                   )}
                 </div>
                 {proBusy && (
-                  <p className="text-[10px] text-amber-300">FFmpeg berechnet den Clip…</p>
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center gap-1.5 text-[10px] font-medium text-amber-200">
+                      <Loader2 className="h-3 w-3 shrink-0 animate-spin text-amber-300" />
+                      <span className="truncate">{proTask?.label || 'FFmpeg berechnet den Clip…'}</span>
+                    </div>
+                    <div className="studio-well h-1.5 w-full overflow-hidden rounded-full">
+                      <div className="qc-progress-indeterminate h-full rounded-full bg-gradient-to-r from-sky-400 via-[var(--qc-accent)] to-amber-300" />
+                    </div>
+                  </div>
                 )}
               </div>
             )}
@@ -1076,6 +1304,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                     valueLabel={displayVal}
                     min={spec.min}
                     max={spec.max}
+                    inputMin={spec.inputMin}
+                    inputMax={spec.inputMax}
                     step={spec.step}
                     value={val}
                     onStart={onSnapshotHistory}
@@ -1232,8 +1462,12 @@ export const Inspector: React.FC<InspectorProps> = ({
                 valueLabel={`${vClip.transitionDuration.toFixed(2)}s`}
                 min={0.15}
                 max={2.5}
+                inputMin={0.05}
+                inputMax={10.0}
                 step={0.05}
                 value={vClip.transitionDuration}
+                unit="s"
+                precision={2}
                 onStart={onSnapshotHistory}
                 onChange={(transitionDuration) =>
                   onUpdateClip(vClip.id, { transitionDuration }, false)
@@ -1334,8 +1568,12 @@ export const Inspector: React.FC<InspectorProps> = ({
                 valueLabel={`${vClip.animDuration.toFixed(2)}s`}
                 min={0.15}
                 max={2.0}
+                inputMin={0.05}
+                inputMax={10.0}
                 step={0.05}
                 value={vClip.animDuration}
+                unit="s"
+                precision={2}
                 onStart={onSnapshotHistory}
                 onChange={(animDuration) => onUpdateClip(vClip.id, { animDuration }, false)}
               />
@@ -1554,6 +1792,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                     valueLabel={evaluated.brightness.toFixed(2)}
                     min={-0.5}
                     max={0.5}
+                    inputMin={-1.0}
+                    inputMax={1.0}
                     step={0.01}
                     value={evaluated.brightness}
                     snapPoints={[0]}
@@ -1569,6 +1809,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                     valueLabel={evaluated.contrast.toFixed(2)}
                     min={0.5}
                     max={2.0}
+                    inputMin={0.0}
+                    inputMax={5.0}
                     step={0.02}
                     value={evaluated.contrast}
                     snapPoints={[1.0]}
@@ -1584,6 +1826,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                     valueLabel={evaluated.saturation.toFixed(2)}
                     min={0}
                     max={2.5}
+                    inputMin={0.0}
+                    inputMax={5.0}
                     step={0.02}
                     value={evaluated.saturation}
                     snapPoints={[0, 1.0]}
@@ -1599,6 +1843,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                     valueLabel={`${Math.round(vClip.hue ?? 0)}°`}
                     min={-180}
                     max={180}
+                    inputMin={-360}
+                    inputMax={360}
                     step={1}
                     value={vClip.hue ?? 0}
                     snapPoints={[-90, 0, 90]}
@@ -1628,6 +1874,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                     valueLabel={vClip.sharpness.toFixed(2)}
                     min={0}
                     max={2.0}
+                    inputMin={0}
+                    inputMax={5.0}
                     step={0.05}
                     value={vClip.sharpness}
                     snapPoints={[0, 1.0]}
@@ -1662,6 +1910,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                     valueLabel={`${evaluated.blur.toFixed(1)} px`}
                     min={0}
                     max={20}
+                    inputMin={0}
+                    inputMax={100}
                     step={0.5}
                     value={evaluated.blur}
                     snapPoints={[0]}
@@ -2123,6 +2373,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                       valueLabel={`${pg.exposure >= 0 ? '+' : ''}${pg.exposure.toFixed(2)}`}
                       min={-2}
                       max={2}
+                      inputMin={-5}
+                      inputMax={5}
                       step={0.05}
                       value={pg.exposure}
                       snapPoints={[-1, 0, 1]}
@@ -2333,6 +2585,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                 valueLabel={`${Math.round(selectedClip.volume * 100)}%`}
                 min={0}
                 max={2.0}
+                inputMin={0}
+                inputMax={5.0}
                 step={0.05}
                 value={selectedClip.volume}
                 snapPoints={[0, 0.5, 1.0, 1.5, 2.0]}
@@ -2356,6 +2610,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                 valueLabel={`${selectedClip.fadeInSec.toFixed(1)}s`}
                 min={0}
                 max={4.0}
+                inputMin={0}
+                inputMax={30.0}
                 step={0.1}
                 value={selectedClip.fadeInSec}
                 snapPoints={[0, 0.5, 1.0, 2.0]}
@@ -2370,6 +2626,8 @@ export const Inspector: React.FC<InspectorProps> = ({
                 valueLabel={`${selectedClip.fadeOutSec.toFixed(1)}s`}
                 min={0}
                 max={4.0}
+                inputMin={0}
+                inputMax={30.0}
                 step={0.1}
                 value={selectedClip.fadeOutSec}
                 snapPoints={[0, 0.5, 1.0, 2.0]}
@@ -2875,8 +3133,12 @@ export const Inspector: React.FC<InspectorProps> = ({
                     valueLabel={`${Math.round(selectedPopup.xPct)}%`}
                     min={5}
                     max={95}
+                    inputMin={-100}
+                    inputMax={200}
                     step={1}
                     value={selectedPopup.xPct}
+                    unit="%"
+                    precision={0}
                     onChange={(xPct) => onUpdatePopup(selectedPopup.id, { xPct }, false)}
                   />
                   <SliderRow
@@ -2884,8 +3146,12 @@ export const Inspector: React.FC<InspectorProps> = ({
                     valueLabel={`${Math.round(selectedPopup.yPct)}%`}
                     min={5}
                     max={95}
+                    inputMin={-100}
+                    inputMax={200}
                     step={1}
                     value={selectedPopup.yPct}
+                    unit="%"
+                    precision={0}
                     onChange={(yPct) => onUpdatePopup(selectedPopup.id, { yPct }, false)}
                   />
                   <SliderRow
@@ -2893,8 +3159,12 @@ export const Inspector: React.FC<InspectorProps> = ({
                     valueLabel={`${selectedPopup.fontSize}px`}
                     min={14}
                     max={64}
+                    inputMin={6}
+                    inputMax={300}
                     step={1}
                     value={selectedPopup.fontSize}
+                    unit="px"
+                    precision={0}
                     onChange={(fontSize) => onUpdatePopup(selectedPopup.id, { fontSize }, false)}
                   />
                   <SliderRow
@@ -2902,8 +3172,12 @@ export const Inspector: React.FC<InspectorProps> = ({
                     valueLabel={`${selectedPopup.animDuration.toFixed(2)}s`}
                     min={0.15}
                     max={1.5}
+                    inputMin={0}
+                    inputMax={10}
                     step={0.05}
                     value={selectedPopup.animDuration}
+                    unit="s"
+                    precision={2}
                     onChange={(animDuration) => onUpdatePopup(selectedPopup.id, { animDuration }, false)}
                   />
                 </div>
@@ -3010,8 +3284,12 @@ export const Inspector: React.FC<InspectorProps> = ({
                 valueLabel={`${project.subtitles.fontSize}px`}
                 min={14}
                 max={48}
+                inputMin={6}
+                inputMax={300}
                 step={1}
                 value={project.subtitles.fontSize}
+                unit="px"
+                precision={0}
                 onChange={(fontSize) => onUpdateSubtitlesSettings({ fontSize })}
               />
 

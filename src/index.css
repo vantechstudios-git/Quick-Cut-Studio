@@ -3335,4 +3335,16 @@ html[data-qc-dragging="true"] * {
   -webkit-user-select: none !important;
 }
 
+@keyframes qc-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(270%);
+  }
+}
 
+.qc-progress-indeterminate {
+  width: 38%;
+  animation: qc-indeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}

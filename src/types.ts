@@ -190,6 +190,16 @@ export interface ClipMaskSettings {
   invert: boolean;
 }
 
+export interface ClipShadowSettings {
+  enabled: boolean;
+  color: string; // Hex color, e.g. '#000000'
+  opacity: number; // 0 .. 1
+  blur: number; // 0 .. 120 px at 1080p reference
+  offsetX: number; // -150 .. 150 px at 1080p reference
+  offsetY: number; // -150 .. 150 px at 1080p reference
+  spread: number; // 0 .. 80 px at 1080p reference
+}
+
 export interface LutRef {
   id: string;
   name: string;
@@ -469,6 +479,8 @@ export interface MediaAsset {
   proxyProgress?: number;
   proxySize?: number;
   offline?: boolean;
+  isLinked?: boolean;
+  sourcePath?: string;
 }
 
 export interface Track {
@@ -531,6 +543,7 @@ export interface VideoClip {
   isAdjustmentLayer?: boolean;
   blendMode?: ClipBlendMode;
   mask?: ClipMaskSettings;
+  shadow?: ClipShadowSettings;
   lut?: LutRef;
   isReversed?: boolean;
   isFreezeFrame?: boolean;
@@ -668,6 +681,10 @@ export interface EncoderAvailability {
   detectedDefault: 'nvenc' | 'amf' | 'vaapi' | 'qsv' | 'videotoolbox' | 'cpu';
   supportedTransitions: string[];
   ffmpegVersion: string;
+  systemMemory?: {
+    totalMb: number;
+    freeMb: number;
+  };
 }
 
 export interface RenderJobStatus {

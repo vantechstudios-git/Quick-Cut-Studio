@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpDown,
+  CheckCircle2,
   Film,
   GripVertical,
   Image as ImageIcon,
@@ -68,6 +69,8 @@ interface MediaBinProps {
   customTransitions?: CustomTransitionDef[];
   onFilesSelected: (files: File[]) => void;
   onPathsSelected?: (paths: string[]) => void;
+  mediaImportMode?: 'copy' | 'reference';
+  onPickLocalFiles?: () => Promise<boolean>;
   onAddMediaToTimeline: (asset: MediaAsset) => void;
   onDeleteMedia: (asset: MediaAsset) => void;
   onGenerateDemo: () => void;
@@ -81,6 +84,10 @@ interface MediaBinProps {
   onAddAdjustmentLayer?: () => void;
   onRelinkMedia?: (asset: MediaAsset, file: File) => void;
   onCheckAvailability?: () => void;
+  isCheckingAvailability?: boolean;
+  relinkingMediaId?: string | null;
+  mediaUsageCounts?: Record<string, number>;
+  onSelectClipsForMedia?: (asset: MediaAsset) => void;
   externalTab?: BinTab;
   onTabChange?: (tab: BinTab) => void;
 }
@@ -102,6 +109,8 @@ export const MediaBin: React.FC<MediaBinProps> = ({
   customTransitions = [],
   onFilesSelected,
   onPathsSelected,
+  mediaImportMode = 'reference',
+  onPickLocalFiles,
   onAddMediaToTimeline,
   onDeleteMedia,
   onGenerateDemo,
@@ -115,6 +124,10 @@ export const MediaBin: React.FC<MediaBinProps> = ({
   onAddAdjustmentLayer,
   onRelinkMedia,
   onCheckAvailability,
+  isCheckingAvailability = false,
+  relinkingMediaId = null,
+  mediaUsageCounts,
+  onSelectClipsForMedia,
   externalTab,
   onTabChange,
 }) => {
@@ -379,7 +392,15 @@ export const MediaBin: React.FC<MediaBinProps> = ({
             {/* Soft recessed drop zone */}
             <button
               type="button"
-              onClick={() => inputRef.current?.click()}
+              onClick={() => {
+                if (mediaImportMode === 'reference' && onPickLocalFiles) {
+                  void onPickLocalFiles().then((handled) => {
+                    if (!handled) inputRef.current?.click();
+                  });
+                } else {
+                  inputRef.current?.click();
+                }
+              }}
               className={`flex w-full flex-col items-center justify-center gap-1 rounded-xl px-3 text-center transition-all cursor-pointer ${
                 media.length === 0 ? 'py-5' : 'py-2.5'
               } ${
@@ -399,7 +420,11 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                 {media.length === 0 ? 'Video oder Audio hier ablegen' : 'Weitere Dateien ablegen'}
               </span>
               {media.length === 0 && (
-                <span className="text-[10px] text-zinc-500">Unbegrenzt (Chunk-Upload) · MP4, MOV, MKV, MP3, WAV</span>
+                <span className="text-[10px] text-zinc-500">
+                  {mediaImportMode === 'reference'
+                    ? 'Verknüpft direkt aus eigenem Ordner · MP4, MOV, MKV, MP3, WAV'
+                    : 'Unbegrenzt (Chunk-Upload) · MP4, MOV, MKV, MP3, WAV'}
+                </span>
               )}
             </button>
 
@@ -409,7 +434,10 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                 {uploads.map((u) => (
                   <div key={u.id} className="studio-surface rounded-xl p-2.5">
                     <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="truncate font-medium text-zinc-200">{u.filename}</span>
+                      <span className="flex min-w-0 items-center gap-1.5 font-medium text-zinc-200">
+                        {!u.error && <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--qc-accent)]" />}
+                        <span className="truncate">{u.filename}</span>
+                      </span>
                       <span className="font-mono tabular-nums text-zinc-300 shrink-0">{u.pct}%</span>
                     </div>
                     <div className="studio-well mt-2 h-2 w-full overflow-hidden rounded-full">
@@ -478,11 +506,16 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                 <button
                   type="button"
                   onClick={onCheckAvailability}
-                  className="studio-btn flex items-center justify-center gap-1 rounded-xl px-2.5 py-2 text-[10px] font-semibold text-zinc-300 whitespace-nowrap cursor-pointer"
+                  disabled={isCheckingAvailability}
+                  className="studio-btn flex items-center justify-center gap-1 rounded-xl px-2.5 py-2 text-[10px] font-semibold text-zinc-300 whitespace-nowrap disabled:opacity-60 cursor-pointer"
                   title="Prüfen, ob alle Mediendateien noch auf dem Server vorhanden sind"
                 >
-                  <RefreshCw className="h-3 w-3" />
-                  Prüfen
+                  {isCheckingAvailability ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3" />
+                  )}
+                  {isCheckingAvailability ? 'Prüfe…' : 'Prüfen'}
                 </button>
               )}
             </div>
@@ -499,7 +532,11 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                   disabled={isGeneratingDemo}
                   className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200 transition-colors disabled:opacity-45 cursor-pointer"
                 >
-                  <Sparkles className="h-3 w-3 opacity-70" />
+                  {isGeneratingDemo ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3 w-3 opacity-70" />
+                  )}
                   {isGeneratingDemo ? 'Erstelle Testprojekt…' : 'Testprojekt laden'}
                 </button>
               </div>
@@ -583,56 +620,109 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                           {onRelinkMedia && (
                             <button
                               type="button"
+                              disabled={relinkingMediaId === asset.id}
+                              onPointerDown={(e) => e.stopPropagation()}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 relinkTargetRef.current = asset;
                                 relinkInputRef.current?.click();
                               }}
-                              className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200 hover:bg-amber-500/30 disabled:opacity-60 cursor-pointer"
                               title="Fehlende Datei neu verknüpfen"
                             >
-                              <Link2 className="h-2.5 w-2.5" />
-                              Link
+                              {relinkingMediaId === asset.id ? (
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              ) : (
+                                <Link2 className="h-2.5 w-2.5" />
+                              )}
+                              {relinkingMediaId === asset.id ? 'Lädt…' : 'Link'}
                             </button>
                           )}
                         </div>
                       )}
-                      {!asset.offline && asset.type === 'video' && (
-                        <div className="pt-0.5">
-                          {asset.proxyStatus === 'generating' ? (
-                            <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[9px] font-medium tabular-nums text-indigo-200">
-                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                              {asset.proxyProgress ?? 0}%
-                            </span>
-                          ) : asset.proxyStatus === 'ready' ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onDeleteProxy(asset);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300 hover:bg-rose-500/15 hover:text-rose-200 transition-colors cursor-pointer"
-                              title="720p All-Intra Proxy aktiv (Klicken zum Löschen)"
-                            >
-                              <Zap className="h-2.5 w-2.5" />
-                              Proxy aktiv
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onGenerateProxy(asset);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-md bg-[#12121b] px-1.5 py-0.5 font-mono text-[9px] font-medium text-zinc-400 hover:bg-indigo-500/20 hover:text-indigo-200 transition-colors cursor-pointer"
-                              title="720p All-Intra Proxy erzeugen"
-                            >
-                              <Zap className="h-2.5 w-2.5" />
-                              All-I Proxy
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      {(() => {
+                        const usedCount = mediaUsageCounts?.[asset.id] ?? 0;
+                        const hasUsageBadge = mediaUsageCounts !== undefined;
+                        const showProxy = !asset.offline && asset.type === 'video';
+                        const showLinked = Boolean(asset.isLinked && !asset.offline);
+                        if (!hasUsageBadge && !showProxy && !showLinked) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                            {showLinked && (
+                              <span
+                                className="inline-flex items-center gap-0.5 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-sky-300"
+                                title={asset.sourcePath ? `Verknüpft: ${asset.sourcePath}` : 'Direkt aus eigenem Ordner verknüpft'}
+                              >
+                                <Link2 className="h-2.5 w-2.5" />
+                                Verknüpft
+                              </span>
+                            )}
+                            {hasUsageBadge &&
+                              (usedCount > 0 ? (
+                                <button
+                                  type="button"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onDoubleClick={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSelectClipsForMedia?.(asset);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300 ring-1 ring-emerald-400/25 hover:bg-emerald-500/25 transition-colors cursor-pointer"
+                                  title={
+                                    usedCount === 1
+                                      ? 'Im Zeitstrahl genutzt – Klicken, um den Clip zu markieren'
+                                      : `Im Zeitstrahl ${usedCount}× genutzt – Klicken, um alle ${usedCount} Clips zu markieren`
+                                  }
+                                >
+                                  <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
+                                  {usedCount === 1 ? '1× im Zeitstrahl' : `${usedCount}× im Zeitstrahl`}
+                                </button>
+                              ) : (
+                                <span
+                                  className="inline-flex items-center rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[9px] font-medium text-zinc-500"
+                                  title="Aktuell nicht im Zeitstrahl verwendet"
+                                >
+                                  Ungenutzt
+                                </span>
+                              ))}
+                            {showProxy &&
+                              (asset.proxyStatus === 'generating' ? (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[9px] font-medium tabular-nums text-indigo-200">
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                  {asset.proxyProgress ?? 0}%
+                                </span>
+                              ) : asset.proxyStatus === 'ready' ? (
+                                <button
+                                  type="button"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onDeleteProxy(asset);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300 hover:bg-rose-500/15 hover:text-rose-200 transition-colors cursor-pointer"
+                                  title="720p All-Intra Proxy aktiv (Klicken zum Löschen)"
+                                >
+                                  <Zap className="h-2.5 w-2.5" />
+                                  Proxy aktiv
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onGenerateProxy(asset);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md bg-[#12121b] px-1.5 py-0.5 font-mono text-[9px] font-medium text-zinc-400 hover:bg-indigo-500/20 hover:text-indigo-200 transition-colors cursor-pointer"
+                                  title="720p All-Intra Proxy erzeugen"
+                                >
+                                  <Zap className="h-2.5 w-2.5" />
+                                  All-I Proxy
+                                </button>
+                              ))}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 ))}
@@ -692,56 +782,109 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                           {onRelinkMedia && (
                             <button
                               type="button"
+                              disabled={relinkingMediaId === asset.id}
+                              onPointerDown={(e) => e.stopPropagation()}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 relinkTargetRef.current = asset;
                                 relinkInputRef.current?.click();
                               }}
-                              className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200 hover:bg-amber-500/30 disabled:opacity-60 cursor-pointer"
                               title="Fehlende Datei neu verknüpfen (alle Schnitte bleiben erhalten)"
                             >
-                              <Link2 className="h-2.5 w-2.5" />
-                              Neu verknüpfen
+                              {relinkingMediaId === asset.id ? (
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              ) : (
+                                <Link2 className="h-2.5 w-2.5" />
+                              )}
+                              {relinkingMediaId === asset.id ? 'Lädt…' : 'Neu verknüpfen'}
                             </button>
                           )}
                         </div>
                       )}
-                      {!asset.offline && asset.type === 'video' && (
-                        <div className="mt-1 flex items-center gap-1.5">
-                          {asset.proxyStatus === 'generating' ? (
-                            <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[9px] font-medium tabular-nums text-indigo-200">
-                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                              Proxy {asset.proxyProgress ?? 0}%
-                            </span>
-                          ) : asset.proxyStatus === 'ready' ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onDeleteProxy(asset);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300 hover:bg-rose-500/15 hover:text-rose-200 transition-colors cursor-pointer"
-                              title="720p All-Intra Proxy aktiv (Klicken zum Löschen)"
-                            >
-                              <Zap className="h-2.5 w-2.5" />
-                              Proxy aktiv
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onGenerateProxy(asset);
-                              }}
-                              className="inline-flex items-center gap-1 rounded-md bg-[#12121b] px-1.5 py-0.5 font-mono text-[9px] font-medium text-zinc-400 hover:bg-indigo-500/20 hover:text-indigo-200 transition-colors cursor-pointer"
-                              title="720p All-Intra Proxy für blitzschnelles Scrubbing erzeugen"
-                            >
-                              <Zap className="h-2.5 w-2.5" />
-                              All-I Proxy
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      {(() => {
+                        const usedCount = mediaUsageCounts?.[asset.id] ?? 0;
+                        const hasUsageBadge = mediaUsageCounts !== undefined;
+                        const showProxy = !asset.offline && asset.type === 'video';
+                        const showLinked = Boolean(asset.isLinked && !asset.offline);
+                        if (!hasUsageBadge && !showProxy && !showLinked) return null;
+                        return (
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            {showLinked && (
+                              <span
+                                className="inline-flex items-center gap-0.5 rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-sky-300"
+                                title={asset.sourcePath ? `Verknüpft: ${asset.sourcePath}` : 'Direkt aus eigenem Ordner verknüpft'}
+                              >
+                                <Link2 className="h-2.5 w-2.5" />
+                                Verknüpft
+                              </span>
+                            )}
+                            {hasUsageBadge &&
+                              (usedCount > 0 ? (
+                                <button
+                                  type="button"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onDoubleClick={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSelectClipsForMedia?.(asset);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-300 ring-1 ring-emerald-400/25 hover:bg-emerald-500/25 transition-colors cursor-pointer"
+                                  title={
+                                    usedCount === 1
+                                      ? 'Im Zeitstrahl genutzt – Klicken, um den Clip zu markieren'
+                                      : `Im Zeitstrahl ${usedCount}× genutzt – Klicken, um alle ${usedCount} Clips zu markieren`
+                                  }
+                                >
+                                  <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
+                                  {usedCount === 1 ? '1× im Zeitstrahl' : `${usedCount}× im Zeitstrahl`}
+                                </button>
+                              ) : (
+                                <span
+                                  className="inline-flex items-center rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[9px] font-medium text-zinc-500"
+                                  title="Aktuell nicht im Zeitstrahl verwendet"
+                                >
+                                  Ungenutzt
+                                </span>
+                              ))}
+                            {showProxy &&
+                              (asset.proxyStatus === 'generating' ? (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[9px] font-medium tabular-nums text-indigo-200">
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                  Proxy {asset.proxyProgress ?? 0}%
+                                </span>
+                              ) : asset.proxyStatus === 'ready' ? (
+                                <button
+                                  type="button"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onDeleteProxy(asset);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300 hover:bg-rose-500/15 hover:text-rose-200 transition-colors cursor-pointer"
+                                  title="720p All-Intra Proxy aktiv (Klicken zum Löschen)"
+                                >
+                                  <Zap className="h-2.5 w-2.5" />
+                                  Proxy aktiv
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onGenerateProxy(asset);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md bg-[#12121b] px-1.5 py-0.5 font-mono text-[9px] font-medium text-zinc-400 hover:bg-indigo-500/20 hover:text-indigo-200 transition-colors cursor-pointer"
+                                  title="720p All-Intra Proxy für blitzschnelles Scrubbing erzeugen"
+                                >
+                                  <Zap className="h-2.5 w-2.5" />
+                                  All-I Proxy
+                                </button>
+                              ))}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div className="flex flex-col gap-1 shrink-0 opacity-0 transition-opacity group-hover:opacity-100">
@@ -783,7 +926,11 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                 disabled={isGeneratingDemo}
                 className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium text-zinc-600 hover:text-zinc-300 transition-colors disabled:opacity-40 cursor-pointer"
               >
-                <Sparkles className="h-2.5 w-2.5 opacity-60" />
+                {isGeneratingDemo ? (
+                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-2.5 w-2.5 opacity-60" />
+                )}
                 {isGeneratingDemo ? 'Erstelle Testprojekt…' : 'Testprojekt'}
               </button>
             </div>

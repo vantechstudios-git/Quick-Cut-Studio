@@ -61,6 +61,73 @@ export function resolveInside(baseDir: string, name: string): string | null {
   return resolved;
 }
 
+const LINKED_MEDIA_REGISTRY_FILE = path.join(DATA_DIR, 'linked-media.json');
+let linkedMediaMapCache: Map<string, string> | null = null;
+
+function loadLinkedMediaMap(): Map<string, string> {
+  if (linkedMediaMapCache) return linkedMediaMapCache;
+  const map = new Map<string, string>();
+  try {
+    if (fs.existsSync(LINKED_MEDIA_REGISTRY_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LINKED_MEDIA_REGISTRY_FILE, 'utf8')) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (SAFE_FILE_RE.test(k) && typeof v === 'string' && v.trim() && !v.includes('\0')) {
+            map.set(k, path.resolve(v.trim()));
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt registry
+  }
+  linkedMediaMapCache = map;
+  return map;
+}
+
+function saveLinkedMediaMap(map: Map<string, string>): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const obj: Record<string, string> = {};
+    for (const [k, v] of map.entries()) obj[k] = v;
+    fs.writeFileSync(LINKED_MEDIA_REGISTRY_FILE, JSON.stringify(obj, null, 2), 'utf8');
+  } catch {
+    // ignore disk write issues
+  }
+}
+
+export function registerLinkedMedia(serverFile: string, absolutePath: string): void {
+  if (!SAFE_FILE_RE.test(serverFile) || !absolutePath || absolutePath.includes('\0')) return;
+  const map = loadLinkedMediaMap();
+  const resolved = path.resolve(absolutePath.trim());
+  if (map.get(serverFile) === resolved) return;
+  map.set(serverFile, resolved);
+  saveLinkedMediaMap(map);
+}
+
+export function unregisterLinkedMedia(serverFile: string): void {
+  const map = loadLinkedMediaMap();
+  if (!map.delete(serverFile)) return;
+  saveLinkedMediaMap(map);
+}
+
+export function getLinkedMediaPath(serverFile: string): string | null {
+  if (!SAFE_FILE_RE.test(serverFile)) return null;
+  return loadLinkedMediaMap().get(serverFile) ?? null;
+}
+
+/**
+ * Resolves a media asset's real path on disk, checking Quick Cut's internal MEDIA_DIR first
+ * and falling back to any directly linked external file path registered in linked-media.json.
+ */
+export function resolveMediaFilePath(serverFile: string): string | null {
+  const inside = resolveInside(MEDIA_DIR, serverFile);
+  if (inside && fs.existsSync(inside)) return inside;
+  const linked = getLinkedMediaPath(serverFile);
+  if (linked && fs.existsSync(linked)) return linked;
+  return inside;
+}
+
 export function runProcess(
   command: string,
   args: string[],

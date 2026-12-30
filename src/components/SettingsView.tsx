@@ -4,17 +4,23 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  Copy,
   Download,
   Film,
   FolderOpen,
+  HardDrive,
   Keyboard,
   Layers,
   LayoutPanelLeft,
+  Link2,
+  Loader2,
+  MemoryStick,
   Palette,
   RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -38,6 +44,8 @@ import {
   type HotkeyAction,
   type HotkeyCategory,
   type LayoutPreset,
+  type MediaCacheMode,
+  type MediaImportMode,
   type PanelKey,
   type PlaybackEndBehavior,
   type RadiusId,
@@ -57,6 +65,11 @@ import type {
   FitMode,
 } from '../types';
 import { detectWebGL2Info } from '../utils/webglCompositor';
+import {
+  computeDynamicRamConfig,
+  formatRamMb,
+  ramClipCache,
+} from '../utils/ramClipCache';
 import { ColorWheel } from './ColorWheel';
 
 export type SettingsSection = 'hotkeys' | 'design' | 'mimic' | 'layout' | 'workflow' | 'export';
@@ -156,8 +169,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [hotkeySearch, setHotkeySearch] = useState('');
   const [hotkeyCategoryFilter, setHotkeyCategoryFilter] = useState<'all' | HotkeyCategory>('all');
   const [applyPresetTheme, setApplyPresetTheme] = useState(true);
+  const [pickingExportFolder, setPickingExportFolder] = useState(false);
+  const [ramStats, setRamStats] = useState(() => ramClipCache.getStats());
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const gpuInfo = useMemo(() => detectWebGL2Info(), []);
+
+  useEffect(() => {
+    return ramClipCache.subscribe(() => setRamStats(ramClipCache.getStats()));
+  }, []);
 
   useEffect(() => {
     if (initialSection) setSection(initialSection);
@@ -1903,6 +1922,245 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   description="Erstellt nach dem Import sofort eine flüssig scrollbare Intra-Frame-Kopie im Hintergrund."
                 />
               </div>
+
+              <div className="studio-surface rounded-xl p-4 space-y-3">
+                <div>
+                  <div className="text-xs font-semibold text-zinc-100">Medien-Importmodus (Einkopieren vs. Eigene Ordner)</div>
+                  <p className="mt-0.5 text-[11px] text-zinc-400">
+                    Entscheide, ob Quick Cut importierte Dateien in seinen eigenen Medienordner kopiert oder direkt aus deinen Originalordnern lädt.
+                  </p>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {(
+                    [
+                      {
+                        id: 'reference' as MediaImportMode,
+                        title: 'Aus eigenem Ordner nutzen (Standard)',
+                        desc: 'Kein Kopieren & null doppelter Speicherplatz. Wenn du eine Datei verschiebst oder löschst, muss sie neu verknüpft werden.',
+                        Icon: Link2,
+                      },
+                      {
+                        id: 'copy' as MediaImportMode,
+                        title: 'In Quick Cut kopieren',
+                        desc: 'Erstellt eine sichere Kopie im hauseigenen Ordner. Das Projekt funktioniert auch, wenn du die Originaldatei verschiebst.',
+                        Icon: Copy,
+                      },
+                    ] as const
+                  ).map(({ id, title, desc, Icon }) => {
+                    const active = (workflow.mediaImportMode ?? 'reference') === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() =>
+                          onChange({
+                            ...settings,
+                            workflow: { ...workflow, mediaImportMode: id },
+                          })
+                        }
+                        className={`flex items-start gap-3 rounded-xl p-3 text-left transition-all cursor-pointer ${
+                          active
+                            ? 'bg-[var(--qc-accent-soft)] ring-1 ring-[var(--qc-accent-ring)]'
+                            : 'studio-well hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <div
+                          className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                            active ? 'bg-[var(--qc-accent)] text-white' : 'bg-white/[0.06] text-zinc-300'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-zinc-100">{title}</div>
+                          <div className="mt-0.5 text-[10.5px] leading-snug text-zinc-400">{desc}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {(workflow.mediaImportMode ?? 'reference') === 'reference' && (
+                  <p className="text-[10.5px] leading-snug text-zinc-400">
+                    Hinweis: Beim Import per Drag &amp; Drop oder Dateiauswahl wird direkt auf deine Originaldatei verlinkt. Falls dein System keinen Dateipfad liefert (reiner Browser-Upload), kopiert Quick Cut die Datei automatisch sicher ein.
+                  </p>
+                )}
+              </div>
+
+              <div className="studio-surface rounded-xl p-4 space-y-3">
+                <div>
+                  <div className="text-xs font-semibold text-zinc-100">Medien-Speichermodus (Festplatte vs. RAM)</div>
+                  <p className="mt-0.5 text-[11px] text-zinc-400">
+                    Lege fest, ob Clips immer direkt von der Festplatte gelesen oder für schnelleres Arbeiten in den Arbeitsspeicher geladen werden.
+                  </p>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {(
+                    [
+                      {
+                        id: 'disk' as MediaCacheMode,
+                        title: 'Festplatte (Standard)',
+                        desc: 'Clips werden direkt gestreamt. Minimaler RAM-Verbrauch – ideal für schwächere PCs und große 4K-Dateien.',
+                        Icon: HardDrive,
+                      },
+                      {
+                        id: 'ram' as MediaCacheMode,
+                        title: 'Arbeitsspeicher (RAM)',
+                        desc: 'Aktive Timeline-Clips werden vollständig in den RAM geladen, damit Scrubbing und Wiedergabe besonders flüssig laufen.',
+                        Icon: MemoryStick,
+                      },
+                    ] as const
+                  ).map(({ id, title, desc, Icon }) => {
+                    const active = workflow.mediaCacheMode === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() =>
+                          onChange({
+                            ...settings,
+                            workflow: { ...workflow, mediaCacheMode: id },
+                          })
+                        }
+                        className={`flex items-start gap-3 rounded-xl p-3 text-left transition-all cursor-pointer ${
+                          active
+                            ? 'bg-[var(--qc-accent-soft)] ring-1 ring-[var(--qc-accent-ring)]'
+                            : 'studio-well hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <div
+                          className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                            active ? 'bg-[var(--qc-accent)] text-white' : 'bg-white/[0.06] text-zinc-300'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-zinc-100">{title}</div>
+                          <div className="mt-0.5 text-[10.5px] leading-snug text-zinc-400">{desc}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {workflow.mediaCacheMode === 'ram' && (() => {
+                  const ramCfg = computeDynamicRamConfig(capabilities?.systemMemory);
+                  const isAuto = workflow.ramCacheAutoLimit !== false;
+                  const effectiveLimitMb = isAuto
+                    ? ramCfg.recommendedMb
+                    : Math.max(256, Math.min(ramCfg.maxManualMb, workflow.ramCacheMaxMb || ramCfg.recommendedMb));
+                  const usedMb = Math.round(ramStats.totalBytes / (1024 * 1024));
+                  const fillPct = Math.min(100, Math.round((usedMb / Math.max(1, effectiveLimitMb)) * 100));
+                  const hasSelectedOption = ramCfg.options.some((o) => o.mb === workflow.ramCacheMaxMb);
+                  const selectValue = isAuto
+                    ? 'auto'
+                    : String(hasSelectedOption ? workflow.ramCacheMaxMb : effectiveLimitMb);
+                  const sourceNote =
+                    ramCfg.source === 'server'
+                      ? `Erkannt: ${formatRamMb(ramCfg.totalMb)} PC-RAM`
+                      : ramCfg.source === 'browser'
+                        ? `Erkannt: ca. ${formatRamMb(ramCfg.totalMb)} Geräte-RAM`
+                        : `Basis: ${formatRamMb(ramCfg.totalMb)} (geschätzt)`;
+
+                  return (
+                    <div className="studio-well space-y-2.5 rounded-xl px-3.5 py-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span className="font-semibold text-zinc-200">RAM-Limit:</span>
+                          <select
+                            value={selectValue}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === 'auto') {
+                                onChange({
+                                  ...settings,
+                                  workflow: {
+                                    ...workflow,
+                                    ramCacheAutoLimit: true,
+                                    ramCacheMaxMb: ramCfg.recommendedMb,
+                                  },
+                                });
+                              } else {
+                                onChange({
+                                  ...settings,
+                                  workflow: {
+                                    ...workflow,
+                                    ramCacheAutoLimit: false,
+                                    ramCacheMaxMb: Number(val),
+                                  },
+                                });
+                              }
+                            }}
+                            className="studio-btn rounded-lg px-2.5 py-1 font-mono text-[11px] outline-none cursor-pointer"
+                          >
+                            <option value="auto" className="bg-[var(--qc-popover-bg)]">
+                              Automatisch ({formatRamMb(ramCfg.recommendedMb)})
+                            </option>
+                            {ramCfg.options.map((opt) => (
+                              <option
+                                key={opt.mb}
+                                value={String(opt.mb)}
+                                className="bg-[var(--qc-popover-bg)]"
+                              >
+                                {opt.label}
+                              </option>
+                            ))}
+                            {!isAuto &&
+                              !ramCfg.options.some((o) => o.mb === effectiveLimitMb) && (
+                                <option
+                                  value={String(effectiveLimitMb)}
+                                  className="bg-[var(--qc-popover-bg)]"
+                                >
+                                  {formatRamMb(effectiveLimitMb)} (Benutzerdefiniert)
+                                </option>
+                              )}
+                          </select>
+                          <span className="text-[10.5px] text-zinc-400">
+                            {sourceNote}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={ramStats.count === 0 && ramStats.loadingCount === 0}
+                          onClick={() => {
+                            ramClipCache.clearAll();
+                            onNotify?.('RAM-Cache geleert.');
+                          }}
+                          className="studio-btn inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[10.5px] font-semibold text-zinc-300 disabled:opacity-40 cursor-pointer"
+                          title="Alle zwischengespeicherten Clips sofort aus dem Arbeitsspeicher entfernen"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          RAM leeren
+                        </button>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                          <div
+                            className="h-full rounded-full bg-[var(--qc-accent)] transition-all duration-300"
+                            style={{ width: `${fillPct}%` }}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] tabular-nums text-zinc-400">
+                          <span className="flex items-center gap-1.5">
+                            {ramStats.loadingCount > 0 && (
+                              <Loader2 className="h-3 w-3 animate-spin text-[var(--qc-accent)]" />
+                            )}
+                            {ramStats.loadingCount > 0
+                              ? `Lädt in RAM (${ramStats.loadingPct}%)…`
+                              : `Belegt: ${formatRamMb(usedMb)} / ${formatRamMb(effectiveLimitMb)} · ${ramStats.count} ${ramStats.count === 1 ? 'Clip' : 'Clips'}`}
+                          </span>
+                          <span>
+                            {ramStats.skippedCount > 0
+                              ? `${ramStats.skippedCount} zu groß (von Festplatte)`
+                              : `Auswahl angepasst bis ${formatRamMb(ramCfg.maxManualMb)}`}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
             </>
           )}
 
@@ -2084,7 +2342,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   />
                   <button
                     type="button"
+                    disabled={pickingExportFolder}
                     onClick={async () => {
+                      setPickingExportFolder(true);
                       try {
                         const resp = await fetch('/api/export/pick-folder', {
                           method: 'POST',
@@ -2108,14 +2368,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         }
                       } catch {
                         // fall back to focusing input
+                      } finally {
+                        setPickingExportFolder(false);
                       }
                       document.getElementById('qc-default-export-folder')?.focus();
                     }}
-                    className="studio-btn flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold cursor-pointer"
+                    className="studio-btn flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-55 cursor-pointer"
                     title="Permanenten Export-Ordner wählen"
                   >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    Ordner wählen…
+                    {pickingExportFolder ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FolderOpen className="h-3.5 w-3.5" />
+                    )}
+                    {pickingExportFolder ? 'Öffne…' : 'Ordner wählen…'}
                   </button>
                 </div>
                 <p className="text-[10.5px] leading-relaxed text-zinc-400">

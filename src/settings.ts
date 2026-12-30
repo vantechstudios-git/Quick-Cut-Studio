@@ -148,7 +148,14 @@ export interface WorkflowSettings {
   defaultExportFolder?: string;
   renderEngine: 'webgl2' | 'canvas2d';
   autoGenerateProxy: boolean;
+  mediaCacheMode: MediaCacheMode;
+  ramCacheAutoLimit: boolean;
+  ramCacheMaxMb: number;
+  mediaImportMode: MediaImportMode;
 }
+
+export type MediaCacheMode = 'disk' | 'ram';
+export type MediaImportMode = 'copy' | 'reference';
 
 export interface AppSettings {
   hotkeys: Record<HotkeyAction, string>;
@@ -326,6 +333,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
     defaultExportFolder: '',
     renderEngine: 'webgl2',
     autoGenerateProxy: false,
+    mediaCacheMode: 'disk',
+    ramCacheAutoLimit: true,
+    ramCacheMaxMb: 1024,
+    mediaImportMode: 'reference',
   },
 };
 
@@ -1133,6 +1144,16 @@ export function loadAppSettings(): AppSettings {
         ...(parsed.workflow ?? {}),
         stepMode: parsed.workflow?.stepMode === 'frame' ? 'frame' : 'seconds',
         timecodeFormat: parsed.workflow?.timecodeFormat === 'frames' ? 'frames' : 'centis',
+        mediaCacheMode: parsed.workflow?.mediaCacheMode === 'ram' ? 'ram' : 'disk',
+        ramCacheAutoLimit:
+          typeof parsed.workflow?.ramCacheAutoLimit === 'boolean'
+            ? parsed.workflow.ramCacheAutoLimit
+            : true,
+        ramCacheMaxMb:
+          typeof parsed.workflow?.ramCacheMaxMb === 'number' && Number.isFinite(parsed.workflow.ramCacheMaxMb)
+            ? Math.max(256, Math.min(131072, Math.round(parsed.workflow.ramCacheMaxMb)))
+            : DEFAULT_SETTINGS.workflow.ramCacheMaxMb,
+        mediaImportMode: parsed.workflow?.mediaImportMode === 'copy' ? 'copy' : 'reference',
       },
     };
   } catch {

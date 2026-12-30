@@ -19,6 +19,7 @@ import {
   MEDIA_DIR,
   resolveAudioEncoderArgs,
   resolveInside,
+  resolveMediaFilePath,
   resolveVideoEncoderArgs,
   TEMP_DIR,
 } from './ffmpegUtils';
@@ -167,11 +168,11 @@ function buildAssFileContent(
   if (Array.isArray(popups)) {
     for (const p of popups) {
       if (!p.text?.trim() || p.end <= p.start) continue;
-      const x = Math.round((Math.max(-50, Math.min(150, p.xPct)) / 100) * width);
-      const y = Math.round((Math.max(-50, Math.min(150, p.yPct)) / 100) * height);
+      const x = Math.round((Math.max(-100, Math.min(200, p.xPct)) / 100) * width);
+      const y = Math.round((Math.max(-100, Math.min(200, p.yPct)) / 100) * height);
       const fsPx = Math.max(14, Math.round((p.fontSize || 24) * scaleFactor));
       const subFsPx = Math.max(11, Math.round(fsPx * 0.56));
-      const fadeMs = Math.round(Math.min(0.6, p.animDuration || 0.35) * 1000);
+      const fadeMs = Math.round(Math.min(5.0, Math.max(0, p.animDuration || 0.35)) * 1000);
       const styleName = popupThemeStyles[p.theme] ? `Pop_${p.theme}` : 'Pop_inverted';
 
       let tags = `\\pos(${x},${y})\\fs${fsPx}\\fad(${fadeMs},${fadeMs})`;
@@ -219,10 +220,10 @@ function buildAssFileContent(
 }
 
 function buildVolumeExpr(baseVolume: number, kfs?: VolumeKeyframe[]): string {
-  const safeBase = Math.max(0, Math.min(2, Number.isFinite(baseVolume) ? baseVolume : 1));
+  const safeBase = Math.max(0, Math.min(5, Number.isFinite(baseVolume) ? baseVolume : 1));
   if (!kfs || kfs.length === 0) return safeBase.toFixed(3);
   const sorted = [...kfs].sort((a, b) => a.time - b.time);
-  const clampV = (v: number) => Math.max(0, Math.min(2, Number.isFinite(v) ? v : 1)).toFixed(3);
+  const clampV = (v: number) => Math.max(0, Math.min(5, Number.isFinite(v) ? v : 1)).toFixed(3);
   if (sorted.length === 1) return clampV(sorted[0].volume);
 
   // Build nested if(lt(t, t1), expr0, ...) expression for FFmpeg volume eval=frame
@@ -291,13 +292,13 @@ function getChromaKeyFilterSteps(clip: VideoClip): string[] {
 function getColorFilterParts(clip: VideoClip): { pre: string[]; chroma: string[]; post: string[] } {
   const pre: string[] = [];
   const post: string[] = [];
-  const brightness = Number.isFinite(clip.brightness) ? Math.max(-0.5, Math.min(0.5, clip.brightness)) : 0;
-  const contrast = Number.isFinite(clip.contrast) ? Math.max(0.5, Math.min(2.0, clip.contrast)) : 1;
-  const saturation = Number.isFinite(clip.saturation) ? Math.max(0, Math.min(2.5, clip.saturation)) : 1;
-  const sharpness = Number.isFinite(clip.sharpness) ? Math.max(0, Math.min(2.0, clip.sharpness)) : 0;
+  const brightness = Number.isFinite(clip.brightness) ? Math.max(-1.0, Math.min(1.0, clip.brightness)) : 0;
+  const contrast = Number.isFinite(clip.contrast) ? Math.max(0.0, Math.min(5.0, clip.contrast)) : 1;
+  const saturation = Number.isFinite(clip.saturation) ? Math.max(0, Math.min(5.0, clip.saturation)) : 1;
+  const sharpness = Number.isFinite(clip.sharpness) ? Math.max(0, Math.min(5.0, clip.sharpness)) : 0;
   const vignette = Number.isFinite(clip.vignette) ? Math.max(0, Math.min(1.0, clip.vignette)) : 0;
-  const blur = Number.isFinite(clip.blur) ? Math.max(0, Math.min(20, clip.blur ?? 0)) : 0;
-  const hue = Number.isFinite(clip.hue) ? Math.max(-180, Math.min(180, clip.hue ?? 0)) : 0;
+  const blur = Number.isFinite(clip.blur) ? Math.max(0, Math.min(100, clip.blur ?? 0)) : 0;
+  const hue = Number.isFinite(clip.hue) ? Math.max(-360, Math.min(360, clip.hue ?? 0)) : 0;
   const sepia = Number.isFinite(clip.sepia) ? Math.max(0, Math.min(1, clip.sepia ?? 0)) : 0;
 
   if (clip.flipH) pre.push('hflip');
@@ -324,9 +325,9 @@ function getColorFilterParts(clip: VideoClip): { pre: string[]; chroma: string[]
 
   // Basic + Pro exposure/contrast/saturation
   const pg = clip.proGrade?.enabled ? clip.proGrade : null;
-  const effBright = Math.max(-0.8, Math.min(0.8, brightness + (pg ? pg.exposure * 0.18 + pg.shadows * 0.06 + pg.highlights * 0.06 : 0)));
-  const effContrast = Math.max(0.4, Math.min(2.4, contrast + (pg ? (pg.whites - pg.blacks) * 0.18 : 0)));
-  const effSat = Math.max(0, Math.min(2.8, saturation + (pg ? pg.vibrance * 0.45 : 0)));
+  const effBright = Math.max(-1.0, Math.min(1.0, brightness + (pg ? pg.exposure * 0.18 + pg.shadows * 0.06 + pg.highlights * 0.06 : 0)));
+  const effContrast = Math.max(0.0, Math.min(5.0, contrast + (pg ? (pg.whites - pg.blacks) * 0.18 : 0)));
+  const effSat = Math.max(0, Math.min(5.0, saturation + (pg ? pg.vibrance * 0.45 : 0)));
 
   if (
     Math.abs(effBright) > 0.005 ||
@@ -390,11 +391,11 @@ function getColorFilterParts(clip: VideoClip): { pre: string[]; chroma: string[]
   }
 
   if (blur > 0.2) {
-    filters.push(`gblur=sigma=${Math.min(18, blur).toFixed(2)}`);
+    filters.push(`gblur=sigma=${Math.min(80, blur).toFixed(2)}`);
   }
 
   if (sharpness > 0.05) {
-    const amount = Math.min(1.5, sharpness * 0.75);
+    const amount = Math.min(4.0, sharpness * 0.75);
     filters.push(`unsharp=5:5:${amount.toFixed(2)}:5:5:0.0`);
   }
 
@@ -668,7 +669,7 @@ export function buildRenderCommand(
   const clipMediaPath = (mediaId: string): string | null => {
     const asset = mediaMap.get(mediaId);
     if (!asset) return null;
-    return resolveInside(MEDIA_DIR, asset.serverFile);
+    return resolveMediaFilePath(asset.serverFile);
   };
 
   const uniqueInputClips: Array<VideoClip | AudioClip> = [];
@@ -818,10 +819,12 @@ export function buildRenderCommand(
       const speed = Math.max(0.25, Math.min(20, clip.speed || 1));
       const start = Math.max(0, clip.start);
       const end = start + dur;
-      const scaleVal = Math.max(0.1, Math.min(3.0, clip.scale || 1));
-      const targetW = Math.max(16, Math.round((width * scaleVal) / 2) * 2);
-      const opacity = Math.max(0.1, Math.min(1.0, clip.opacity ?? 1));
-      const rotDeg = Math.max(-180, Math.min(180, clip.rotation || 0));
+      const scaleVal = Math.max(0.01, Math.min(20.0, clip.scale || 1));
+      const rawTargetW = Math.max(16, Math.round((width * scaleVal) / 2) * 2);
+      const opacity = Math.max(0.0, Math.min(1.0, clip.opacity ?? 1));
+      const rotDeg = Math.max(-3600, Math.min(3600, clip.rotation || 0));
+      const cx = (clip.xPct / 100) * width;
+      const cy = (clip.yPct / 100) * height;
 
       const ovBaseLabel = `ov_base_${tIdx}_${i}`;
       const ovLabel = `ov_${tIdx}_${i}`;
@@ -837,7 +840,27 @@ export function buildRenderCommand(
         clip,
         `sck_${tIdx}_${i}`
       );
-      const chain: string[] = [`scale=${targetW}:-2`, 'format=yuva420p'];
+      const chain: string[] = [];
+      let overlayXExpr = `${cx.toFixed(1)}-w/2`;
+      let overlayYExpr = `${cy.toFixed(1)}-h/2`;
+
+      // Prevent FFmpeg OOM on extreme manual zoom (e.g., 500%–2000%) by pre-cropping
+      // unrotated clips to the visible viewport slice before scaling.
+      if (Math.abs(rotDeg) <= 0.5 && rawTargetW > 8192) {
+        const u0 = Math.max(0, Math.min(0.999, 0.5 - cx / rawTargetW));
+        const u1 = Math.max(u0 + 0.001, Math.min(1, 0.5 + (width - cx) / rawTargetW));
+        const croppedW = Math.max(16, Math.round((rawTargetW * (u1 - u0)) / 2) * 2);
+        const croppedCenterX = cx - rawTargetW / 2 + ((u0 + u1) / 2) * rawTargetW;
+        chain.push(
+          `crop=w=max(2\\,trunc(iw*${(u1 - u0).toFixed(6)}/2)*2):h=ih:x=trunc(iw*${u0.toFixed(6)}):y=0`
+        );
+        chain.push(`scale=${croppedW}:-2`);
+        overlayXExpr = `${croppedCenterX.toFixed(1)}-w/2`;
+      } else {
+        const safeW = Math.min(8192, rawTargetW);
+        chain.push(`scale=${safeW}:-2`);
+      }
+      chain.push('format=yuva420p');
 
       if (Math.abs(rotDeg) > 0.5) {
         const rad = (rotDeg * Math.PI) / 180;
@@ -862,8 +885,56 @@ export function buildRenderCommand(
 
       filterParts.push(`[${ovBaseLabel}]${chain.join(',')}[${ovLabel}]`);
 
-      const cx = (clip.xPct / 100) * width;
-      const cy = (clip.yPct / 100) * height;
+      let fgLabel = ovLabel;
+      const sh = clip.shadow;
+      if (sh?.enabled && (sh.opacity ?? 0) > 0.005) {
+        const shUid = `sh_${tIdx}_${i}`;
+        const shBgLabel = `shbg_${tIdx}_${i}`;
+        const refScale = Math.min(width, height) / 1080;
+        const rawHex = (sh.color || '#000000').replace('#', '').trim();
+        const hexFull =
+          rawHex.length === 3
+            ? rawHex.split('').map((c) => c + c).join('')
+            : rawHex.replace(/[^0-9a-fA-F]/g, '').padEnd(6, '0').slice(0, 6);
+        const shColorHex = `0x${hexFull}`;
+        const shAlpha = Math.max(0, Math.min(1, sh.opacity ?? 0.65));
+        const shBlur = Math.max(0, Math.min(160, (sh.blur ?? 32) * refScale));
+        const shOffX = Math.round((sh.offsetX ?? 0) * refScale);
+        const shOffY = Math.round((sh.offsetY ?? 14) * refScale);
+        const shSpread = Math.max(0, Math.min(120, (sh.spread ?? 0) * refScale));
+        const padPx = Math.max(4, Math.ceil((shBlur * 1.8 + shSpread + 8) / 2) * 2);
+
+        const maskOps: string[] = ['alphaextract', 'format=gray'];
+        if (shSpread >= 0.75) {
+          const spSigma = Math.max(0.8, shSpread * 0.6);
+          maskOps.push(`gblur=sigma=${spSigma.toFixed(2)}`);
+          maskOps.push(`lut=y='clip((val-18)*5,0,255)'`);
+        }
+        if (shBlur >= 0.75) {
+          const sigma = Math.max(0.5, shBlur * 0.5);
+          maskOps.push(`gblur=sigma=${sigma.toFixed(2)}`);
+        }
+
+        filterParts.push(`[${ovLabel}]split=2[${shUid}_src][${shUid}_fg]`);
+        filterParts.push(
+          `[${shUid}_src]pad=iw+${padPx * 2}:ih+${padPx * 2}:${padPx}:${padPx}:color=black@0,format=yuva420p,split=2[${shUid}_colin][${shUid}_ain]`
+        );
+        filterParts.push(`[${shUid}_ain]${maskOps.join(',')}[${shUid}_mask]`);
+        filterParts.push(
+          `[${shUid}_colin]drawbox=x=0:y=0:w=iw:h=ih:color=${shColorHex}@1:t=fill,format=yuva420p[${shUid}_col]`
+        );
+        filterParts.push(
+          `[${shUid}_col][${shUid}_mask]alphamerge,colorchannelmixer=aa=${shAlpha.toFixed(3)}[${shUid}_out]`
+        );
+        const shOffXStr = shOffX >= 0 ? `+${shOffX}` : `${shOffX}`;
+        const shOffYStr = shOffY >= 0 ? `+${shOffY}` : `${shOffY}`;
+        filterParts.push(
+          `[${currentVideo}][${shUid}_out]overlay=x=${overlayXExpr}${shOffXStr}:y=${overlayYExpr}${shOffYStr}:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})':eof_action=pass[${shBgLabel}]`
+        );
+        currentVideo = shBgLabel;
+        fgLabel = `${shUid}_fg`;
+      }
+
       const nextVideo = `mix_${tIdx}_${i}`;
       const blendMode = mapFfmpegBlendMode(clip.blendMode);
       if (blendMode) {
@@ -871,14 +942,14 @@ export function buildRenderCommand(
         const bo = `bo_${tIdx}_${i}`;
         filterParts.push(`[${currentVideo}]split=2[${bb}_a][${bb}_b]`);
         filterParts.push(
-          `[${bb}_b][${ovLabel}]overlay=x=${cx.toFixed(1)}-w/2:y=${cy.toFixed(1)}-h/2:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})':eof_action=pass[${bo}]`
+          `[${bb}_b][${fgLabel}]overlay=x=${overlayXExpr}:y=${overlayYExpr}:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})':eof_action=pass[${bo}]`
         );
         filterParts.push(
           `[${bb}_a][${bo}]blend=all_mode=${blendMode}:all_opacity=${opacity.toFixed(2)}:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})'[${nextVideo}]`
         );
       } else {
         filterParts.push(
-          `[${currentVideo}][${ovLabel}]overlay=x=${cx.toFixed(1)}-w/2:y=${cy.toFixed(1)}-h/2:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})':eof_action=pass[${nextVideo}]`
+          `[${currentVideo}][${fgLabel}]overlay=x=${overlayXExpr}:y=${overlayYExpr}:enable='between(t,${start.toFixed(3)},${end.toFixed(3)})':eof_action=pass[${nextVideo}]`
         );
       }
       currentVideo = nextVideo;

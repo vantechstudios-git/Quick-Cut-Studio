@@ -8,7 +8,9 @@ import {
   LUTS_DIR,
   MEDIA_DIR,
   probeMedia,
+  registerLinkedMedia,
   resolveInside,
+  resolveMediaFilePath,
   runProcess,
   SAFE_FILE_RE,
   TEMP_DIR,
@@ -47,10 +49,21 @@ export function registerProToolRoutes(app: Express): void {
   // ---- Batch check if media files exist on disk (for offline detection / relink) ----
   app.post('/api/media/check-availability', (req: Request, res: Response) => {
     const files = Array.isArray(req.body?.serverFiles) ? (req.body.serverFiles as unknown[]) : [];
+    const sourcePaths =
+      req.body?.sourcePaths && typeof req.body.sourcePaths === 'object'
+        ? (req.body.sourcePaths as Record<string, unknown>)
+        : {};
     const status: Record<string, boolean> = {};
     for (const f of files) {
       if (typeof f !== 'string' || !SAFE_FILE_RE.test(f)) continue;
-      const p = resolveInside(MEDIA_DIR, f);
+      const hintPath = sourcePaths[f];
+      if (typeof hintPath === 'string' && hintPath.trim() && !hintPath.includes('\0')) {
+        const resolvedHint = path.resolve(hintPath.trim());
+        if (fs.existsSync(resolvedHint)) {
+          registerLinkedMedia(f, resolvedHint);
+        }
+      }
+      const p = resolveMediaFilePath(f);
       status[f] = Boolean(p && fs.existsSync(p));
     }
     res.json({ status });
@@ -68,7 +81,7 @@ export function registerProToolRoutes(app: Express): void {
         res.status(400).json({ error: 'Ungültige Mediendatei.' });
         return;
       }
-      const sourcePath = resolveInside(MEDIA_DIR, serverFile);
+      const sourcePath = resolveMediaFilePath(serverFile);
       if (!sourcePath || !fs.existsSync(sourcePath)) {
         res.status(404).json({ error: 'Quelldatei nicht gefunden.' });
         return;
@@ -133,7 +146,7 @@ export function registerProToolRoutes(app: Express): void {
         res.status(400).json({ error: 'Ungültiger Dateiname.' });
         return;
       }
-      const sourcePath = resolveInside(MEDIA_DIR, filename);
+      const sourcePath = resolveMediaFilePath(filename);
       if (!sourcePath || !fs.existsSync(sourcePath)) {
         res.status(404).json({ error: 'Quelldatei nicht gefunden.' });
         return;
@@ -213,7 +226,7 @@ export function registerProToolRoutes(app: Express): void {
         res.status(400).json({ error: 'Ungültiger Dateiname.' });
         return;
       }
-      const sourcePath = resolveInside(MEDIA_DIR, filename);
+      const sourcePath = resolveMediaFilePath(filename);
       if (!sourcePath || !fs.existsSync(sourcePath)) {
         res.status(404).json({ error: 'Quelldatei nicht gefunden.' });
         return;
@@ -349,7 +362,7 @@ export function registerProToolRoutes(app: Express): void {
         res.status(400).json({ error: 'Ungültiger Dateiname.' });
         return;
       }
-      const sourcePath = resolveInside(MEDIA_DIR, filename);
+      const sourcePath = resolveMediaFilePath(filename);
       if (!sourcePath || !fs.existsSync(sourcePath)) {
         res.status(404).json({ error: 'Medium nicht gefunden.' });
         return;
@@ -413,7 +426,7 @@ export function registerProToolRoutes(app: Express): void {
         res.status(400).json({ error: 'Ungültiger Dateiname.' });
         return;
       }
-      const sourcePath = resolveInside(MEDIA_DIR, filename);
+      const sourcePath = resolveMediaFilePath(filename);
       if (!sourcePath || !fs.existsSync(sourcePath)) {
         res.status(404).json({ error: 'Medium nicht gefunden.' });
         return;
@@ -462,7 +475,7 @@ export function registerProToolRoutes(app: Express): void {
         res.status(400).json({ error: 'Ungültiger Dateiname.' });
         return;
       }
-      const sourcePath = resolveInside(MEDIA_DIR, filename);
+      const sourcePath = resolveMediaFilePath(filename);
       if (!sourcePath || !fs.existsSync(sourcePath)) {
         res.status(404).json({ error: 'Medium nicht gefunden.' });
         return;
@@ -555,7 +568,7 @@ export function registerProToolRoutes(app: Express): void {
         res.status(400).json({ error: 'Ungültiger Dateiname.' });
         return;
       }
-      const sourcePath = resolveInside(MEDIA_DIR, filename);
+      const sourcePath = resolveMediaFilePath(filename);
       if (!sourcePath || !fs.existsSync(sourcePath)) {
         res.status(404).json({ error: 'Medium nicht gefunden.' });
         return;

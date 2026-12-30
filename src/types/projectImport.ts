@@ -1,6 +1,6 @@
 import type { AspectRatioId, ProjectState } from '../types';
 
-export type ImportSourceApp = 'camtasia' | 'filmora';
+export type ImportSourceApp = 'camtasia' | 'filmora' | 'shotcut';
 
 export type ImportSourceFormat =
   | 'camtasia-tscproj'
@@ -10,6 +10,7 @@ export type ImportSourceFormat =
   | 'filmora-wfpbundle'
   | 'filmora-wve'
   | 'filmora-json'
+  | 'shotcut-mlt'
   | 'unknown';
 
 export type ImportIssueSeverity = 'error' | 'warning' | 'info';

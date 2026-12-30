@@ -26,6 +26,7 @@ import {
   stemLower,
 } from './featureMaps';
 import { parseFilmoraArchive, type FilmoraArchiveEntry } from './filmoraParser';
+import { parseShotcutMlt } from './shotcutParser';
 
 const MAX_ZIP_ENTRIES = 50000;
 const MAX_SINGLE_TEXT_BYTES = 128 * 1024 * 1024; // 128 MiB
@@ -37,6 +38,7 @@ const TEXT_EXTENSIONS = new Set([
   '.xml',
   '.tscproj',
   '.camproj',
+  '.mlt',
   '.wve',
   '.ws',
   '.wsp',
@@ -301,7 +303,7 @@ function openZipEntries(
               if (text !== null) {
                 // Only keep extensionless/generic .dat files if they look like JSON, XML, SRT or key=value text
                 const trimmed = text.trimStart();
-                const isExplicit = ['.json', '.xml', '.tscproj', '.camproj', '.srt', '.vtt', '.ws', '.fcpxml', '.wve', '.tlp'].includes(ext);
+                const isExplicit = ['.json', '.xml', '.tscproj', '.camproj', '.mlt', '.srt', '.vtt', '.ws', '.fcpxml', '.wve', '.tlp'].includes(ext);
                 if (
                   isExplicit ||
                   trimmed.startsWith('{') ||
@@ -488,6 +490,13 @@ export async function importExternalProject(
         return res;
       }
 
+      const mltEntry = textEntries.find((e) => e.relPath.toLowerCase().endsWith('.mlt') && e.textContent);
+      if (mltEntry?.textContent) {
+        const res = parseShotcutMlt(mltEntry.textContent, safeName);
+        await ingestEmbeddedMedia(res, embeddedMedia);
+        return res;
+      }
+
       // Otherwise treat as Filmora .wfp / .wfpbundle archive
       const format: ImportSourceFormat =
         ext === '.wfpbundle' || embeddedMedia.length > 0 ? 'filmora-wfpbundle' : 'filmora-wfp';
@@ -508,8 +517,13 @@ export async function importExternalProject(
       throw new Error('Die hochgeladene Projektdatei ist leer.');
     }
 
-    // XML detection (.camproj, .wve, .xml)
+    // XML detection (.mlt, .camproj, .wve, .xml)
     if (trimmed.startsWith('<')) {
+      const looksShotcut =
+        ext === '.mlt' || /<mlt[\s>]/i.test(trimmed.slice(0, 4000));
+      if (looksShotcut) {
+        return parseShotcutMlt(rawText, safeName);
+      }
       const looksCamtasia =
         ext === '.camproj' || /<csproject|<generictrack|<vmfile|<screenvmfile|<sourcebin/i.test(trimmed.slice(0, 8000));
       if (looksCamtasia) {
@@ -549,7 +563,7 @@ export async function importExternalProject(
     }
 
     throw new Error(
-      `Dateiformat „${ext || 'unbekannt'}“ wurde nicht erkannt. Unterstützt: Camtasia (.tscproj, .camproj, .cmproj) und Filmora (.wfp, .wfpbundle, .wve, .xml, .json, .zip).`
+      `Dateiformat „${ext || 'unbekannt'}“ wurde nicht erkannt. Unterstützt: Shotcut (.mlt), Camtasia (.tscproj, .camproj, .cmproj) und Filmora (.wfp, .wfpbundle, .wve, .xml, .json, .zip).`
     );
   } finally {
     try {

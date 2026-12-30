@@ -17,8 +17,10 @@ import {
   probeMedia,
   PROJECTS_DIR,
   PROXY_DIR,
+  registerLinkedMedia,
   RENDERS_DIR,
   resolveInside,
+  resolveMediaFilePath,
   runProcess,
   SAFE_FILE_RE,
   SAFE_ID_RE,
@@ -34,6 +36,7 @@ import {
 } from './server/projectArchive';
 import { importExternalProject } from './server/importers';
 import { registerProToolRoutes } from './server/proTools';
+import { registerAudioRecorderRoutes } from './server/audioRecorder';
 
 ensureDataDirs();
 
@@ -153,12 +156,19 @@ app.use((req, res, next) => {
 });
 
 registerProToolRoutes(app);
+registerAudioRecorderRoutes(app);
 
 // ---- Capabilities & Health ----
 app.get('/api/capabilities', async (_req: Request, res: Response) => {
   try {
     const caps = await detectCapabilities();
-    res.json(caps);
+    res.json({
+      ...caps,
+      systemMemory: {
+        totalMb: Math.round(os.totalmem() / (1024 * 1024)),
+        freeMb: Math.round(os.freemem() / (1024 * 1024)),
+      },
+    });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Fehler bei Encoder-Erkennung.' });
   }
@@ -417,6 +427,7 @@ function guessMimeFromExt(ext: string): string {
 
 app.post('/api/media/import-paths', async (req: Request, res: Response) => {
   const rawPaths = Array.isArray(req.body?.paths) ? req.body.paths : [];
+  const mode: 'copy' | 'reference' = req.body?.mode === 'reference' ? 'reference' : 'copy';
   if (rawPaths.length === 0) {
     res.status(400).json({ error: 'Keine Dateipfade übergeben.' });
     return;
@@ -457,10 +468,17 @@ app.post('/api/media/import-paths', async (req: Request, res: Response) => {
       continue;
     }
 
+    const isReference = mode === 'reference';
+    const mediaDiskPath = isReference ? sourcePath : finalPath;
+
     try {
-      fs.copyFileSync(sourcePath, finalPath);
-      const probe = await probeMedia(finalPath);
-      const stat = fs.statSync(finalPath);
+      if (isReference) {
+        registerLinkedMedia(serverFile, sourcePath);
+      } else {
+        fs.copyFileSync(sourcePath, finalPath);
+      }
+      const probe = await probeMedia(mediaDiskPath);
+      const stat = fs.statSync(mediaDiskPath);
       const isImage = IMAGE_EXTENSIONS.has(ext);
       const isAudioOnly = !isImage && (AUDIO_EXTENSIONS.has(ext) || !probe.hasVideo);
 
@@ -468,7 +486,7 @@ app.post('/api/media/import-paths', async (req: Request, res: Response) => {
       if (isImage) {
         const thumbFile = `${mediaId}.jpg`;
         const thumbPath = resolveInside(THUMBS_DIR, thumbFile);
-        if (thumbPath && (await createThumbnail(finalPath, thumbPath, 0))) {
+        if (thumbPath && (await createThumbnail(mediaDiskPath, thumbPath, 0))) {
           thumbnailUrl = `/api/thumbs/${thumbFile}`;
         } else {
           thumbnailUrl = `/api/media/${serverFile}`;
@@ -476,7 +494,7 @@ app.post('/api/media/import-paths', async (req: Request, res: Response) => {
       } else if (!isAudioOnly) {
         const thumbFile = `${mediaId}.jpg`;
         const thumbPath = resolveInside(THUMBS_DIR, thumbFile);
-        if (thumbPath && (await createThumbnail(finalPath, thumbPath, probe.duration))) {
+        if (thumbPath && (await createThumbnail(mediaDiskPath, thumbPath, probe.duration))) {
           thumbnailUrl = `/api/thumbs/${thumbFile}`;
         }
       }
@@ -499,12 +517,15 @@ app.post('/api/media/import-paths', async (req: Request, res: Response) => {
         pixFmt: probe.pixFmt || undefined,
         serverFile,
         thumbnailUrl,
+        ...(isReference ? { isLinked: true, sourcePath } : {}),
       });
     } catch (err) {
-      try {
-        if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
-      } catch {
-        // ignore
+      if (!isReference) {
+        try {
+          if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
+        } catch {
+          // ignore
+        }
       }
       errors.push(`${baseName}: ${err instanceof Error ? err.message : 'Import fehlgeschlagen.'}`);
     }
@@ -888,7 +909,7 @@ app.post('/api/media/:filename/proxy', async (req: Request, res: Response) => {
     res.status(400).json({ error: 'Ungültiger Dateiname.' });
     return;
   }
-  const sourcePath = resolveInside(MEDIA_DIR, filename);
+  const sourcePath = resolveMediaFilePath(filename);
   if (!sourcePath || !fs.existsSync(sourcePath)) {
     res.status(404).json({ error: 'Medium nicht gefunden.' });
     return;
@@ -1127,7 +1148,7 @@ app.get('/api/media/proxy/:filename', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Ungültiger Dateiname.' });
     return;
   }
-  const sourcePath = resolveInside(MEDIA_DIR, filename);
+  const sourcePath = resolveMediaFilePath(filename);
   if (!sourcePath || !fs.existsSync(sourcePath)) {
     res.status(404).json({ error: 'Medium nicht gefunden.' });
     return;
@@ -1234,7 +1255,7 @@ app.get('/api/media/:filename', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Ungültiger Dateiname.' });
     return;
   }
-  const filePath = resolveInside(MEDIA_DIR, filename);
+  const filePath = resolveMediaFilePath(filename);
   if (!filePath || !fs.existsSync(filePath)) {
     res.status(404).json({ error: 'Medium nicht gefunden.' });
     return;
@@ -1651,7 +1672,7 @@ app.post('/api/render-jobs', async (req: Request, res: Response) => {
         if (!referencedMediaIds.has(asset.id) || asset.type === 'image' || !asset.serverFile) {
           return asset;
         }
-        const mediaPath = resolveInside(MEDIA_DIR, asset.serverFile);
+        const mediaPath = resolveMediaFilePath(asset.serverFile);
         if (!mediaPath || !fs.existsSync(mediaPath)) return asset;
         try {
           const probe = await probeMedia(mediaPath);
@@ -1928,6 +1949,62 @@ app.post('/api/export/pick-folder', async (req: Request, res: Response) => {
   }
 
   res.json({ supported: false, path: null });
+});
+
+app.post('/api/media/pick-files', async (req: Request, res: Response) => {
+  const allowMultiple = req.body?.multiple !== false;
+  const exts = Array.from(ALLOWED_MEDIA_EXTENSIONS);
+  const parseLines = (raw: string | null): string[] =>
+    raw
+      ? raw
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter((s) => Boolean(s) && !s.includes('\0'))
+      : [];
+
+  if (process.platform === 'win32') {
+    const winFilter = exts.map((e) => `*${e}`).join(';');
+    const psScript = [
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$d = New-Object System.Windows.Forms.OpenFileDialog',
+      "$d.Title = 'Mediendateien auswählen'",
+      `$d.Multiselect = $${allowMultiple ? 'true' : 'false'}`,
+      `$d.Filter = 'Medien (${winFilter})|${winFilter}|Alle Dateien (*.*)|*.*'`,
+      'if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write(($d.FileNames -join "`n")) }',
+    ].join('; ');
+    const result = await tryPickFolderCommand('powershell', ['-NoProfile', '-STA', '-Command', psScript]);
+    res.json({ supported: result.found, paths: parseLines(result.path) });
+    return;
+  }
+
+  if (process.platform === 'darwin') {
+    const script = allowMultiple
+      ? 'set fs to choose file with prompt "Mediendateien auswählen" with multiple selections allowed\nset out to ""\nrepeat with f in fs\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out'
+      : 'POSIX path of (choose file with prompt "Mediendatei auswählen")';
+    const result = await tryPickFolderCommand('osascript', ['-e', script]);
+    res.json({ supported: result.found, paths: parseLines(result.path) });
+    return;
+  }
+
+  // Linux / BSD: prefer zenity, fallback to kdialog
+  const zenityFilter = exts.map((e) => `*${e}`).join(' ');
+  const zenityArgs = ['--file-selection', '--title=Mediendateien auswählen', `--file-filter=Medien | ${zenityFilter}`];
+  if (allowMultiple) zenityArgs.push('--multiple', '--separator=\n');
+  const zenityRes = await tryPickFolderCommand('zenity', zenityArgs);
+  if (zenityRes.found) {
+    res.json({ supported: true, paths: parseLines(zenityRes.path) });
+    return;
+  }
+
+  const kdialogArgs = ['--getopenfilename', os.homedir(), `${zenityFilter} | Mediendateien`, '--title', 'Mediendateien auswählen'];
+  if (allowMultiple) kdialogArgs.push('--multiple', '--separate-output');
+  const kdialogRes = await tryPickFolderCommand('kdialog', kdialogArgs);
+  if (kdialogRes.found) {
+    res.json({ supported: true, paths: parseLines(kdialogRes.path) });
+    return;
+  }
+
+  res.json({ supported: false, paths: [] });
 });
 
 app.post('/api/export/open-folder', (req: Request, res: Response) => {

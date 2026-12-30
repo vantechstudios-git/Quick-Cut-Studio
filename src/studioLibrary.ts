@@ -1,5 +1,6 @@
 import type {
   ChromaKeySettings,
+  ClipShadowSettings,
   CropZoomRect,
   CropZoomSettings,
   CustomEffectDef,
@@ -59,6 +60,50 @@ export const DEFAULT_CROP_ZOOM: CropZoomSettings = {
   startBox: { x: 0.06, y: 0.06, w: 0.88, h: 0.88 } as CropZoomRect,
   endBox: { x: 0.16, y: 0.16, w: 0.68, h: 0.68 } as CropZoomRect,
 };
+
+export const DEFAULT_CLIP_SHADOW: ClipShadowSettings = {
+  enabled: false,
+  color: '#000000',
+  opacity: 0.65,
+  blur: 32,
+  offsetX: 0,
+  offsetY: 14,
+  spread: 0,
+};
+
+export interface ClipShadowPreset {
+  id: string;
+  label: string;
+  settings: Omit<ClipShadowSettings, 'enabled'>;
+}
+
+export const CLIP_SHADOW_PRESETS: ClipShadowPreset[] = [
+  {
+    id: 'soft',
+    label: 'Weich',
+    settings: { color: '#000000', opacity: 0.6, blur: 36, offsetX: 0, offsetY: 14, spread: 0 },
+  },
+  {
+    id: 'depth',
+    label: 'Tiefe',
+    settings: { color: '#000000', opacity: 0.78, blur: 52, offsetX: 0, offsetY: 26, spread: 4 },
+  },
+  {
+    id: 'hard',
+    label: 'Hart',
+    settings: { color: '#000000', opacity: 0.85, blur: 4, offsetX: 12, offsetY: 12, spread: 0 },
+  },
+  {
+    id: 'halo',
+    label: 'Schein',
+    settings: { color: '#ffffff', opacity: 0.55, blur: 34, offsetX: 0, offsetY: 0, spread: 6 },
+  },
+  {
+    id: 'glow',
+    label: 'Glow',
+    settings: { color: '#38bdf8', opacity: 0.68, blur: 44, offsetX: 0, offsetY: 0, spread: 8 },
+  },
+];
 
 export interface MarkerColorSpec {
   id: TimelineMarkerColor;

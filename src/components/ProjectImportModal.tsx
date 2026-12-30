@@ -39,7 +39,7 @@ interface ProjectImportModalProps {
   onJumpToTime?: (timeSec: number) => void;
 }
 
-const ACCEPTED_PROJECT_EXTS = '.tscproj,.camproj,.cmproj,.wfp,.wfpbundle,.wve,.xml,.json,.zip';
+const ACCEPTED_PROJECT_EXTS = '.mlt,.tscproj,.camproj,.cmproj,.wfp,.wfpbundle,.wve,.xml,.json,.zip';
 
 const CATEGORY_LABELS: Record<ImportIssueCategory, string> = {
   media: 'Medien',
@@ -63,6 +63,7 @@ const FORMAT_LABELS: Record<string, string> = {
   'filmora-wfpbundle': 'Filmora Bundle (.wfpbundle)',
   'filmora-wve': 'Filmora XML (.wve)',
   'filmora-json': 'Filmora JSON',
+  'shotcut-mlt': 'Shotcut (.mlt)',
 };
 
 function normName(name: string): string {
@@ -77,8 +78,14 @@ function normStem(name: string): string {
 }
 
 function buildReportText(report: ProjectImportResult): string {
+  const appLabel =
+    report.sourceApp === 'camtasia'
+      ? 'Camtasia'
+      : report.sourceApp === 'shotcut'
+        ? 'Shotcut'
+        : 'Filmora';
   const lines: string[] = [
-    `Quick Cut Studio – Import-Bericht (${report.sourceApp === 'camtasia' ? 'Camtasia' : 'Filmora'})`,
+    `Quick Cut Studio – Import-Bericht (${appLabel})`,
     `================================================================`,
     `Projekt:       ${report.projectName}`,
     `Quelldatei:    ${report.fileName}`,
@@ -519,11 +526,11 @@ export const ProjectImportModal: React.FC<ProjectImportModalProps> = ({
                         Projektdatei hier ablegen oder auswählen
                       </p>
                       <p className="text-xs text-zinc-400">
-                        Unterstützt werden Filmora- und Camtasia-Projekte sowie gepackte Medien-Bundles
+                        Unterstützt werden Shotcut-, Filmora- und Camtasia-Projekte sowie gepackte Medien-Bundles
                       </p>
                     </div>
                     <div className="mt-1 flex flex-wrap justify-center gap-1.5">
-                      {['.tscproj', '.camproj', '.cmproj', '.wfp', '.wfpbundle', '.wve', '.xml', '.json', '.zip'].map((ext) => (
+                      {['.mlt', '.tscproj', '.camproj', '.cmproj', '.wfp', '.wfpbundle', '.wve', '.xml', '.json', '.zip'].map((ext) => (
                         <span
                           key={ext}
                           className="rounded-md bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] font-medium text-zinc-300"
@@ -543,7 +550,13 @@ export const ProjectImportModal: React.FC<ProjectImportModalProps> = ({
                 </div>
               )}
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="studio-well rounded-xl p-3.5 space-y-1.5">
+                  <div className="text-xs font-bold text-zinc-100">Shotcut Support</div>
+                  <p className="text-[11px] leading-relaxed text-zinc-400">
+                    Shotcut / MLT (<span className="font-mono text-zinc-300">.mlt</span>). Übernimmt Spuren, Clips, Schnitte, Speed (Timewarp), Übergänge, Fades, Position/Skalierung, Farb-/Blur-Filter und Text-Overlays.
+                  </p>
+                </div>
                 <div className="studio-well rounded-xl p-3.5 space-y-1.5">
                   <div className="text-xs font-bold text-zinc-100">Camtasia Support</div>
                   <p className="text-[11px] leading-relaxed text-zinc-400">
@@ -568,7 +581,11 @@ export const ProjectImportModal: React.FC<ProjectImportModalProps> = ({
                 <div className="space-y-0.5 min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="rounded-md bg-indigo-500/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-indigo-200">
-                      {report.sourceApp === 'camtasia' ? 'Camtasia' : 'Filmora'}
+                      {report.sourceApp === 'camtasia'
+                        ? 'Camtasia'
+                        : report.sourceApp === 'shotcut'
+                          ? 'Shotcut'
+                          : 'Filmora'}
                     </span>
                     <span className="truncate text-sm font-bold text-zinc-100">{report.projectName}</span>
                   </div>
