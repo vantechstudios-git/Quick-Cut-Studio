@@ -8,7 +8,8 @@
 
 param(
   [switch]$SkipOpenFolder,
-  [switch]$ForceRedownload
+  [switch]$ForceRedownload,
+  [switch]$ExeOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,7 +41,7 @@ function Refresh-EnvPath {
   $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
   $userPath    = [Environment]::GetEnvironmentVariable('Path', 'User')
   $cargoBin    = Join-Path $env:USERPROFILE '.cargo\bin'
-  $env:Path    = "$cargoBin;$machinePath;$userPath"
+  $env:Path    = "$cargoBin;$env:Path;$machinePath;$userPath"
 }
 
 function Ensure-Command([string]$CmdName, [string]$WingetId, [string]$Label) {
@@ -310,11 +311,17 @@ try {
     Write-Ok 'Icon-Set bereits vorhanden.'
   }
 
-  # 7. Windows-Installer (NSIS .exe & .msi) bauen
-  Write-Step '7/7' 'Windows-Installer mit Tauri v2 bauen'
+  # 7. Windows-Installer (NSIS .exe oder NSIS .exe & .msi) bauen
+  $tauriArgs = @('--yes', '@tauri-apps/cli@2', 'build')
+  if ($ExeOnly) {
+    $tauriArgs += @('--bundles', 'nsis')
+    Write-Step '7/7' 'Windows-Installer (nur NSIS .exe) mit Tauri v2 bauen'
+  } else {
+    Write-Step '7/7' 'Windows-Installer (NSIS .exe & .msi) mit Tauri v2 bauen'
+  }
   Push-Location $TauriDir
   try {
-    & npx --yes @tauri-apps/cli@2 build
+    & npx @tauriArgs
     if ($LASTEXITCODE -ne 0) { throw 'Tauri-Build fehlgeschlagen.' }
   } finally {
     Pop-Location
