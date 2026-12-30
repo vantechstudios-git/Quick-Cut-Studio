@@ -16,14 +16,6 @@ fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
     candidates.iter().find(|p| p.exists()).cloned()
 }
 
-fn prepend_to_path(dir: &PathBuf) -> String {
-    let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
-    match std::env::var("PATH") {
-        Ok(current) if !current.is_empty() => format!("{}{}{}", dir.display(), sep, current),
-        _ => dir.display().to_string(),
-    }
-}
-
 fn wait_for_port(port: u16, timeout: Duration) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let deadline = Instant::now() + timeout;
@@ -100,9 +92,26 @@ fn spawn_local_backend(app: &tauri::App) -> Option<Child> {
         cmd.env("QUICKCUT_DATA_DIR", dir);
     }
 
-    // Ensure bundled ffmpeg.exe / ffprobe.exe are resolved first via PATH
+    // Ensure bundled ffmpeg / ffprobe are resolved first via PATH
+    let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
+    let mut path_prefixes = Vec::new();
     if let Some(ref dir) = exe_dir {
-        cmd.env("PATH", prepend_to_path(dir));
+        path_prefixes.push(dir.display().to_string());
+    }
+    if let Some(ref dir) = resource_dir {
+        let bin_dir = dir.join("binaries");
+        if bin_dir.exists() {
+            path_prefixes.push(bin_dir.display().to_string());
+        }
+    }
+    if !path_prefixes.is_empty() {
+        let existing_path = std::env::var("PATH").unwrap_or_default();
+        let combined = if existing_path.is_empty() {
+            path_prefixes.join(sep)
+        } else {
+            format!("{}{}{}", path_prefixes.join(sep), sep, existing_path)
+        };
+        cmd.env("PATH", combined);
     }
 
     #[cfg(target_os = "windows")]

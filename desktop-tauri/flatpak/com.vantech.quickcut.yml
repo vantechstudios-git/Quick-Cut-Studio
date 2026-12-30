@@ -1,0 +1,60 @@
+app-id: com.vantech.quickcut
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+command: vantech-quick-cut
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=home
+
+modules:
+  - name: quickcut-studio
+    buildsystem: simple
+    build-commands:
+      # Extract Tauri .deb built on Debian Bookworm into /app
+      - ar x quickcut.deb
+      - tar -xf data.tar.*
+      - cp -r usr/* /app/
+      # Bundle static Linux Node.js, FFmpeg & FFprobe sidecars inside /app/bin
+      - install -Dm755 bin/node /app/bin/node
+      - install -Dm755 bin/ffmpeg /app/bin/ffmpeg
+      - install -Dm755 bin/ffprobe /app/bin/ffprobe
+      # Normalize desktop entry & icon names to match Flatpak app-id
+      - |
+        DESK=$(find /app/share/applications -maxdepth 1 -name '*.desktop' | head -n 1)
+        if [ -n "$DESK" ]; then
+          cp "$DESK" /app/share/applications/com.vantech.quickcut.desktop
+          sed -i 's|^Icon=.*|Icon=com.vantech.quickcut|' /app/share/applications/com.vantech.quickcut.desktop
+          if [ "$DESK" != "/app/share/applications/com.vantech.quickcut.desktop" ]; then
+            rm -f "$DESK"
+          fi
+        fi
+      - |
+        for ICON in $(find /app/share/icons/hicolor -type f -name 'vantech-quick-cut.png' 2>/dev/null); do
+          DIR=$(dirname "$ICON")
+          cp "$ICON" "$DIR/com.vantech.quickcut.png"
+        done
+      - |
+        if [ -f /app/share/icons/hicolor/128x128/apps/com.vantech.quickcut.png ]; then
+          true
+        elif [ -f /app/share/icons/hicolor/256x256@2/apps/vantech-quick-cut.png ]; then
+          install -Dm644 /app/share/icons/hicolor/256x256@2/apps/vantech-quick-cut.png /app/share/icons/hicolor/512x512/apps/com.vantech.quickcut.png
+        fi
+    sources:
+      - type: file
+        path: stage/quickcut.deb
+      - type: file
+        path: stage/node
+        dest: bin
+      - type: file
+        path: stage/ffmpeg
+        dest: bin
+      - type: file
+        path: stage/ffprobe
+        dest: bin

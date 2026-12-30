@@ -1,0 +1,26 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "externalBin": [],
+    "category": "Video",
+    "shortDescription": "Ressourcenschonender Multi-Track-Videoeditor",
+    "longDescription": "Vantech Studios Quick Cut Studio – moderner Multi-Track-Videoeditor mit Effekten, Übergängen, Chroma Key, Color Grading und FFmpeg-Export.",
+    "linux": {
+      "deb": {
+        "depends": [
+          "ffmpeg",
+          "nodejs",
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0",
+          "libayatana-appindicator3-1"
+        ],
+        "section": "video",
+        "priority": "optional"
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
+  }
+}

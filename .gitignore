@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+desktop-tauri/flatpak/stage/
+desktop-tauri/flatpak/build-dir/
+desktop-tauri/flatpak/repo/
+desktop-tauri/flatpak/*.flatpak
+
