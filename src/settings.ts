@@ -145,6 +145,7 @@ export interface WorkflowSettings {
   defaultExportCodec: ExportCodec;
   defaultExportEncoder: ExportEncoder;
   defaultExportQuality: ExportQualityPreset;
+  defaultExportFolder?: string;
   renderEngine: 'webgl2' | 'canvas2d';
   autoGenerateProxy: boolean;
 }
@@ -322,6 +323,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     defaultExportCodec: 'h264',
     defaultExportEncoder: 'auto',
     defaultExportQuality: 'high',
+    defaultExportFolder: '',
     renderEngine: 'webgl2',
     autoGenerateProxy: false,
   },

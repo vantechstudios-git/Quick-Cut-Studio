@@ -3,6 +3,7 @@ import {
   AudioFxSettings,
   ClipAnimationType,
   ColorPresetId,
+  ExportResolution,
   PopupAnimationId,
   PopupTemplateId,
   PopupThemeId,
@@ -29,6 +30,76 @@ export const ASPECT_RATIOS: AspectRatioSpec[] = [
 
 export const getAspectRatioSpec = (id: AspectRatioId): AspectRatioSpec =>
   ASPECT_RATIOS.find((a) => a.id === id) ?? ASPECT_RATIOS[0];
+
+const clampEvenDim = (n: number | undefined, fallback: number): number => {
+  const num = Number.isFinite(n) && (n as number) > 0 ? (n as number) : fallback;
+  const clamped = Math.max(160, Math.min(7680, Math.round(num)));
+  return clamped % 2 === 0 ? clamped : clamped + 1;
+};
+
+export function resolveExportDimensions(
+  aspectRatio: AspectRatioId,
+  resolution: ExportResolution,
+  customWidth?: number,
+  customHeight?: number
+): { width: number; height: number } {
+  if (resolution === 'custom') {
+    const def = aspectRatio === '9:16'
+      ? { w: 1080, h: 1920 }
+      : aspectRatio === '1:1'
+        ? { w: 1080, h: 1080 }
+        : aspectRatio === '4:5'
+          ? { w: 1080, h: 1350 }
+          : aspectRatio === '21:9'
+            ? { w: 2560, h: 1080 }
+            : { w: 1920, h: 1080 };
+    return {
+      width: clampEvenDim(customWidth, def.w),
+      height: clampEvenDim(customHeight, def.h),
+    };
+  }
+
+  const shortSideMap: Record<Exclude<ExportResolution, 'custom'>, number> = {
+    '480p': 480,
+    '720p': 720,
+    '1080p': 1080,
+    '1440p': 1440,
+    '2160p': 2160,
+    '4320p': 4320,
+  };
+  const base = shortSideMap[resolution] ?? 1080;
+
+  let w = 1920;
+  let h = 1080;
+  switch (aspectRatio) {
+    case '9:16':
+      w = base;
+      h = Math.round((base * 16) / 9);
+      break;
+    case '1:1':
+      w = base;
+      h = base;
+      break;
+    case '4:5':
+      w = base;
+      h = Math.round((base * 5) / 4);
+      break;
+    case '21:9':
+      h = base;
+      w = Math.round((base * 21) / 9);
+      break;
+    case '16:9':
+    default:
+      h = base;
+      w = Math.round((base * 16) / 9);
+      break;
+  }
+
+  return {
+    width: w % 2 === 0 ? w : w + 1,
+    height: h % 2 === 0 ? h : h + 1,
+  };
+}
 
 export interface TransitionDef {
   id: TransitionType;

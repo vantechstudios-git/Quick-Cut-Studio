@@ -202,7 +202,7 @@ export type WorkspacePreset = 'edit' | 'color' | 'audio' | 'effects';
 export type PreviewQuality = 1 | 0.5 | 0.25;
 
 export type ExportFormat = 'mp4' | 'mov' | 'mkv' | 'webm';
-export type ExportResolution = '480p' | '720p' | '1080p' | '1440p' | '2160p';
+export type ExportResolution = '480p' | '720p' | '1080p' | '1440p' | '2160p' | '4320p' | 'custom';
 export type ExportFps = 24 | 25 | 30 | 50 | 60;
 export type ExportCodec = 'h264' | 'h265' | 'vp9' | 'av1' | 'prores';
 export type ExportEncoder = 'auto' | 'nvenc' | 'amf' | 'vaapi' | 'qsv' | 'videotoolbox' | 'cpu';
@@ -598,6 +598,10 @@ export interface ProjectState {
   name: string;
   aspectRatio: AspectRatioId;
   fitMode: FitMode;
+  resolution?: ExportResolution;
+  customWidth?: number;
+  customHeight?: number;
+  fps?: ExportFps;
   tracks: Track[];
   clips: TimelineClip[];
   subtitles: SubtitleSettings;
@@ -613,6 +617,8 @@ export interface ExportSettings {
   preset?: ExportPresetId;
   format?: ExportFormat;
   resolution: ExportResolution;
+  customWidth?: number;
+  customHeight?: number;
   fps: ExportFps;
   codec: ExportCodec;
   encoder: ExportEncoder;
@@ -635,6 +641,7 @@ export interface ExportSettings {
   rangeStart?: number;
   rangeEnd?: number;
   filename: string;
+  outputDir?: string;
 }
 
 export interface EncoderAvailability {
@@ -674,6 +681,7 @@ export interface RenderJobStatus {
   message: string;
   error?: string;
   downloadUrl?: string;
+  savedPath?: string;
   outputSize?: number;
   elapsedSec: number;
   mimeType?: string;

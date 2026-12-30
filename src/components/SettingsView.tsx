@@ -6,6 +6,7 @@ import {
   Check,
   Download,
   Film,
+  FolderOpen,
   Keyboard,
   Layers,
   LayoutPanelLeft,
@@ -1964,6 +1965,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <option value="1080p" className="bg-[var(--qc-popover-bg)]">1080p (Full HD)</option>
                     <option value="1440p" className="bg-[var(--qc-popover-bg)]">1440p (2K QHD)</option>
                     <option value="2160p" className="bg-[var(--qc-popover-bg)]">2160p (4K UHD)</option>
+                    <option value="4320p" className="bg-[var(--qc-popover-bg)]">4320p (8K UHD)</option>
                   </select>
                 </div>
 
@@ -2060,6 +2062,66 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <option value="cpu" className="bg-[var(--qc-popover-bg)]">CPU (x264 / x265 / VP9 / AV1)</option>
                   </select>
                 </div>
+              </div>
+
+              <div className="studio-surface rounded-xl p-4 space-y-2">
+                <label className="text-xs font-semibold text-zinc-200">Standard-Speicherordner (Export)</label>
+                <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                  <input
+                    id="qc-default-export-folder"
+                    type="text"
+                    value={workflow.defaultExportFolder ?? ''}
+                    placeholder="z. B. /home/name/Videos oder C:\Users\Name\Videos (Desktop: automatisch Videos-Ordner)"
+                    onChange={(e) =>
+                      onChange({
+                        ...settings,
+                        workflow: {
+                          ...workflow,
+                          defaultExportFolder: e.target.value,
+                        },
+                      })
+                    }
+                    className="studio-well min-w-0 flex-1 rounded-lg px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 outline-none focus:ring-1 focus:ring-[var(--qc-accent-ring)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const resp = await fetch('/api/export/pick-folder', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ initialDir: workflow.defaultExportFolder || '' }),
+                        });
+                        if (resp.ok) {
+                          const data = (await resp.json()) as { supported?: boolean; path?: string | null };
+                          if (data.supported) {
+                            if (data.path) {
+                              onChange({
+                                ...settings,
+                                workflow: {
+                                  ...workflow,
+                                  defaultExportFolder: data.path,
+                                },
+                              });
+                            }
+                            return;
+                          }
+                        }
+                      } catch {
+                        // fall back to focusing input
+                      }
+                      document.getElementById('qc-default-export-folder')?.focus();
+                    }}
+                    className="studio-btn flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold cursor-pointer"
+                    title="Permanenten Export-Ordner wählen"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    Ordner wählen…
+                  </button>
+                </div>
+                <p className="text-[10.5px] leading-relaxed text-zinc-400">
+                  Exporte werden direkt in diesen Ordner gespeichert (ohne extra Download-Button). Im Export-Dialog kannst du jederzeit einen anderen Ordner nur für den jeweiligen Export wählen.
+                </p>
               </div>
 
               <div className="studio-surface rounded-2xl p-4 space-y-3">

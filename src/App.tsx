@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Camera,
   Check,
   ChevronDown,
@@ -19,7 +20,6 @@ import {
   FolderOpen,
   HardDrive,
   Keyboard,
-  LayoutGrid,
   Loader2,
   Maximize2,
   Mic,
@@ -54,6 +54,7 @@ import {
   getClipDuration,
   getProjectDuration,
   POPUP_TEMPLATES,
+  resolveExportDimensions,
   type PopupTemplateDef,
 } from './catalog';
 import { AudioMixer, type AudioMeterSnapshot } from './components/AudioMixer';
@@ -98,13 +99,11 @@ import {
   loadAppSettings,
   matchesHotkey,
   MIMIC_THEME_SPECS,
-  NLE_LAYOUT_PRESETS,
   resetSettingsToQuickCut,
   saveAppSettings,
   stepByFrames,
   stepByWorkflow,
   type AppSettings,
-  type LayoutPreset,
   type PanelKey,
 } from './settings';
 import type {
@@ -115,6 +114,8 @@ import type {
   CustomEffectDef,
   CustomTransitionDef,
   EncoderAvailability,
+  ExportFps,
+  ExportResolution,
   FitMode,
   LutRef,
   MediaAsset,
@@ -299,7 +300,7 @@ export default function App() {
   const [lastImportReport, setLastImportReport] = useState<ProjectImportResult | null>(null);
   const [studioMode, setStudioMode] = useState<StudioMode>('cut');
   const [studioMenuOpen, setStudioMenuOpen] = useState(false);
-  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const [propsMenuOpen, setPropsMenuOpen] = useState(false);
   const [wooshState, setWooshState] = useState<{ key: number; label: string }>({ key: 0, label: '' });
   const [userEffects, setUserEffects] = useState<CustomEffectDef[]>(() => loadUserEffects());
   const [userTransitions, setUserTransitions] = useState<CustomTransitionDef[]>(() => loadUserTransitions());
@@ -313,7 +314,7 @@ export default function App() {
   const previewRef = useRef<PreviewCanvasHandle | null>(null);
   const saveMenuRef = useRef<HTMLDivElement | null>(null);
   const loadMenuRef = useRef<HTMLDivElement | null>(null);
-  const layoutMenuRef = useRef<HTMLDivElement | null>(null);
+  const propsMenuRef = useRef<HTMLDivElement | null>(null);
   const studioMenuRef = useRef<HTMLDivElement | null>(null);
   const projectFileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -384,9 +385,9 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, [isDesktop]);
 
-  // Close save, load, studio & layout menus on outside click
+  // Close save, load, studio & properties menus on outside click
   useEffect(() => {
-    if (!saveMenuOpen && !loadMenuOpen && !studioMenuOpen && !layoutMenuOpen) return;
+    if (!saveMenuOpen && !loadMenuOpen && !studioMenuOpen && !propsMenuOpen) return;
     const onClickOutside = (e: MouseEvent) => {
       if (saveMenuOpen && saveMenuRef.current && !saveMenuRef.current.contains(e.target as Node)) {
         setSaveMenuOpen(false);
@@ -397,13 +398,13 @@ export default function App() {
       if (studioMenuOpen && studioMenuRef.current && !studioMenuRef.current.contains(e.target as Node)) {
         setStudioMenuOpen(false);
       }
-      if (layoutMenuOpen && layoutMenuRef.current && !layoutMenuRef.current.contains(e.target as Node)) {
-        setLayoutMenuOpen(false);
+      if (propsMenuOpen && propsMenuRef.current && !propsMenuRef.current.contains(e.target as Node)) {
+        setPropsMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', onClickOutside);
     return () => window.removeEventListener('mousedown', onClickOutside);
-  }, [saveMenuOpen, loadMenuOpen, studioMenuOpen, layoutMenuOpen]);
+  }, [saveMenuOpen, loadMenuOpen, studioMenuOpen, propsMenuOpen]);
 
   const togglePreviewFullscreen = useCallback(() => {
     const el = previewStageRef.current;
@@ -550,7 +551,7 @@ export default function App() {
 
   const resetToQuickCut = useCallback(() => {
     setSettings((prev) => resetSettingsToQuickCut(prev));
-    setLayoutMenuOpen(false);
+    setPropsMenuOpen(false);
     triggerWoosh('Quick Cut');
     showToast('Zurück zum Standard-Design von Quick Cut gewechselt.');
   }, [showToast, triggerWoosh]);
@@ -560,7 +561,8 @@ export default function App() {
       playheadLineRef.current.style.transform = `translateX(${t * pxPerSecRef.current}px)`;
     }
     const wf = settingsRef.current.workflow;
-    const formatted = formatTimecode(t, wf.timecodeFormat, getEffectiveFps(wf));
+    const activeFps = projectRef.current.fps ?? getEffectiveFps(wf);
+    const formatted = formatTimecode(t, wf.timecodeFormat, activeFps);
     if (timecodeDisplayRef.current) {
       timecodeDisplayRef.current.textContent = formatted;
     }
@@ -571,7 +573,7 @@ export default function App() {
 
   useEffect(() => {
     syncPlayheadDom(playheadRef.current);
-  }, [settings.workflow.timecodeFormat, settings.workflow.defaultExportFps, syncPlayheadDom]);
+  }, [settings.workflow.timecodeFormat, settings.workflow.defaultExportFps, project.fps, syncPlayheadDom]);
 
   const handlePlayheadSync = useCallback(
     (t: number) => {
@@ -597,7 +599,7 @@ export default function App() {
     (deltaFrames: number) => {
       setIsPlaying(false);
       shuttleRateRef.current = 1;
-      const fps = getEffectiveFps(settingsRef.current.workflow);
+      const fps = projectRef.current.fps ?? getEffectiveFps(settingsRef.current.workflow);
       seekTo(stepByFrames(playheadRef.current, deltaFrames, fps));
     },
     [seekTo]
@@ -4451,131 +4453,284 @@ export default function App() {
               ))}
             </div>
 
-            {/* Quick NLE Layout Preset Switcher */}
-            <div ref={layoutMenuRef} className="relative" data-no-drag="true">
+            {/* Projekt-Eigenschaften Popover (ersetzt Layout-Button in der Header-Bar) */}
+            <div ref={propsMenuRef} className="relative" data-no-drag="true">
               {(() => {
-                const activePreset = NLE_LAYOUT_PRESETS.find((p) => p.nleId === layout.nlePresetId);
-                return (
-                  <button
-                    type="button"
-                    onClick={() => setLayoutMenuOpen((o) => !o)}
-                    className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
-                      layoutMenuOpen ? 'studio-btn-active' : 'studio-btn'
-                    }`}
-                    title="Layout-Preset wechseln (Camtasia, Filmora, Sony Vegas, DaVinci Resolve, Adobe, CapCut)"
-                  >
-                    {activePreset ? (
-                      <span
-                        className="h-2 w-2 rounded-full shrink-0"
-                        style={{ backgroundColor: activePreset.accentHex }}
-                      />
-                    ) : (
-                      <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-zinc-300" />
-                    )}
-                    <span className="hidden lg:inline">
-                      {activePreset ? activePreset.shortLabel ?? activePreset.label : 'Layout'}
-                    </span>
-                    <ChevronDown
-                      className={`h-3 w-3 opacity-70 transition-transform ${
-                        layoutMenuOpen ? 'rotate-180' : ''
-                      }`}
-                    />
-                  </button>
+                const effRes: ExportResolution = project.resolution ?? settings.workflow.defaultExportResolution ?? '1080p';
+                const effFps: ExportFps = project.fps ?? (settings.workflow.defaultExportFps || 30);
+                const effDims = resolveExportDimensions(
+                  project.aspectRatio,
+                  effRes,
+                  project.customWidth,
+                  project.customHeight
                 );
-              })()}
+                const shortResLabel = effRes === 'custom' ? `${effDims.width}×${effDims.height}` : effRes;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setPropsMenuOpen((o) => !o)}
+                      className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+                        propsMenuOpen ? 'studio-btn-active' : 'studio-btn'
+                      }`}
+                      title="Projekt-Eigenschaften (Auflösung, Ausrichtung, FPS, Einpass-Modus) — gelten auch für den Export"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 qc-accent-text" />
+                      <span>Eigenschaften</span>
+                      <span className="hidden xl:inline font-mono text-[10px] font-normal text-zinc-400">
+                        {shortResLabel} · {effFps}
+                      </span>
+                      <ChevronDown
+                        className={`h-3 w-3 opacity-70 transition-transform ${
+                          propsMenuOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
 
-              {layoutMenuOpen && (
-                <div
-                  className={`studio-popover absolute right-0 z-[70] w-64 rounded-2xl p-2 space-y-1 ${
-                    layout.headerPosition === 'bottom' ? 'bottom-full mb-2' : 'top-full mt-2'
-                  }`}
-                >
-                  <div className="px-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
-                    Programm-Layout
-                  </div>
-                  {NLE_LAYOUT_PRESETS.map((preset: LayoutPreset) => {
-                    const active = layout.nlePresetId === preset.nleId;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          setSettings((prev) => ({
-                            ...prev,
-                            layout: { ...prev.layout, ...preset.patch },
-                            design: preset.designPatch
-                              ? { ...prev.design, ...preset.designPatch }
-                              : prev.design,
-                          }));
-                          setLayoutMenuOpen(false);
-                          triggerWoosh(preset.label);
-                          showToast(`Layout & Stil „${preset.label}“ aktiviert.`);
-                        }}
-                        className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors cursor-pointer ${
-                          active ? 'studio-btn-active' : 'hover:bg-white/6 text-zinc-200'
+                    {propsMenuOpen && (
+                      <div
+                        className={`studio-popover absolute right-0 z-[70] w-80 rounded-2xl p-3.5 space-y-3 ${
+                          layout.headerPosition === 'bottom' ? 'bottom-full mb-2' : 'top-full mt-2'
                         }`}
                       >
-                        <span
-                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/10"
-                          style={{ backgroundColor: preset.surfaceHex ?? '#18181f' }}
-                        >
-                          <span
-                            className="h-2.5 w-2.5 rounded-full"
-                            style={{ backgroundColor: preset.accentHex ?? '#f43f5e' }}
-                          />
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 text-xs font-bold leading-tight">
-                            <span>{preset.label}</span>
-                            {preset.badge && (
-                              <span className="font-mono text-[9px] font-normal text-zinc-500">
-                                {preset.badge}
-                              </span>
-                            )}
+                        <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/8">
+                          <div>
+                            <div className="text-xs font-bold text-zinc-100">Projekt-Eigenschaften</div>
+                            <div className="text-[10px] text-zinc-400">
+                              Werden automatisch in den Export übernommen
+                            </div>
                           </div>
-                          <div className="truncate text-[9.5px] text-zinc-400">
-                            {preset.patch.timelinePosition === 'top'
-                              ? 'Timeline oben'
-                              : preset.patch.headerPosition === 'bottom'
-                                ? 'Navigationsleiste unten'
-                                : preset.patch.panelOrder?.[0] === 'inspector'
-                                  ? 'Inspector links · Medien rechts'
-                                  : 'Klassische Anordnung'}
+                          <span className="rounded-md bg-white/6 px-2 py-0.5 font-mono text-[10px] tabular-nums text-zinc-200">
+                            {effDims.width}×{effDims.height}
+                          </span>
+                        </div>
+
+                        {/* Seitenverhältnis / Ausrichtung */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <label className="text-[10.5px] font-semibold text-zinc-400">
+                              Seitenverhältnis & Ausrichtung
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                snapshotHistory();
+                                if (effRes === 'custom') {
+                                  setProject((prev) => ({
+                                    ...prev,
+                                    customWidth: effDims.height,
+                                    customHeight: effDims.width,
+                                  }));
+                                } else {
+                                  const swapped: AspectRatioId =
+                                    project.aspectRatio === '9:16'
+                                      ? '16:9'
+                                      : project.aspectRatio === '16:9'
+                                        ? '9:16'
+                                        : project.aspectRatio === '21:9'
+                                          ? '9:16'
+                                          : project.aspectRatio === '4:5'
+                                            ? '16:9'
+                                            : '9:16';
+                                  setProject((prev) => ({ ...prev, aspectRatio: swapped }));
+                                }
+                              }}
+                              className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-zinc-300 hover:bg-white/8 cursor-pointer"
+                              title="Querformat / Hochformat tauschen"
+                            >
+                              <ArrowLeftRight className="h-3 w-3" />
+                              Drehen
+                            </button>
+                          </div>
+                          <select
+                            value={project.aspectRatio}
+                            onChange={(e) => {
+                              snapshotHistory();
+                              setProject((prev) => ({ ...prev, aspectRatio: e.target.value as AspectRatioId }));
+                            }}
+                            className="studio-well w-full rounded-lg px-2.5 py-1.5 font-mono text-xs text-zinc-100 outline-none cursor-pointer"
+                          >
+                            {ASPECT_RATIOS.map((ar) => (
+                              <option key={ar.id} value={ar.id} className="bg-[var(--qc-popover-bg)] text-zinc-100">
+                                {ar.label}{' '}
+                                {ar.id === '16:9'
+                                  ? '(Querformat)'
+                                  : ar.id === '9:16'
+                                    ? '(Hochformat)'
+                                    : ar.id === '1:1'
+                                      ? '(Quadrat)'
+                                      : ar.id === '4:5'
+                                        ? '(Portrait)'
+                                        : '(Ultrawide)'}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Einpass-Modus */}
+                        <div className="space-y-1.5">
+                          <label className="text-[10.5px] font-semibold text-zinc-400">Einpass-Modus</label>
+                          <select
+                            value={project.fitMode}
+                            onChange={(e) => {
+                              snapshotHistory();
+                              setProject((prev) => ({ ...prev, fitMode: e.target.value as FitMode }));
+                            }}
+                            className="studio-well w-full rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 outline-none cursor-pointer"
+                          >
+                            <option value="contain" className="bg-[var(--qc-popover-bg)] text-zinc-100">
+                              Einpassen (Contain)
+                            </option>
+                            <option value="cover" className="bg-[var(--qc-popover-bg)] text-zinc-100">
+                              Ausfüllen (Cover)
+                            </option>
+                            <option value="blur-bg" className="bg-[var(--qc-popover-bg)] text-zinc-100">
+                              Blur-Hintergrund
+                            </option>
+                          </select>
+                        </div>
+
+                        {/* Auflösung + FPS */}
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div className="space-y-1.5">
+                            <label className="text-[10.5px] font-semibold text-zinc-400">Auflösung</label>
+                            <select
+                              value={effRes}
+                              onChange={(e) => {
+                                const nextRes = e.target.value as ExportResolution;
+                                snapshotHistory();
+                                setProject((prev) => {
+                                  if (nextRes === 'custom') {
+                                    return {
+                                      ...prev,
+                                      resolution: 'custom',
+                                      customWidth: prev.customWidth ?? effDims.width,
+                                      customHeight: prev.customHeight ?? effDims.height,
+                                    };
+                                  }
+                                  return { ...prev, resolution: nextRes };
+                                });
+                              }}
+                              className="studio-well w-full rounded-lg px-2 py-1.5 text-xs text-zinc-100 outline-none cursor-pointer"
+                            >
+                              <option value="480p" className="bg-[var(--qc-popover-bg)] text-zinc-100">480p SD</option>
+                              <option value="720p" className="bg-[var(--qc-popover-bg)] text-zinc-100">720p HD</option>
+                              <option value="1080p" className="bg-[var(--qc-popover-bg)] text-zinc-100">1080p FHD</option>
+                              <option value="1440p" className="bg-[var(--qc-popover-bg)] text-zinc-100">1440p 2K</option>
+                              <option value="2160p" className="bg-[var(--qc-popover-bg)] text-zinc-100">2160p 4K</option>
+                              <option value="4320p" className="bg-[var(--qc-popover-bg)] text-zinc-100">4320p 8K</option>
+                              <option value="custom" className="bg-[var(--qc-popover-bg)] text-zinc-100">Custom…</option>
+                            </select>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label className="text-[10.5px] font-semibold text-zinc-400">Bildrate (FPS)</label>
+                            <select
+                              value={effFps}
+                              onChange={(e) => {
+                                const nextFps = Number(e.target.value) as ExportFps;
+                                snapshotHistory();
+                                setProject((prev) => ({ ...prev, fps: nextFps }));
+                              }}
+                              className="studio-well w-full rounded-lg px-2 py-1.5 font-mono text-xs text-zinc-100 outline-none cursor-pointer"
+                            >
+                              <option value={24} className="bg-[var(--qc-popover-bg)] text-zinc-100">24 fps</option>
+                              <option value={25} className="bg-[var(--qc-popover-bg)] text-zinc-100">25 fps</option>
+                              <option value={30} className="bg-[var(--qc-popover-bg)] text-zinc-100">30 fps</option>
+                              <option value={50} className="bg-[var(--qc-popover-bg)] text-zinc-100">50 fps</option>
+                              <option value={60} className="bg-[var(--qc-popover-bg)] text-zinc-100">60 fps</option>
+                            </select>
                           </div>
                         </div>
-                        {active && (
-                          <Check
-                            className="h-3.5 w-3.5 shrink-0"
-                            style={{ color: preset.accentHex }}
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
 
-                  <div className="mt-1 border-t border-white/8 pt-1 space-y-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setLayoutMenuOpen(false);
-                        openMimicSettings();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[11px] font-semibold text-zinc-200 hover:bg-white/8 cursor-pointer"
-                    >
-                      <Sparkles className="h-3.5 w-3.5 qc-accent-text" />
-                      <span>Mimic-Themes öffnen…</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={resetToQuickCut}
-                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[11px] font-semibold text-zinc-400 hover:bg-white/6 hover:text-zinc-100 cursor-pointer"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      <span>Zurück zu Quick Cut</span>
-                    </button>
-                  </div>
-                </div>
-              )}
+                        {effRes === 'custom' && (
+                          <div className="flex items-center gap-2 rounded-xl bg-white/4 p-2">
+                            <input
+                              type="number"
+                              min={160}
+                              max={7680}
+                              step={2}
+                              value={project.customWidth ?? effDims.width}
+                              onChange={(e) =>
+                                setProject((prev) => ({
+                                  ...prev,
+                                  customWidth: Math.max(160, Math.min(7680, Number(e.target.value) || 1920)),
+                                }))
+                              }
+                              className="studio-well w-full rounded-lg px-2 py-1 font-mono text-xs tabular-nums text-zinc-100 outline-none"
+                              title="Breite in Pixeln"
+                            />
+                            <span className="font-mono text-xs text-zinc-500">×</span>
+                            <input
+                              type="number"
+                              min={160}
+                              max={7680}
+                              step={2}
+                              value={project.customHeight ?? effDims.height}
+                              onChange={(e) =>
+                                setProject((prev) => ({
+                                  ...prev,
+                                  customHeight: Math.max(160, Math.min(7680, Number(e.target.value) || 1080)),
+                                }))
+                              }
+                              className="studio-well w-full rounded-lg px-2 py-1 font-mono text-xs tabular-nums text-zinc-100 outline-none"
+                              title="Höhe in Pixeln"
+                            />
+                            <span className="shrink-0 font-mono text-[10px] text-zinc-500">px</span>
+                          </div>
+                        )}
+
+                        <div className="rounded-xl bg-white/4 px-2.5 py-2 text-[10.5px] text-zinc-400">
+                          <div className="flex items-center justify-between gap-2">
+                            <span>Export-Ordner</span>
+                            <span className="truncate font-mono text-[10px] text-zinc-200 max-w-[160px]">
+                              {settings.workflow.defaultExportFolder?.trim() || 'Browser-Download'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="border-t border-white/8 pt-2 space-y-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPropsMenuOpen(false);
+                              setExportOpen(true);
+                            }}
+                            className="studio-btn-active flex w-full items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Export öffnen…
+                          </button>
+                          <div className="flex items-center gap-1 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPropsMenuOpen(false);
+                                openMimicSettings();
+                              }}
+                              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[10.5px] font-semibold text-zinc-300 hover:bg-white/8 cursor-pointer"
+                            >
+                              <Sparkles className="h-3 w-3 qc-accent-text" />
+                              Layout & Mimic…
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPropsMenuOpen(false);
+                                openSettings('workflow');
+                              }}
+                              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 text-[10.5px] font-semibold text-zinc-400 hover:bg-white/6 hover:text-zinc-100 cursor-pointer"
+                            >
+                              <Settings className="h-3 w-3" />
+                              Standards…
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
 
             {/* Aspect Ratio */}
@@ -4891,7 +5046,7 @@ export default function App() {
             seekTo(0);
           };
           const tcMode = settings.workflow.timecodeFormat;
-          const tcFps = getEffectiveFps(settings.workflow);
+          const tcFps = project.fps ?? getEffectiveFps(settings.workflow);
           const isFrameStep = settings.workflow.stepMode === 'frame';
           const timecodeEl = (cls = '') => (
             <button
@@ -5395,7 +5550,7 @@ export default function App() {
         nleSkin={activeMimic}
         mimicButtonLayouts={design.mimicButtonLayouts}
         timecodeFormat={settings.workflow.timecodeFormat}
-        fps={getEffectiveFps(settings.workflow)}
+        fps={project.fps ?? getEffectiveFps(settings.workflow)}
         onStepFrame={stepFrame}
         onToggleTimecodeFormat={toggleTimecodeFormat}
       />
@@ -5573,10 +5728,15 @@ export default function App() {
           onClose={() => setExportOpen(false)}
           project={project}
           capabilities={capabilities}
+          defaultExportFolder={settings.workflow.defaultExportFolder}
+          onUpdateProject={(patch) => {
+            snapshotHistory();
+            setProject((prev) => ({ ...prev, ...patch }));
+          }}
           defaultSettings={{
             format: settings.workflow.defaultExportFormat,
-            resolution: settings.workflow.defaultExportResolution,
-            fps: settings.workflow.defaultExportFps,
+            resolution: project.resolution ?? settings.workflow.defaultExportResolution,
+            fps: project.fps ?? settings.workflow.defaultExportFps,
             codec: settings.workflow.defaultExportCodec,
             encoder: settings.workflow.defaultExportEncoder,
             qualityPreset: settings.workflow.defaultExportQuality,

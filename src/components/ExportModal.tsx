@@ -1,18 +1,24 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
+  CheckCircle2,
   Cpu,
   Download,
   Film,
+  FolderOpen,
   Gauge,
   HardDrive,
   Loader2,
+  RotateCcw,
   Sliders,
   Sparkles,
   Volume2,
   X,
 } from 'lucide-react';
-import { formatBytes, getProjectDuration } from '../catalog';
+import { ASPECT_RATIOS, formatBytes, getProjectDuration, resolveExportDimensions } from '../catalog';
+import { isDesktopApp } from '../utils/desktopWindow';
 import type {
+  AspectRatioId,
   EncoderAvailability,
   ExportAudioChannels,
   ExportAudioCodec,
@@ -32,11 +38,23 @@ import type {
   RenderJobStatus,
 } from '../types';
 
+interface DirectoryHandleLike {
+  name: string;
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<{
+    createWritable(): Promise<{
+      write(data: Blob): Promise<void>;
+      close(): Promise<void>;
+    }>;
+  }>;
+}
+
 interface ExportModalProps {
   open: boolean;
   onClose: () => void;
   project: ProjectState;
   capabilities: EncoderAvailability | null;
+  defaultExportFolder?: string;
+  onUpdateProject?: (patch: Partial<ProjectState>) => void;
   defaultSettings?: Partial<
     Pick<
       ExportSettings,
@@ -226,7 +244,14 @@ function estimateOutputBytes(durationSec: number, settings: ExportSettings): num
     '1080p': 1.0,
     '1440p': 1.8,
     '2160p': 3.4,
+    '4320p': 9.2,
+    custom: 1.0,
   };
+  let resFactor = resFactorMap[settings.resolution] ?? 1;
+  if (settings.resolution === 'custom') {
+    const px = Math.max(160, settings.customWidth || 1920) * Math.max(160, settings.customHeight || 1080);
+    resFactor = Math.max(0.15, Math.min(14, px / (1920 * 1080)));
+  }
   const codecEfficiencyMap: Record<ExportCodec, number> = {
     h264: 1.0,
     h265: 0.62,
@@ -238,7 +263,7 @@ function estimateOutputBytes(durationSec: number, settings: ExportSettings): num
   let videoKbps = 8000;
 
   if (settings.codec === 'prores') {
-    videoKbps = 140000 * (resFactorMap[settings.resolution] ?? 1) * Math.min(2, fpsFactor);
+    videoKbps = 140000 * resFactor * Math.min(2, fpsFactor);
   } else if (settings.rateControl === 'vbr' || settings.rateControl === 'cbr') {
     videoKbps = settings.videoBitrateKbps ?? 10000;
   } else {
@@ -247,7 +272,7 @@ function estimateOutputBytes(durationSec: number, settings: ExportSettings): num
     const crfScale = Math.pow(2, (20 - crf) / 6);
     videoKbps =
       9500 *
-      (resFactorMap[settings.resolution] ?? 1) *
+      resFactor *
       (codecEfficiencyMap[settings.codec] ?? 1) *
       (0.65 + 0.35 * fpsFactor) *
       crfScale;
@@ -268,6 +293,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onClose,
   project,
   capabilities,
+  defaultExportFolder,
+  onUpdateProject,
   defaultSettings,
 }) => {
   const initialFormat: ExportFormat =
@@ -282,8 +309,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [settings, setSettings] = useState<ExportSettings>({
     preset: 'youtube-1080',
     format: initialFormat,
-    resolution: defaultSettings?.resolution ?? '1080p',
-    fps: defaultSettings?.fps ?? 30,
+    resolution: project.resolution ?? defaultSettings?.resolution ?? '1080p',
+    customWidth: project.customWidth ?? 1920,
+    customHeight: project.customHeight ?? 1080,
+    fps: project.fps ?? defaultSettings?.fps ?? 30,
     codec: defaultSettings?.codec ?? 'h264',
     encoder: defaultSettings?.encoder ?? 'auto',
     qualityPreset: defaultSettings?.qualityPreset ?? 'high',
@@ -306,32 +335,92 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       (project.name || 'quick-cut').replace(/[^a-zA-Z0-9_-]/g, '_'),
       initialFormat
     ),
+    outputDir: defaultExportFolder ?? '',
   });
 
   const [job, setJob] = useState<RenderJobStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [pickedFolderName, setPickedFolderName] = useState<string | null>(null);
+  const [savedToPickedNote, setSavedToPickedNote] = useState<string | null>(null);
+  const [savedToPickedOk, setSavedToPickedOk] = useState(false);
+  const [detectedDesktopDir, setDetectedDesktopDir] = useState<string>('');
+  const [pickingFolder, setPickingFolder] = useState(false);
+  const isDesktop = useMemo(() => isDesktopApp(), []);
+  const pickedDirHandleRef = useRef<DirectoryHandleLike | null>(null);
+  const autoSavedJobIdRef = useRef<string | null>(null);
+  const outputDirInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+
+  const effectiveDefaultDir = (defaultExportFolder ?? '').trim() || (isDesktop ? detectedDesktopDir : '');
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
     setError(null);
-    if (defaultSettings) {
-      setSettings((prev) => {
-        const nextCodec = defaultSettings.codec ?? prev.codec;
-        const nextFormat = defaultSettings.format ?? prev.format ?? 'mp4';
-        return {
-          ...prev,
-          format: nextFormat,
-          resolution: defaultSettings.resolution ?? prev.resolution,
-          fps: defaultSettings.fps ?? prev.fps,
-          codec: nextCodec,
-          encoder: defaultSettings.encoder ?? prev.encoder,
-          qualityPreset: defaultSettings.qualityPreset ?? prev.qualityPreset,
-          filename: replaceExtension(prev.filename, nextFormat),
-        };
-      });
+    setSavedToPickedNote(null);
+    setSavedToPickedOk(false);
+    const resolvedDims = resolveExportDimensions(
+      project.aspectRatio,
+      project.resolution ?? defaultSettings?.resolution ?? '1080p',
+      project.customWidth,
+      project.customHeight
+    );
+    const configuredDir = (defaultExportFolder ?? '').trim();
+    setSettings((prev) => {
+      const nextCodec = defaultSettings?.codec ?? prev.codec;
+      const nextFormat = defaultSettings?.format ?? prev.format ?? 'mp4';
+      const nextRes = project.resolution ?? defaultSettings?.resolution ?? prev.resolution;
+      const nextFps = project.fps ?? defaultSettings?.fps ?? prev.fps;
+      const nextOutDir = pickedDirHandleRef.current
+        ? prev.outputDir
+        : (prev.outputDir || configuredDir || (isDesktop ? detectedDesktopDir : ''));
+      return {
+        ...prev,
+        format: nextFormat,
+        resolution: nextRes,
+        customWidth: project.customWidth ?? resolvedDims.width,
+        customHeight: project.customHeight ?? resolvedDims.height,
+        fps: nextFps,
+        codec: nextCodec,
+        encoder: defaultSettings?.encoder ?? prev.encoder,
+        qualityPreset: defaultSettings?.qualityPreset ?? prev.qualityPreset,
+        filename: replaceExtension(prev.filename, nextFormat),
+        outputDir: nextOutDir,
+      };
+    });
+
+    if (isDesktop && !configuredDir) {
+      void (async () => {
+        try {
+          const resp = await fetch('/api/export/default-dir');
+          if (!resp.ok) return;
+          const data = (await resp.json()) as { path?: string | null };
+          if (data.path) {
+            setDetectedDesktopDir(data.path);
+            setSettings((prev) => ({
+              ...prev,
+              outputDir: pickedDirHandleRef.current ? prev.outputDir : (prev.outputDir || data.path!),
+            }));
+          }
+        } catch {
+          // ignore
+        }
+      })();
     }
-  }, [open, defaultSettings]);
+  }, [
+    open,
+    isDesktop,
+    detectedDesktopDir,
+    defaultSettings,
+    defaultExportFolder,
+    project.aspectRatio,
+    project.resolution,
+    project.customWidth,
+    project.customHeight,
+    project.fps,
+  ]);
 
   useEffect(() => {
     if (!job || job.status !== 'running') return;
@@ -347,6 +436,39 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     }, 500);
     return () => clearInterval(timer);
   }, [job]);
+
+  useEffect(() => {
+    if (
+      !job ||
+      job.status !== 'completed' ||
+      !job.downloadUrl ||
+      !pickedDirHandleRef.current ||
+      autoSavedJobIdRef.current === job.id
+    ) {
+      return;
+    }
+    autoSavedJobIdRef.current = job.id;
+    const handle = pickedDirHandleRef.current;
+    const targetName = replaceExtension(settings.filename, (settings.format ?? 'mp4') as ExportFormat);
+    void (async () => {
+      try {
+        const resp = await fetch(job.downloadUrl!);
+        if (!resp.ok) throw new Error('Download fehlgeschlagen');
+        const blob = await resp.blob();
+        const fileHandle = await handle.getFileHandle(targetName, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        setSavedToPickedOk(true);
+        setSavedToPickedNote(`Direkt gespeichert in Ordner „${handle.name}“: ${targetName}`);
+      } catch (err) {
+        setSavedToPickedOk(false);
+        setSavedToPickedNote(
+          `Ordner-Speicherung fehlgeschlagen (${err instanceof Error ? err.message : 'Zugriff verweigert'}). Bitte Button unten nutzen.`
+        );
+      }
+    })();
+  }, [job, settings.filename, settings.format]);
 
   const hasInOutRange =
     project.inPoint != null && project.outPoint != null && project.outPoint > project.inPoint;
@@ -397,11 +519,27 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const startExport = async () => {
     setError(null);
+    setSavedToPickedNote(null);
+    setSavedToPickedOk(false);
+    autoSavedJobIdRef.current = null;
     setStarting(true);
     try {
-      const payloadSettings: ExportSettings = hasInOutRange && settings.rangeOnly
-        ? { ...settings, rangeOnly: true, rangeStart: project.inPoint!, rangeEnd: project.outPoint! }
-        : { ...settings, rangeOnly: false, rangeStart: undefined, rangeEnd: undefined };
+      const serverOutputDir = pickedDirHandleRef.current ? undefined : (settings.outputDir?.trim() || undefined);
+      const dims = resolveExportDimensions(
+        project.aspectRatio,
+        settings.resolution,
+        settings.customWidth,
+        settings.customHeight
+      );
+      const payloadSettings: ExportSettings = {
+        ...settings,
+        customWidth: settings.resolution === 'custom' ? dims.width : settings.customWidth,
+        customHeight: settings.resolution === 'custom' ? dims.height : settings.customHeight,
+        outputDir: serverOutputDir,
+        ...(hasInOutRange && settings.rangeOnly
+          ? { rangeOnly: true, rangeStart: project.inPoint!, rangeEnd: project.outPoint! }
+          : { rangeOnly: false, rangeStart: undefined, rangeEnd: undefined }),
+      };
       const res = await fetch('/api/render-jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -517,7 +655,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               Video exportieren
             </h2>
             <p className="font-mono text-[11px] tabular-nums text-zinc-400">
-              {project.aspectRatio} · {settings.resolution} · {settings.fps} fps · {currentFormat.toUpperCase()} · {settings.codec.toUpperCase()}
+              {(() => {
+                const dims = resolveExportDimensions(
+                  project.aspectRatio,
+                  settings.resolution,
+                  settings.customWidth,
+                  settings.customHeight
+                );
+                return `${project.aspectRatio} · ${dims.width}×${dims.height} px · ${settings.fps} fps · ${currentFormat.toUpperCase()} · ${settings.codec.toUpperCase()}`;
+              })()}
             </p>
           </div>
           <button
@@ -560,31 +706,146 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
           </div>
 
-          {/* Filename + Format */}
-          <div className="grid gap-3 sm:grid-cols-[1fr_130px]">
-            <div className="space-y-1.5">
-              <label className="text-[11px] font-semibold text-zinc-400">Dateiname</label>
-              <input
-                type="text"
-                value={settings.filename}
-                disabled={isRunning}
-                onChange={(e) => update({ filename: e.target.value })}
-                className="studio-well w-full rounded-xl px-3.5 py-2.5 font-mono text-xs text-zinc-100 outline-none focus:ring-1 focus:ring-[var(--qc-accent-ring)] disabled:opacity-50"
-              />
+          {/* Filename + Format + Output Folder */}
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-[1fr_130px]">
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold text-zinc-400">Dateiname</label>
+                <input
+                  type="text"
+                  value={settings.filename}
+                  disabled={isRunning}
+                  onChange={(e) => update({ filename: e.target.value })}
+                  className="studio-well w-full rounded-xl px-3.5 py-2.5 font-mono text-xs text-zinc-100 outline-none focus:ring-1 focus:ring-[var(--qc-accent-ring)] disabled:opacity-50"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold text-zinc-400">Format</label>
+                <select
+                  value={currentFormat}
+                  disabled={isRunning}
+                  onChange={(e) => update({ format: e.target.value as ExportFormat })}
+                  className="studio-well w-full rounded-xl px-3 py-2.5 font-mono text-xs font-semibold text-zinc-100 outline-none cursor-pointer"
+                >
+                  <option value="mp4" className="bg-[var(--qc-popover-bg)]">MP4</option>
+                  <option value="mov" className="bg-[var(--qc-popover-bg)]">MOV</option>
+                  <option value="mkv" className="bg-[var(--qc-popover-bg)]">MKV</option>
+                  <option value="webm" className="bg-[var(--qc-popover-bg)]">WebM</option>
+                </select>
+              </div>
             </div>
+
             <div className="space-y-1.5">
-              <label className="text-[11px] font-semibold text-zinc-400">Format</label>
-              <select
-                value={currentFormat}
-                disabled={isRunning}
-                onChange={(e) => update({ format: e.target.value as ExportFormat })}
-                className="studio-well w-full rounded-xl px-3 py-2.5 font-mono text-xs font-semibold text-zinc-100 outline-none cursor-pointer"
-              >
-                <option value="mp4" className="bg-[var(--qc-popover-bg)]">MP4</option>
-                <option value="mov" className="bg-[var(--qc-popover-bg)]">MOV</option>
-                <option value="mkv" className="bg-[var(--qc-popover-bg)]">MKV</option>
-                <option value="webm" className="bg-[var(--qc-popover-bg)]">WebM</option>
-              </select>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-semibold text-zinc-400">
+                  Speicherordner
+                  {effectiveDefaultDir ? (
+                    <span className="ml-1.5 font-normal text-zinc-500">
+                      {defaultExportFolder?.trim()
+                        ? '(Standard aus Einstellungen)'
+                        : '(Desktop Standard)'}
+                    </span>
+                  ) : null}
+                </label>
+                {(pickedFolderName || (settings.outputDir ?? '') !== effectiveDefaultDir) && (
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => {
+                      pickedDirHandleRef.current = null;
+                      setPickedFolderName(null);
+                      update({ outputDir: effectiveDefaultDir });
+                    }}
+                    className="flex items-center gap-1 text-[10.5px] font-medium text-zinc-400 hover:text-zinc-100 cursor-pointer disabled:opacity-45"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    Standard
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                {pickedFolderName ? (
+                  <div className="studio-well flex min-w-0 flex-1 items-center gap-2 rounded-xl px-3.5 py-2.5 text-xs text-teal-300">
+                    <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate font-mono">{pickedFolderName}</span>
+                    <span className="shrink-0 text-[10px] text-zinc-400">(Ordner-Auswahl)</span>
+                  </div>
+                ) : (
+                  <input
+                    ref={outputDirInputRef}
+                    type="text"
+                    value={settings.outputDir ?? ''}
+                    disabled={isRunning}
+                    placeholder={
+                      isDesktop
+                        ? 'Zielordner (z. B. /home/name/Videos)'
+                        : 'Leer = Browser-Download (oder Pfad wie /home/name/Videos)'
+                    }
+                    onChange={(e) => update({ outputDir: e.target.value })}
+                    className="studio-well min-w-0 flex-1 rounded-xl px-3.5 py-2.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 outline-none focus:ring-1 focus:ring-[var(--qc-accent-ring)] disabled:opacity-50"
+                  />
+                )}
+                <button
+                  type="button"
+                  disabled={isRunning || pickingFolder}
+                  onClick={async () => {
+                    setPickingFolder(true);
+                    try {
+                      // 1) Try native OS folder dialog via local backend (works on Linux Tauri, Windows, macOS)
+                      const resp = await fetch('/api/export/pick-folder', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ initialDir: settings.outputDir || effectiveDefaultDir || '' }),
+                      });
+                      if (resp.ok) {
+                        const data = (await resp.json()) as { supported?: boolean; path?: string | null };
+                        if (data.supported) {
+                          if (data.path) {
+                            pickedDirHandleRef.current = null;
+                            setPickedFolderName(null);
+                            update({ outputDir: data.path });
+                            setError(null);
+                          }
+                          return;
+                        }
+                      }
+                    } catch {
+                      // fall back to browser picker / text input
+                    } finally {
+                      setPickingFolder(false);
+                    }
+
+                    // 2) Chromium Directory Picker fallback
+                    const picker = (window as unknown as {
+                      showDirectoryPicker?: (opts?: { mode?: 'readwrite' }) => Promise<DirectoryHandleLike>;
+                    }).showDirectoryPicker;
+                    if (typeof picker === 'function') {
+                      try {
+                        const dir = await picker({ mode: 'readwrite' });
+                        pickedDirHandleRef.current = dir;
+                        setPickedFolderName(dir.name);
+                        setError(null);
+                      } catch (err) {
+                        if (err instanceof DOMException && err.name === 'AbortError') return;
+                        outputDirInputRef.current?.focus();
+                      }
+                    } else {
+                      pickedDirHandleRef.current = null;
+                      setPickedFolderName(null);
+                      outputDirInputRef.current?.focus();
+                    }
+                  }}
+                  className="studio-btn flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold cursor-pointer disabled:opacity-45"
+                  title="Zielordner für den Export auswählen"
+                >
+                  {pickingFolder ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  )}
+                  Ordner wählen…
+                </button>
+              </div>
             </div>
           </div>
 
@@ -610,13 +871,85 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           {/* TAB 1: VIDEO & ENCODER */}
           {tab === 'video' && (
             <div className="qc-section-enter space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="studio-surface rounded-xl p-3 space-y-1.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <label className="text-[11px] font-semibold text-zinc-400">Ausrichtung</label>
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => {
+                        if (settings.resolution === 'custom') {
+                          const nextW = settings.customHeight ?? 1080;
+                          const nextH = settings.customWidth ?? 1920;
+                          update({ customWidth: nextW, customHeight: nextH });
+                          onUpdateProject?.({ customWidth: nextW, customHeight: nextH });
+                        } else {
+                          const swapped: AspectRatioId =
+                            project.aspectRatio === '9:16'
+                              ? '16:9'
+                              : project.aspectRatio === '16:9'
+                                ? '9:16'
+                                : project.aspectRatio === '21:9'
+                                  ? '9:16'
+                                  : project.aspectRatio === '4:5'
+                                    ? '16:9'
+                                    : '9:16';
+                          onUpdateProject?.({ aspectRatio: swapped });
+                        }
+                      }}
+                      className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-zinc-400 hover:bg-white/8 hover:text-zinc-100 cursor-pointer disabled:opacity-45"
+                      title="Querformat / Hochformat tauschen"
+                    >
+                      <ArrowLeftRight className="h-3 w-3" />
+                      Drehen
+                    </button>
+                  </div>
+                  <select
+                    value={project.aspectRatio}
+                    disabled={isRunning}
+                    onChange={(e) => {
+                      const nextRatio = e.target.value as AspectRatioId;
+                      onUpdateProject?.({ aspectRatio: nextRatio });
+                    }}
+                    className="studio-well w-full rounded-lg px-2.5 py-2 font-mono text-xs font-medium text-zinc-100 outline-none cursor-pointer"
+                  >
+                    {ASPECT_RATIOS.map((ar) => (
+                      <option key={ar.id} value={ar.id} className="bg-[var(--qc-popover-bg)]">
+                        {ar.label}{' '}
+                        {ar.id === '16:9'
+                          ? '(Querformat)'
+                          : ar.id === '9:16'
+                            ? '(Hochformat)'
+                            : ar.id === '1:1'
+                              ? '(Quadrat)'
+                              : ar.id === '4:5'
+                                ? '(Portrait)'
+                                : '(Ultrawide)'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div className="studio-surface rounded-xl p-3 space-y-1.5">
                   <label className="text-[11px] font-semibold text-zinc-400">Auflösung</label>
                   <select
                     value={settings.resolution}
                     disabled={isRunning}
-                    onChange={(e) => update({ resolution: e.target.value as ExportResolution })}
+                    onChange={(e) => {
+                      const nextRes = e.target.value as ExportResolution;
+                      if (nextRes === 'custom') {
+                        const dims = resolveExportDimensions(
+                          project.aspectRatio,
+                          settings.resolution,
+                          settings.customWidth,
+                          settings.customHeight
+                        );
+                        update({ resolution: nextRes, customWidth: dims.width, customHeight: dims.height });
+                      } else {
+                        update({ resolution: nextRes });
+                      }
+                    }}
                     className="studio-well w-full rounded-lg px-2.5 py-2 text-xs font-medium text-zinc-100 outline-none cursor-pointer"
                   >
                     <option value="480p" className="bg-[var(--qc-popover-bg)]">480p SD</option>
@@ -624,6 +957,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     <option value="1080p" className="bg-[var(--qc-popover-bg)]">1080p Full HD</option>
                     <option value="1440p" className="bg-[var(--qc-popover-bg)]">1440p 2K QHD</option>
                     <option value="2160p" className="bg-[var(--qc-popover-bg)]">2160p 4K UHD</option>
+                    <option value="4320p" className="bg-[var(--qc-popover-bg)]">4320p 8K UHD</option>
+                    <option value="custom" className="bg-[var(--qc-popover-bg)]">Benutzerdefiniert…</option>
                   </select>
                 </div>
 
@@ -659,6 +994,50 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   </select>
                 </div>
               </div>
+
+              {settings.resolution === 'custom' && (
+                <div className="studio-surface flex flex-wrap items-end justify-between gap-3 rounded-xl p-3">
+                  <div className="flex items-end gap-2">
+                    <div className="space-y-1">
+                      <label className="text-[10.5px] font-semibold text-zinc-400">Breite (px)</label>
+                      <input
+                        type="number"
+                        min={160}
+                        max={7680}
+                        step={2}
+                        disabled={isRunning}
+                        value={settings.customWidth ?? 1920}
+                        onChange={(e) =>
+                          update({ customWidth: Math.max(160, Math.min(7680, Number(e.target.value) || 1920)) })
+                        }
+                        className="studio-well w-28 rounded-lg px-2.5 py-1.5 font-mono text-xs tabular-nums text-zinc-100 outline-none focus:ring-1 focus:ring-[var(--qc-accent-ring)]"
+                      />
+                    </div>
+                    <span className="pb-1.5 font-mono text-xs text-zinc-500">×</span>
+                    <div className="space-y-1">
+                      <label className="text-[10.5px] font-semibold text-zinc-400">Höhe (px)</label>
+                      <input
+                        type="number"
+                        min={160}
+                        max={7680}
+                        step={2}
+                        disabled={isRunning}
+                        value={settings.customHeight ?? 1080}
+                        onChange={(e) =>
+                          update({ customHeight: Math.max(160, Math.min(7680, Number(e.target.value) || 1080)) })
+                        }
+                        className="studio-well w-28 rounded-lg px-2.5 py-1.5 font-mono text-xs tabular-nums text-zinc-100 outline-none focus:ring-1 focus:ring-[var(--qc-accent-ring)]"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-zinc-400">
+                    <span>Wird automatisch auf gerade Pixel gerundet.</span>
+                    <span className="font-mono font-semibold text-zinc-200">
+                      Ausgabe: {resolveExportDimensions(project.aspectRatio, 'custom', settings.customWidth, settings.customHeight).width}×{resolveExportDimensions(project.aspectRatio, 'custom', settings.customWidth, settings.customHeight).height} px
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {/* Hardware & CPU Encoder Grid */}
               <div className="space-y-2">
@@ -1053,17 +1432,56 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               {job.status === 'failed' && job.error && (
                 <p className="text-[11px] text-rose-400">{job.error}</p>
               )}
-              {job.status === 'completed' && job.downloadUrl && (
-                <a
-                  href={job.downloadUrl}
-                  download={settings.filename}
-                  className="mt-1 flex w-full items-center justify-center gap-2 rounded-xl bg-zinc-100 px-3 py-2.5 text-xs font-bold text-zinc-950 shadow-[0_6px_18px_rgba(0,0,0,0.45)] transition-transform hover:-translate-y-0.5 hover:bg-white"
+              {job.status === 'completed' && (job.savedPath || savedToPickedNote) && (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-[11px] ${
+                    job.savedPath || savedToPickedOk
+                      ? 'bg-teal-500/12 text-teal-200'
+                      : 'bg-amber-500/12 text-amber-200'
+                  }`}
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  {currentFormat.toUpperCase()} herunterladen{' '}
-                  {job.outputSize ? `(${formatBytes(job.outputSize)})` : ''}
-                </a>
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <CheckCircle2
+                      className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                        job.savedPath || savedToPickedOk ? 'text-teal-400' : 'text-amber-400'
+                      }`}
+                    />
+                    <span className="break-all">
+                      {savedToPickedNote || `Gespeichert unter: ${job.savedPath}`}
+                      {job.outputSize ? ` (${formatBytes(job.outputSize)})` : ''}
+                    </span>
+                  </div>
+                  {job.savedPath && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void fetch('/api/export/open-folder', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ path: job.savedPath }),
+                        }).catch(() => {});
+                      }}
+                      className="studio-btn flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      Ordner öffnen
+                    </button>
+                  )}
+                </div>
               )}
+              {job.status === 'completed' &&
+                job.downloadUrl &&
+                !(job.savedPath || savedToPickedOk) && (
+                  <a
+                    href={job.downloadUrl}
+                    download={settings.filename}
+                    className="mt-1 flex w-full items-center justify-center gap-2 rounded-xl bg-zinc-100 px-3 py-2.5 text-xs font-bold text-zinc-950 shadow-[0_6px_18px_rgba(0,0,0,0.45)] transition-transform hover:-translate-y-0.5 hover:bg-white"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {currentFormat.toUpperCase()} herunterladen{' '}
+                    {job.outputSize ? `(${formatBytes(job.outputSize)})` : ''}
+                  </a>
+                )}
             </div>
           )}
         </div>

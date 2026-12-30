@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'child_process';
 import crypto from 'crypto';
 import express, { type Request, type Response } from 'express';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import type { ExportSettings, MediaAsset, ProjectState, RenderJobStatus } from './src/types';
 import {
@@ -71,6 +72,7 @@ interface UploadSession {
 interface InternalRenderJob {
   status: RenderJobStatus;
   outputPath: string;
+  outputDir?: string;
   filename: string;
   mimeType: string;
   tempFiles: string[];
@@ -1482,6 +1484,27 @@ app.post('/api/render-jobs', async (req: Request, res: Response) => {
     return;
   }
 
+  let resolvedOutputDir: string | undefined;
+  const rawOutputDir = typeof settings.outputDir === 'string' ? settings.outputDir.trim() : '';
+  if (rawOutputDir) {
+    if (rawOutputDir.includes('\0')) {
+      res.status(400).json({ error: 'Ungültiger Speicherordner.' });
+      return;
+    }
+    const candidate = path.resolve(rawOutputDir);
+    try {
+      const st = fs.statSync(candidate);
+      if (!st.isDirectory()) {
+        res.status(400).json({ error: `Speicherordner ist kein Verzeichnis: ${candidate}` });
+        return;
+      }
+      resolvedOutputDir = candidate;
+    } catch {
+      res.status(400).json({ error: `Speicherordner wurde nicht gefunden: ${candidate}` });
+      return;
+    }
+  }
+
   try {
     const caps = await detectCapabilities();
 
@@ -1534,6 +1557,7 @@ app.post('/api/render-jobs', async (req: Request, res: Response) => {
         mimeType: exportMimeByFormat[format],
       },
       outputPath,
+      outputDir: resolvedOutputDir,
       filename: downloadName,
       mimeType: exportMimeByFormat[format],
       tempFiles,
@@ -1622,6 +1646,20 @@ app.post('/api/render-jobs', async (req: Request, res: Response) => {
         job.status.outputSize = stat.size;
         job.status.downloadUrl = `/api/render-jobs/${jobId}/file`;
         job.status.message = 'Export erfolgreich abgeschlossen.';
+        if (job.outputDir) {
+          try {
+            const safeBase = path.basename(job.filename);
+            const targetPath = path.join(job.outputDir, safeBase);
+            if (path.dirname(targetPath) === job.outputDir) {
+              fs.copyFileSync(job.outputPath, targetPath);
+              job.status.savedPath = targetPath;
+              job.status.message = `Export gespeichert unter: ${targetPath}`;
+            }
+          } catch (copyErr) {
+            const reason = copyErr instanceof Error ? copyErr.message : 'Schreibfehler';
+            job.status.message = `Export fertig (Ordner konnte nicht beschrieben werden: ${reason}).`;
+          }
+        }
       } else {
         job.status.status = 'failed';
         job.status.error = stderrBuf.trim().split('\n').slice(-4).join(' ') || `FFmpeg beendet mit Code ${code}`;
@@ -1639,6 +1677,157 @@ app.post('/api/render-jobs', async (req: Request, res: Response) => {
     res.status(201).json({ jobId, encoderUsed: encoderLabel });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Export konnte nicht gestartet werden.' });
+  }
+});
+
+app.get('/api/export/default-dir', (_req: Request, res: Response) => {
+  const home = os.homedir();
+  const candidates = [
+    path.join(home, 'Videos'),
+    path.join(home, 'Movies'),
+    path.join(home, 'Downloads'),
+    home,
+  ];
+  for (const dir of candidates) {
+    try {
+      if (dir && fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+        res.json({ path: dir });
+        return;
+      }
+    } catch {
+      // skip inaccessible candidate
+    }
+  }
+  res.json({ path: null });
+});
+
+function tryPickFolderCommand(
+  cmd: string,
+  args: string[]
+): Promise<{ found: boolean; path: string | null }> {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let settled = false;
+    const finish = (result: { found: boolean; path: string | null }) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    try {
+      const child = spawn(cmd, args, { shell: false, stdio: ['ignore', 'pipe', 'ignore'] });
+      child.stdout.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString();
+      });
+      child.on('error', () => finish({ found: false, path: null }));
+      child.on('close', (code) => {
+        if (code === 0) {
+          const picked = stdout.trim();
+          finish({ found: true, path: picked || null });
+        } else {
+          // Non-zero exit when binary exists normally means user cancelled dialog
+          finish({ found: true, path: null });
+        }
+      });
+    } catch {
+      finish({ found: false, path: null });
+    }
+  });
+}
+
+app.post('/api/export/pick-folder', async (req: Request, res: Response) => {
+  const rawInitial = typeof req.body?.initialDir === 'string' ? req.body.initialDir.trim() : '';
+  let initialDir = '';
+  if (rawInitial && !rawInitial.includes('\0')) {
+    try {
+      const resolved = path.resolve(rawInitial);
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+        initialDir = resolved;
+      }
+    } catch {
+      initialDir = '';
+    }
+  }
+
+  if (process.platform === 'win32') {
+    const escapedInit = initialDir.replace(/'/g, "''");
+    const psScript = [
+      'Add-Type -AssemblyName System.Windows.Forms',
+      '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
+      "$d.Description = 'Export-Speicherordner wählen'",
+      escapedInit ? `$d.SelectedPath = '${escapedInit}'` : '',
+      'if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }',
+    ]
+      .filter(Boolean)
+      .join('; ');
+    const result = await tryPickFolderCommand('powershell', [
+      '-NoProfile',
+      '-STA',
+      '-Command',
+      psScript,
+    ]);
+    res.json({ supported: result.found, path: result.path });
+    return;
+  }
+
+  if (process.platform === 'darwin') {
+    const script = 'POSIX path of (choose folder with prompt "Export-Speicherordner wählen")';
+    const result = await tryPickFolderCommand('osascript', ['-e', script]);
+    res.json({ supported: result.found, path: result.path });
+    return;
+  }
+
+  // Linux / BSD: prefer zenity, fallback to kdialog
+  const zenityArgs = ['--file-selection', '--directory', '--title=Export-Speicherordner wählen'];
+  if (initialDir) zenityArgs.push(`--filename=${initialDir.endsWith('/') ? initialDir : `${initialDir}/`}`);
+  const zenityRes = await tryPickFolderCommand('zenity', zenityArgs);
+  if (zenityRes.found) {
+    res.json({ supported: true, path: zenityRes.path });
+    return;
+  }
+
+  const kdialogArgs = ['--getexistingdirectory', initialDir || os.homedir(), '--title', 'Export-Speicherordner wählen'];
+  const kdialogRes = await tryPickFolderCommand('kdialog', kdialogArgs);
+  if (kdialogRes.found) {
+    res.json({ supported: true, path: kdialogRes.path });
+    return;
+  }
+
+  res.json({ supported: false, path: null });
+});
+
+app.post('/api/export/open-folder', (req: Request, res: Response) => {
+  const rawPath = typeof req.body?.path === 'string' ? req.body.path.trim() : '';
+  if (!rawPath || rawPath.includes('\0')) {
+    res.status(400).json({ error: 'Ungültiger Ordnerpfad.' });
+    return;
+  }
+  const resolved = path.resolve(rawPath);
+  let targetDir = resolved;
+  try {
+    const st = fs.statSync(resolved);
+    if (!st.isDirectory()) {
+      targetDir = path.dirname(resolved);
+    }
+  } catch {
+    res.status(404).json({ error: 'Ordner wurde nicht gefunden.' });
+    return;
+  }
+
+  try {
+    const cmd =
+      process.platform === 'win32'
+        ? 'explorer'
+        : process.platform === 'darwin'
+          ? 'open'
+          : 'xdg-open';
+    const child = spawn(cmd, [targetDir], { shell: false, detached: true, stdio: 'ignore' });
+    child.on('error', () => {
+      // ignore if OS opener is unavailable
+    });
+    child.unref();
+    res.json({ ok: true, dir: targetDir });
+  } catch {
+    res.status(500).json({ error: 'Ordner konnte nicht geöffnet werden.' });
   }
 });
 

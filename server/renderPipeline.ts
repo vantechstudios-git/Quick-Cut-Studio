@@ -28,13 +28,41 @@ export interface ExportDimensions {
   height: number;
 }
 
-export function getExportDimensions(aspectRatio: ProjectState['aspectRatio'], resolution: ExportSettings['resolution']): ExportDimensions {
-  const shortSideMap: Record<ExportSettings['resolution'], number> = {
+function clampEvenDimension(value: number | undefined, fallback: number): number {
+  const num = Number.isFinite(value) && (value as number) > 0 ? (value as number) : fallback;
+  const clamped = Math.max(160, Math.min(7680, Math.round(num)));
+  return clamped % 2 === 0 ? clamped : clamped + 1;
+}
+
+export function getExportDimensions(
+  aspectRatio: ProjectState['aspectRatio'],
+  resolution: ExportSettings['resolution'],
+  customWidth?: number,
+  customHeight?: number
+): ExportDimensions {
+  if (resolution === 'custom') {
+    const def = aspectRatio === '9:16'
+      ? { w: 1080, h: 1920 }
+      : aspectRatio === '1:1'
+        ? { w: 1080, h: 1080 }
+        : aspectRatio === '4:5'
+          ? { w: 1080, h: 1350 }
+          : aspectRatio === '21:9'
+            ? { w: 2560, h: 1080 }
+            : { w: 1920, h: 1080 };
+    return {
+      width: clampEvenDimension(customWidth, def.w),
+      height: clampEvenDimension(customHeight, def.h),
+    };
+  }
+
+  const shortSideMap: Record<Exclude<ExportSettings['resolution'], 'custom'>, number> = {
     '480p': 480,
     '720p': 720,
     '1080p': 1080,
     '1440p': 1440,
     '2160p': 2160,
+    '4320p': 4320,
   };
   const base = shortSideMap[resolution] ?? 1080;
 
@@ -554,7 +582,12 @@ export function buildRenderCommand(
   outputPath: string,
   caps: EncoderAvailability
 ): { args: string[]; totalDuration: number; encoderLabel: string; tempFiles: string[]; fallbackNote?: string } {
-  const { width, height } = getExportDimensions(project.aspectRatio, settings.resolution);
+  const { width, height } = getExportDimensions(
+    project.aspectRatio,
+    settings.resolution,
+    settings.customWidth,
+    settings.customHeight
+  );
   const fps = [24, 25, 30, 50, 60].includes(settings.fps) ? settings.fps : 30;
   const mediaMap = new Map(project.media.map((m) => [m.id, m]));
   const tempFiles: string[] = [];
