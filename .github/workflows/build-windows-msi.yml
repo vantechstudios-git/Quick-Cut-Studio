@@ -1,0 +1,50 @@
+name: Build Windows (.msi)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-msi:
+    name: Build Windows Installer (.msi)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Ensure Rust stable (MSVC)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest -Uri https://win.rustup.rs/x86_64 -OutFile "$env:TEMP\rustup-init.exe" -UseBasicParsing
+            & "$env:TEMP\rustup-init.exe" -y --profile minimal --default-toolchain stable-x86_64-pc-windows-msvc
+            "$env:USERPROFILE\.cargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } else {
+            rustup default stable
+            rustup target add x86_64-pc-windows-msvc
+          }
+          rustc --version
+          cargo --version
+
+      - name: Build Windows .msi via build-windows.ps1
+        shell: powershell
+        run: |
+          .\build-windows.ps1 -SkipOpenFolder -MsiOnly
+
+      - name: Upload Windows .msi installer artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: quickcut-windows-msi
+          path: desktop-tauri/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error

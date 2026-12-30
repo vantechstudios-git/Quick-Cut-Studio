@@ -9,7 +9,7 @@
 param(
   [switch]$SkipOpenFolder,
   [switch]$ForceRedownload,
-  [switch]$ExeOnly
+  [switch]$MsiOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -311,11 +311,11 @@ try {
     Write-Ok 'Icon-Set bereits vorhanden.'
   }
 
-  # 7. Windows-Installer (NSIS .exe oder NSIS .exe & .msi) bauen
+  # 7. Windows-Installer (.msi oder NSIS .exe & .msi) bauen
   $tauriArgs = @('--yes', '@tauri-apps/cli@2', 'build')
-  if ($ExeOnly) {
-    $tauriArgs += @('--bundles', 'nsis')
-    Write-Step '7/7' 'Windows-Installer (nur NSIS .exe) mit Tauri v2 bauen'
+  if ($MsiOnly) {
+    $tauriArgs += @('--bundles', 'msi')
+    Write-Step '7/7' 'Windows-Installer (nur .msi) mit Tauri v2 bauen'
   } else {
     Write-Step '7/7' 'Windows-Installer (NSIS .exe & .msi) mit Tauri v2 bauen'
   }
