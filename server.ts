@@ -378,6 +378,141 @@ app.post('/api/uploads/:uploadId/complete', async (req: Request, res: Response) 
   }
 });
 
+function guessMimeFromExt(ext: string): string {
+  switch (ext) {
+    case '.mp4':
+    case '.m4v':
+      return 'video/mp4';
+    case '.mov':
+      return 'video/quicktime';
+    case '.mkv':
+      return 'video/x-matroska';
+    case '.webm':
+      return 'video/webm';
+    case '.avi':
+      return 'video/x-msvideo';
+    case '.mp3':
+      return 'audio/mpeg';
+    case '.wav':
+      return 'audio/wav';
+    case '.ogg':
+      return 'audio/ogg';
+    case '.m4a':
+      return 'audio/mp4';
+    case '.flac':
+      return 'audio/flac';
+    case '.png':
+      return 'image/png';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.webp':
+      return 'image/webp';
+    case '.gif':
+      return 'image/gif';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+app.post('/api/media/import-paths', async (req: Request, res: Response) => {
+  const rawPaths = Array.isArray(req.body?.paths) ? req.body.paths : [];
+  if (rawPaths.length === 0) {
+    res.status(400).json({ error: 'Keine Dateipfade übergeben.' });
+    return;
+  }
+
+  const assets: MediaAsset[] = [];
+  const errors: string[] = [];
+
+  for (const raw of rawPaths) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.includes('\0')) continue;
+    const sourcePath = path.resolve(trimmed);
+    const baseName = path.basename(sourcePath);
+    const ext = path.extname(baseName).toLowerCase();
+
+    if (!ALLOWED_MEDIA_EXTENSIONS.has(ext)) {
+      errors.push(`${baseName}: Dateityp nicht unterstützt.`);
+      continue;
+    }
+
+    try {
+      const st = fs.statSync(sourcePath);
+      if (!st.isFile()) {
+        errors.push(`${baseName}: Ist keine Datei.`);
+        continue;
+      }
+    } catch {
+      errors.push(`${baseName}: Datei nicht gefunden.`);
+      continue;
+    }
+
+    const mediaId = `m_${crypto.randomBytes(8).toString('hex')}`;
+    const serverFile = `${mediaId}${ext}`;
+    const finalPath = resolveInside(MEDIA_DIR, serverFile);
+    if (!finalPath) {
+      errors.push(`${baseName}: Ungültiger Zielpfad.`);
+      continue;
+    }
+
+    try {
+      fs.copyFileSync(sourcePath, finalPath);
+      const probe = await probeMedia(finalPath);
+      const stat = fs.statSync(finalPath);
+      const isImage = IMAGE_EXTENSIONS.has(ext);
+      const isAudioOnly = !isImage && (AUDIO_EXTENSIONS.has(ext) || !probe.hasVideo);
+
+      let thumbnailUrl: string | undefined;
+      if (isImage) {
+        const thumbFile = `${mediaId}.jpg`;
+        const thumbPath = resolveInside(THUMBS_DIR, thumbFile);
+        if (thumbPath && (await createThumbnail(finalPath, thumbPath, 0))) {
+          thumbnailUrl = `/api/thumbs/${thumbFile}`;
+        } else {
+          thumbnailUrl = `/api/media/${serverFile}`;
+        }
+      } else if (!isAudioOnly) {
+        const thumbFile = `${mediaId}.jpg`;
+        const thumbPath = resolveInside(THUMBS_DIR, thumbFile);
+        if (thumbPath && (await createThumbnail(finalPath, thumbPath, probe.duration))) {
+          thumbnailUrl = `/api/thumbs/${thumbFile}`;
+        }
+      }
+
+      const shouldProxy = !isImage && !isAudioOnly && needsBrowserProxy(ext, probe.videoCodec, probe.pixFmt);
+
+      assets.push({
+        id: mediaId,
+        name: baseName,
+        type: isImage ? 'image' : isAudioOnly ? 'audio' : 'video',
+        mimeType: guessMimeFromExt(ext),
+        size: stat.size,
+        duration: isImage ? 5 : Math.max(0.1, probe.duration),
+        width: probe.width,
+        height: probe.height,
+        hasAudio: isImage ? false : probe.hasAudio,
+        url: `/api/media/${serverFile}`,
+        previewUrl: shouldProxy ? `/api/media/proxy/${serverFile}` : undefined,
+        videoCodec: probe.videoCodec || undefined,
+        pixFmt: probe.pixFmt || undefined,
+        serverFile,
+        thumbnailUrl,
+      });
+    } catch (err) {
+      try {
+        if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
+      } catch {
+        // ignore
+      }
+      errors.push(`${baseName}: ${err instanceof Error ? err.message : 'Import fehlgeschlagen.'}`);
+    }
+  }
+
+  res.json({ assets, errors });
+});
+
 // Save a full-resolution PNG screenshot from PreviewCanvas into MEDIA_DIR
 app.post('/api/media/screenshot', async (req: Request, res: Response) => {
   try {

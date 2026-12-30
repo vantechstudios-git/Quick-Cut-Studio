@@ -494,11 +494,6 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
-.qc-accent-dot {
-  background-color: var(--qc-accent);
-  box-shadow: 0 0 9px var(--qc-accent-glow);
-}
-
 .qc-accent-text {
   color: var(--qc-accent-text);
 }

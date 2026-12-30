@@ -2286,7 +2286,6 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
               >
                 QC
               </span>
-              <span className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full bg-rose-500 shadow-[0_0_10px_rgba(244,63,94,0.7)]" />
             </div>
             <div className="space-y-1">
               <p

@@ -6,7 +6,7 @@ use std::process::{Child, Command};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{Manager, RunEvent, Url};
+use tauri::{DragDropEvent, Manager, RunEvent, Url, WindowEvent};
 
 const STUDIO_PORT: u16 = 3000;
 
@@ -120,9 +120,64 @@ fn spawn_local_backend(app: &tauri::App) -> Option<Child> {
     cmd.spawn().ok()
 }
 
+fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 2);
+    out.push('"');
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .manage(BackendState(Mutex::new(None)))
+        .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(drop_event) = event {
+                let Some(webview) = window.app_handle().get_webview_window(window.label()) else {
+                    return;
+                };
+                match drop_event {
+                    DragDropEvent::Enter { .. } | DragDropEvent::Over { .. } => {
+                        let _ = webview.eval(
+                            "window.dispatchEvent(new CustomEvent('qc-native-drag',{detail:{phase:'over'}}));",
+                        );
+                    }
+                    DragDropEvent::Leave => {
+                        let _ = webview.eval(
+                            "window.dispatchEvent(new CustomEvent('qc-native-drag',{detail:{phase:'leave'}}));",
+                        );
+                    }
+                    DragDropEvent::Drop { paths, position } => {
+                        let scale = window.scale_factor().unwrap_or(1.0);
+                        let x = (position.x / scale).round();
+                        let y = (position.y / scale).round();
+                        let json_paths = paths
+                            .iter()
+                            .map(|p| json_escape(&p.to_string_lossy()))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        let script = format!(
+                            "window.dispatchEvent(new CustomEvent('qc-native-drop',{{detail:{{paths:[{}],x:{},y:{}}}}}));",
+                            json_paths, x, y
+                        );
+                        let _ = webview.eval(&script);
+                    }
+                    _ => {}
+                }
+            }
+        })
         .setup(|app| {
             // Avoid spawning a second backend if dev server already runs on port 3000
             let already_running = wait_for_port(STUDIO_PORT, Duration::from_millis(200));

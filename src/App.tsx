@@ -51,6 +51,7 @@ import {
   COLOR_PRESETS,
   DEFAULT_AUDIO_FX,
   formatTimecode,
+  getAspectRatioSpec,
   getClipDuration,
   getProjectDuration,
   POPUP_TEMPLATES,
@@ -133,7 +134,12 @@ import type {
   VideoClip,
   WorkspacePreset,
 } from './types';
-import { getActiveDragPayload, isExternalFileDrag, type TemplateDragPayload } from './utils/dnd';
+import {
+  extractDroppedFilePaths,
+  getActiveDragPayload,
+  isExternalFileDrag,
+  type TemplateDragPayload,
+} from './utils/dnd';
 import {
   isDesktopApp,
   windowClose,
@@ -1058,6 +1064,85 @@ export default function App() {
     [showToast]
   );
 
+  const registerImportedAsset = useCallback(
+    (
+      asset: MediaAsset,
+      dropTarget?: { trackId?: string; time?: number },
+      placeStart?: number
+    ): string | null => {
+      let autoPlacedId: string | null = null;
+      setProject((prev) => {
+        const nextMedia = [...prev.media, asset];
+        if (dropTarget?.trackId) {
+          const videoTracks = prev.tracks
+            .filter((t) => t.kind === 'video')
+            .sort((a, b) => a.order - b.order);
+          const audioTracks = prev.tracks
+            .filter((t) => t.kind === 'audio')
+            .sort((a, b) => a.order - b.order);
+          let targetTrack = prev.tracks.find((t) => t.id === dropTarget.trackId && !t.locked);
+          if (targetTrack && asset.type === 'audio' && targetTrack.kind === 'video') {
+            targetTrack = audioTracks.find((t) => !t.locked) ?? audioTracks[0];
+          } else if (
+            targetTrack &&
+            (asset.type === 'video' || asset.type === 'image') &&
+            targetTrack.kind === 'audio' &&
+            !asset.hasAudio
+          ) {
+            targetTrack = videoTracks.find((t) => !t.locked) ?? videoTracks[0];
+          }
+          if (!targetTrack) {
+            targetTrack = asset.type === 'audio' ? audioTracks[0] : videoTracks[0];
+          }
+          if (targetTrack) {
+            const start = Math.max(0, placeStart ?? playheadRef.current);
+            const newClip =
+              targetTrack.kind === 'audio' || asset.type === 'audio'
+                ? makeAudioClip(asset, targetTrack.id, start)
+                : makeVideoClip(asset, targetTrack.id, start, targetTrack.order > 0);
+            autoPlacedId = newClip.id;
+            return { ...prev, media: nextMedia, clips: [...prev.clips, newClip] };
+          }
+        }
+        if (prev.clips.length === 0 && settingsRef.current.workflow.autoPlaceFirstImport) {
+          const targetTrack =
+            asset.type === 'audio'
+              ? prev.tracks.filter((t) => t.kind === 'audio').sort((a, b) => a.order - b.order)[0]
+              : prev.tracks.filter((t) => t.kind === 'video').sort((a, b) => a.order - b.order)[0];
+          if (targetTrack) {
+            const autoClip =
+              asset.type === 'audio'
+                ? makeAudioClip(asset, targetTrack.id, 0)
+                : makeVideoClip(asset, targetTrack.id, 0, false);
+            autoPlacedId = autoClip.id;
+            return { ...prev, media: nextMedia, clips: [autoClip] };
+          }
+        }
+        return { ...prev, media: nextMedia };
+      });
+
+      if (autoPlacedId) {
+        setSelectedClipIds([autoPlacedId]);
+        setRenderVersion((v) => v + 1);
+        if (!dropTarget?.trackId) {
+          seekTo(0.05);
+        }
+      }
+
+      if (asset.type === 'video' && settingsRef.current.workflow.autoGenerateProxy) {
+        void handleGenerateProxy(asset);
+      }
+
+      showToast(
+        autoPlacedId
+          ? `„${asset.name}“ importiert & auf die Timeline gelegt.`
+          : `„${asset.name}“ importiert.`
+      );
+      return autoPlacedId;
+    },
+    [handleGenerateProxy, seekTo, showToast]
+  );
+
   const handleFilesSelected = useCallback(
     async (files: File[], dropTarget?: { trackId?: string; time?: number }) => {
       let nextTime = dropTarget?.time;
@@ -1078,80 +1163,11 @@ export default function App() {
               )
             );
           });
-
-          let autoPlacedId: string | null = null;
-          const placeStart = nextTime;
-          setProject((prev) => {
-            const nextMedia = [...prev.media, asset];
-            if (dropTarget?.trackId) {
-              const videoTracks = prev.tracks
-                .filter((t) => t.kind === 'video')
-                .sort((a, b) => a.order - b.order);
-              const audioTracks = prev.tracks
-                .filter((t) => t.kind === 'audio')
-                .sort((a, b) => a.order - b.order);
-              let targetTrack = prev.tracks.find((t) => t.id === dropTarget.trackId && !t.locked);
-              if (targetTrack && asset.type === 'audio' && targetTrack.kind === 'video') {
-                targetTrack = audioTracks.find((t) => !t.locked) ?? audioTracks[0];
-              } else if (
-                targetTrack &&
-                (asset.type === 'video' || asset.type === 'image') &&
-                targetTrack.kind === 'audio' &&
-                !asset.hasAudio
-              ) {
-                targetTrack = videoTracks.find((t) => !t.locked) ?? videoTracks[0];
-              }
-              if (!targetTrack) {
-                targetTrack = asset.type === 'audio' ? audioTracks[0] : videoTracks[0];
-              }
-              if (targetTrack) {
-                const start = Math.max(0, placeStart ?? playheadRef.current);
-                const newClip =
-                  targetTrack.kind === 'audio' || asset.type === 'audio'
-                    ? makeAudioClip(asset, targetTrack.id, start)
-                    : makeVideoClip(asset, targetTrack.id, start, targetTrack.order > 0);
-                autoPlacedId = newClip.id;
-                return { ...prev, media: nextMedia, clips: [...prev.clips, newClip] };
-              }
-            }
-            if (prev.clips.length === 0 && settingsRef.current.workflow.autoPlaceFirstImport) {
-              const targetTrack =
-                asset.type === 'audio'
-                  ? prev.tracks.filter((t) => t.kind === 'audio').sort((a, b) => a.order - b.order)[0]
-                  : prev.tracks.filter((t) => t.kind === 'video').sort((a, b) => a.order - b.order)[0];
-              if (targetTrack) {
-                const autoClip =
-                  asset.type === 'audio'
-                    ? makeAudioClip(asset, targetTrack.id, 0)
-                    : makeVideoClip(asset, targetTrack.id, 0, false);
-                autoPlacedId = autoClip.id;
-                return { ...prev, media: nextMedia, clips: [autoClip] };
-              }
-            }
-            return { ...prev, media: nextMedia };
-          });
-
-          if (autoPlacedId) {
-            if (nextTime !== undefined) {
-              nextTime += Math.max(0.5, asset.duration || 4);
-            }
-            setSelectedClipIds([autoPlacedId]);
-            setRenderVersion((v) => v + 1);
-            if (!dropTarget?.trackId) {
-              seekTo(0.05);
-            }
+          const placedId = registerImportedAsset(asset, dropTarget, nextTime);
+          if (placedId && nextTime !== undefined) {
+            nextTime += Math.max(0.5, asset.duration || 4);
           }
-
-          if (asset.type === 'video' && settingsRef.current.workflow.autoGenerateProxy) {
-            void handleGenerateProxy(asset);
-          }
-
           setUploads((prev) => prev.filter((u) => u.id !== upId));
-          showToast(
-            autoPlacedId
-              ? `„${asset.name}“ importiert & auf die Timeline gelegt.`
-              : `„${asset.name}“ importiert.`
-          );
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Upload fehlgeschlagen.';
           setUploads((prev) =>
@@ -1161,12 +1177,53 @@ export default function App() {
         }
       }
     },
-    [handleGenerateProxy, seekTo, showToast]
+    [registerImportedAsset, showToast]
+  );
+
+  const handlePathsSelected = useCallback(
+    async (paths: string[], dropTarget?: { trackId?: string; time?: number }) => {
+      if (paths.length === 0) return;
+      const upId = `up_path_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const label = paths.length === 1 ? (paths[0].split(/[\\/]/).pop() || paths[0]) : `${paths.length} Dateien`;
+      setUploads((prev) => [
+        ...prev,
+        { id: upId, filename: label, pct: 25, chunkIndex: 1, totalChunks: 1 },
+      ]);
+      try {
+        const res = await fetch('/api/media/import-paths', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paths }),
+        });
+        const data = (await res.json()) as { assets?: MediaAsset[]; errors?: string[]; error?: string };
+        if (!res.ok) {
+          throw new Error(data.error || 'Import fehlgeschlagen.');
+        }
+        let nextTime = dropTarget?.time;
+        for (const asset of data.assets ?? []) {
+          const placedId = registerImportedAsset(asset, dropTarget, nextTime);
+          if (placedId && nextTime !== undefined) {
+            nextTime += Math.max(0.5, asset.duration || 4);
+          }
+        }
+        for (const errMsg of data.errors ?? []) {
+          showToast(errMsg, 'error');
+        }
+        setUploads((prev) => prev.filter((u) => u.id !== upId));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Dateien konnten nicht importiert werden.';
+        setUploads((prev) => prev.map((u) => (u.id === upId ? { ...u, error: msg } : u)));
+        showToast(msg, 'error');
+      }
+    },
+    [registerImportedAsset, showToast]
   );
 
   // Global OS external file drop handler: prevents accidental browser navigation and supports dropping files anywhere
   const handleFilesSelectedRef = useRef(handleFilesSelected);
   handleFilesSelectedRef.current = handleFilesSelected;
+  const handlePathsSelectedRef = useRef(handlePathsSelected);
+  handlePathsSelectedRef.current = handlePathsSelected;
   const externalImportOpenRef = useRef(externalImportOpen);
   externalImportOpenRef.current = externalImportOpen;
   const pxPerSecForDropRef = useRef(pxPerSec);
@@ -1223,18 +1280,8 @@ export default function App() {
       }
     };
 
-    const onDrop = (e: DragEvent) => {
-      dragDepth = 0;
-      setIsGlobalFileDrag(false);
-      const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
-      if (files.length === 0 || externalImportOpenRef.current) return;
-      // Note: capture handler already called preventDefault(), so only check if a
-      // dedicated child dropzone already imported these files via custom marker.
-      if ((e as DragEvent & { __qcHandled?: boolean }).__qcHandled) return;
-      e.preventDefault();
-
-      // If dropped directly onto a Timeline track lane, place directly onto that track & time
-      const els = document.elementsFromPoint(e.clientX, e.clientY);
+    const resolveDropTarget = (clientX: number, clientY: number): { trackId: string; time: number } | undefined => {
+      const els = document.elementsFromPoint(clientX, clientY);
       let trackId: string | undefined;
       let scroller: HTMLElement | null = null;
       for (const el of els) {
@@ -1248,12 +1295,71 @@ export default function App() {
       }
       if (trackId && scroller) {
         const rect = scroller.getBoundingClientRect();
-        const x = e.clientX - rect.left + scroller.scrollLeft - 248;
+        const x = clientX - rect.left + scroller.scrollLeft - 248;
         const dropTime = Math.max(0, Math.round((x / pxPerSecForDropRef.current) * 100) / 100);
-        void handleFilesSelectedRef.current(files, { trackId, time: dropTime });
-      } else {
-        void handleFilesSelectedRef.current(files);
+        return { trackId, time: dropTime };
       }
+      return undefined;
+    };
+
+    const onDrop = (e: DragEvent) => {
+      dragDepth = 0;
+      setIsGlobalFileDrag(false);
+      if (externalImportOpenRef.current) return;
+      // Note: capture handler already called preventDefault(), so only check if a
+      // dedicated child dropzone already imported these files via custom marker.
+      if ((e as DragEvent & { __qcHandled?: boolean }).__qcHandled) return;
+
+      const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+      if (files.length === 0 && e.dataTransfer?.items) {
+        for (let i = 0; i < e.dataTransfer.items.length; i++) {
+          const item = e.dataTransfer.items[i];
+          if (item.kind === 'file') {
+            const f = item.getAsFile();
+            if (f) files.push(f);
+          }
+        }
+      }
+
+      const dropTarget = resolveDropTarget(e.clientX, e.clientY);
+      if (files.length > 0) {
+        e.preventDefault();
+        void handleFilesSelectedRef.current(files, dropTarget);
+        return;
+      }
+
+      // Linux WebKit2GTK fallback: OS drops often expose text/uri-list instead of dataTransfer.files
+      const paths = extractDroppedFilePaths(e);
+      if (paths.length > 0) {
+        e.preventDefault();
+        void handlePathsSelectedRef.current(paths, dropTarget);
+      }
+    };
+
+    // Native Tauri v2 OS drag-drop bridge (bulletproof on Linux X11/Wayland/WebKit2GTK)
+    const onNativeDrag = (ev: Event) => {
+      if (externalImportOpenRef.current) return;
+      const phase = (ev as CustomEvent<{ phase?: string }>).detail?.phase;
+      if (phase === 'over') {
+        setIsGlobalFileDrag(true);
+      } else if (phase === 'leave') {
+        dragDepth = 0;
+        setIsGlobalFileDrag(false);
+      }
+    };
+
+    const onNativeDrop = (ev: Event) => {
+      dragDepth = 0;
+      setIsGlobalFileDrag(false);
+      if (externalImportOpenRef.current) return;
+      const detail = (ev as CustomEvent<{ paths?: string[]; x?: number; y?: number }>).detail;
+      const paths = Array.isArray(detail?.paths) ? detail.paths.filter((p) => typeof p === 'string' && p.length > 0) : [];
+      if (paths.length === 0) return;
+      const dropTarget =
+        typeof detail?.x === 'number' && typeof detail?.y === 'number'
+          ? resolveDropTarget(detail.x, detail.y)
+          : undefined;
+      void handlePathsSelectedRef.current(paths, dropTarget);
     };
 
     window.addEventListener('dragover', onCaptureDragOver, true);
@@ -1262,6 +1368,8 @@ export default function App() {
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('dragleave', onDragLeave);
     window.addEventListener('drop', onDrop);
+    window.addEventListener('qc-native-drag', onNativeDrag);
+    window.addEventListener('qc-native-drop', onNativeDrop);
     return () => {
       window.removeEventListener('dragover', onCaptureDragOver, true);
       window.removeEventListener('drop', onCaptureDrop, true);
@@ -1269,6 +1377,8 @@ export default function App() {
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
+      window.removeEventListener('qc-native-drag', onNativeDrag);
+      window.removeEventListener('qc-native-drop', onNativeDrop);
     };
   }, []);
 
@@ -3755,7 +3865,7 @@ export default function App() {
     undo,
   ]);
 
-  // Live drag resizing for studio panel gutters
+  // Live drag resizing for studio panel gutters (allows narrow preview around portrait videos)
   const startColumnResize = useCallback(
     (e: React.PointerEvent, panelKey: 'media' | 'inspector', growDirection: 1 | -1) => {
       e.preventDefault();
@@ -3764,12 +3874,32 @@ export default function App() {
         panelKey === 'media'
           ? settingsRef.current.layout.mediaWidth
           : settingsRef.current.layout.inspectorWidth;
+      const otherWidth =
+        panelKey === 'media'
+          ? settingsRef.current.layout.inspectorWidth
+          : settingsRef.current.layout.mediaWidth;
+
+      const stageRect = previewStageRef.current?.getBoundingClientRect();
+      const rowRect = previewStageRef.current?.parentElement?.parentElement?.getBoundingClientRect();
+      const rowW = rowRect?.width || window.innerWidth - 24;
+      const stageH = stageRect?.height || 520;
+      const spec = getAspectRatioSpec(projectRef.current.aspectRatio);
+      const idealFrameW = Math.ceil(Math.max(120, stageH - 32) * (spec.previewWidth / spec.previewHeight)) + 32;
+      const minPreviewW =
+        spec.ratio < 1
+          ? Math.max(190, Math.min(480, idealFrameW))
+          : spec.ratio === 1
+            ? Math.max(220, Math.min(560, idealFrameW))
+            : Math.max(300, Math.min(520, idealFrameW));
+      const baseMax = panelKey === 'media' ? 460 : 480;
+      const availableMax = Math.floor(rowW - otherWidth - minPreviewW - 24);
+      const max = Math.max(baseMax, Math.min(900, availableMax));
+
       setDraggingGutter(panelKey);
 
       const onMove = (ev: PointerEvent) => {
         const dx = (ev.clientX - startX) * growDirection;
         const min = panelKey === 'media' ? 200 : 220;
-        const max = panelKey === 'media' ? 460 : 480;
         const nextW = Math.round(Math.max(min, Math.min(max, initWidth + dx)));
         setSettings((prev) => ({
           ...prev,
@@ -3978,7 +4108,6 @@ export default function App() {
             {settingsOpen && (
               <ArrowLeft className="absolute h-4 w-4 scale-50 opacity-0 text-zinc-100 transition-all duration-200 group-hover:scale-100 group-hover:opacity-100" />
             )}
-            <span className="qc-accent-dot absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full transition-transform duration-200 group-hover:scale-75" />
           </button>
           <div ref={studioMenuRef} className="relative" data-no-drag="true">
             <button
@@ -4733,38 +4862,6 @@ export default function App() {
               })()}
             </div>
 
-            {/* Aspect Ratio */}
-            <select
-              value={project.aspectRatio}
-              onChange={(e) => {
-                snapshotHistory();
-                setProject((prev) => ({ ...prev, aspectRatio: e.target.value as AspectRatioId }));
-              }}
-              className="studio-btn rounded-lg px-3 py-1.5 font-mono text-[11px] font-medium outline-none cursor-pointer"
-              title="Seitenverhältnis"
-            >
-              {ASPECT_RATIOS.map((ar) => (
-                <option key={ar.id} value={ar.id} className="bg-[var(--qc-popover-bg)] text-zinc-100">
-                  {ar.label}
-                </option>
-              ))}
-            </select>
-
-            {/* Fit Mode */}
-            <select
-              value={project.fitMode}
-              onChange={(e) => {
-                snapshotHistory();
-                setProject((prev) => ({ ...prev, fitMode: e.target.value as FitMode }));
-              }}
-              className="studio-btn rounded-lg px-3 py-1.5 text-[11px] font-medium outline-none cursor-pointer"
-              title="Einpass-Modus"
-            >
-              <option value="contain" className="bg-[var(--qc-popover-bg)] text-zinc-100">Einpassen (Contain)</option>
-              <option value="cover" className="bg-[var(--qc-popover-bg)] text-zinc-100">Ausfüllen (Cover)</option>
-              <option value="blur-bg" className="bg-[var(--qc-popover-bg)] text-zinc-100">Blur-Hintergrund</option>
-            </select>
-
             <button
               type="button"
               onClick={undo}
@@ -4871,7 +4968,7 @@ export default function App() {
       return (
         <div
           className="h-full shrink-0"
-          style={{ width: `${layout.mediaWidth}px` }}
+          style={{ width: `${layout.mediaWidth}px`, maxWidth: '52vw' }}
         >
           <MediaBin
             media={project.media}
@@ -4882,6 +4979,7 @@ export default function App() {
             externalTab={mediaBinTab}
             onTabChange={setMediaBinTab}
             onFilesSelected={handleFilesSelected}
+            onPathsSelected={(paths) => void handlePathsSelected(paths)}
             onAddMediaToTimeline={(asset) => addMediaToTimeline(asset)}
             onDeleteMedia={deleteMedia}
             onGenerateDemo={handleGenerateDemo}
@@ -4908,7 +5006,7 @@ export default function App() {
       return (
         <div
           className="h-full shrink-0"
-          style={{ width: `${layout.inspectorWidth}px` }}
+          style={{ width: `${layout.inspectorWidth}px`, maxWidth: '52vw' }}
         >
           <Inspector
             activeTab={inspectorTab}

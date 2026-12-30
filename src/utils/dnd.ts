@@ -240,6 +240,65 @@ export function isExternalFileDrag(e: DragEvent | React.DragEvent): boolean {
   return false;
 }
 
+/**
+ * Extracts local filesystem paths from HTML5 drag events where `dataTransfer.files`
+ * is empty (common on Linux WebKit2GTK 4.1 when dragging from Nautilus/Thunar/Dolphin).
+ */
+export function extractDroppedFilePaths(e: DragEvent | React.DragEvent): string[] {
+  const dt = e.dataTransfer;
+  if (!dt || currentDragPayload !== null) return [];
+  const rawChunks: string[] = [];
+  try {
+    const uriList = dt.getData('text/uri-list');
+    if (uriList) rawChunks.push(uriList);
+  } catch {
+    // ignore
+  }
+  if (rawChunks.length === 0) {
+    try {
+      const plain = dt.getData('text/plain');
+      if (plain && (plain.includes('file://') || plain.startsWith('/'))) {
+        rawChunks.push(plain);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const chunk of rawChunks) {
+    for (const rawLine of chunk.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      let filePath = '';
+      if (line.startsWith('file://')) {
+        try {
+          const url = new URL(line);
+          filePath = decodeURIComponent(url.pathname);
+          // Windows file:///C:/... -> C:/...
+          if (/^\/[A-Za-z]:\//.test(filePath)) {
+            filePath = filePath.slice(1);
+          }
+        } catch {
+          try {
+            filePath = decodeURIComponent(line.replace(/^file:\/\//, ''));
+          } catch {
+            filePath = line.replace(/^file:\/\//, '');
+          }
+        }
+      } else if (line.startsWith('/') || /^[A-Za-z]:[\\/]/.test(line)) {
+        filePath = line;
+      }
+      if (filePath && !seen.has(filePath)) {
+        seen.add(filePath);
+        out.push(filePath);
+      }
+    }
+  }
+  return out;
+}
+
 export function setMediaDragData(e: React.DragEvent, asset: MediaAsset): void {
   const payload = makeMediaDragPayload(asset);
   currentDragPayload = payload;

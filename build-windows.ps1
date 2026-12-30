@@ -118,16 +118,8 @@ function New-VantechIconPng([string]$OutputPath) {
   $textRect = New-Object System.Drawing.RectangleF 16, 20, 480, 480
   $g.DrawString('QC', $font, $textBrush, $textRect, $sf)
 
-  # Signature Studio-Rose accent dot
-  $glowBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(88, 244, 63, 94))
-  $g.FillEllipse($glowBrush, 358, 70, 92, 92)
-  $dotBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 244, 63, 94))
-  $g.FillEllipse($dotBrush, 376, 88, 56, 56)
-
   $bmp.Save($OutputPath, [System.Drawing.Imaging.ImageFormat]::Png)
 
-  $dotBrush.Dispose()
-  $glowBrush.Dispose()
   $textBrush.Dispose()
   $sf.Dispose()
   $font.Dispose()

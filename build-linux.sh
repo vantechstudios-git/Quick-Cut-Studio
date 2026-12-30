@@ -146,8 +146,6 @@ if [[ ! -f "$ICONS_DIR/128x128.png" || ! -f "$ICONS_DIR/icon.ico" ]]; then
   </defs>
   <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)" stroke="rgba(255,255,255,0.15)" stroke-width="3"/>
   <text x="256" y="295" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-weight="700" font-size="184" fill="#f4f4f8">QC</text>
-  <circle cx="404" cy="116" r="46" fill="#f43f5e" fill-opacity="0.34"/>
-  <circle cx="404" cy="116" r="28" fill="#f43f5e"/>
 </svg>
 EOF
   if command -v rsvg-convert >/dev/null 2>&1; then

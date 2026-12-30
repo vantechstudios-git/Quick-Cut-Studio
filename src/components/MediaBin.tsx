@@ -6,7 +6,9 @@ import {
   GripVertical,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
   Link2,
+  List,
   Loader2,
   Music,
   Palette,
@@ -35,6 +37,7 @@ import {
 } from '../catalog';
 import type { CustomEffectDef, CustomTransitionDef, MediaAsset } from '../types';
 import {
+  extractDroppedFilePaths,
   isExternalFileDrag,
   makeMediaDragPayload,
   startPointerDrag,
@@ -52,7 +55,9 @@ export interface ActiveUpload {
 
 type MediaFilter = 'all' | 'video' | 'audio' | 'image';
 type MediaSort = 'recent' | 'name' | 'duration';
+type MediaViewMode = 'list' | 'grid';
 type BinTab = 'media' | 'effects' | 'templates';
+const MEDIA_VIEW_STORAGE_KEY = 'quickcut.mediaViewMode.v1';
 type TemplateCategory = 'popups' | 'subtitles' | 'color' | 'transitions' | 'audiofx' | 'anim';
 
 interface MediaBinProps {
@@ -62,6 +67,7 @@ interface MediaBinProps {
   customEffects?: CustomEffectDef[];
   customTransitions?: CustomTransitionDef[];
   onFilesSelected: (files: File[]) => void;
+  onPathsSelected?: (paths: string[]) => void;
   onAddMediaToTimeline: (asset: MediaAsset) => void;
   onDeleteMedia: (asset: MediaAsset) => void;
   onGenerateDemo: () => void;
@@ -95,6 +101,7 @@ export const MediaBin: React.FC<MediaBinProps> = ({
   customEffects = [],
   customTransitions = [],
   onFilesSelected,
+  onPathsSelected,
   onAddMediaToTimeline,
   onDeleteMedia,
   onGenerateDemo,
@@ -126,6 +133,21 @@ export const MediaBin: React.FC<MediaBinProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<MediaFilter>('all');
   const [sortBy, setSortBy] = useState<MediaSort>('recent');
+  const [viewMode, setViewMode] = useState<MediaViewMode>(() => {
+    try {
+      return window.localStorage.getItem(MEDIA_VIEW_STORAGE_KEY) === 'grid' ? 'grid' : 'list';
+    } catch {
+      return 'list';
+    }
+  });
+  const setMediaViewMode = (mode: MediaViewMode) => {
+    setViewMode(mode);
+    try {
+      window.localStorage.setItem(MEDIA_VIEW_STORAGE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const handleDrop = (e: React.DragEvent) => {
     if (!isExternalFileDrag(e)) {
@@ -134,11 +156,26 @@ export const MediaBin: React.FC<MediaBinProps> = ({
     }
     e.preventDefault();
     e.stopPropagation();
-    (e.nativeEvent as DragEvent & { __qcHandled?: boolean }).__qcHandled = true;
     setIsDragging(false);
-    const files = Array.from(e.dataTransfer.files);
+    const files = Array.from(e.dataTransfer.files || []);
+    if (files.length === 0 && e.dataTransfer.items) {
+      for (let i = 0; i < e.dataTransfer.items.length; i++) {
+        const item = e.dataTransfer.items[i];
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+    }
     if (files.length > 0) {
+      (e.nativeEvent as DragEvent & { __qcHandled?: boolean }).__qcHandled = true;
       onFilesSelected(files);
+      return;
+    }
+    const paths = extractDroppedFilePaths(e);
+    if (paths.length > 0 && onPathsSelected) {
+      (e.nativeEvent as DragEvent & { __qcHandled?: boolean }).__qcHandled = true;
+      onPathsSelected(paths);
     }
   };
 
@@ -295,15 +332,45 @@ export const MediaBin: React.FC<MediaBinProps> = ({
                     </button>
                   ))}
                 </div>
-                <button
-                  type="button"
-                  onClick={cycleSort}
-                  className="studio-btn flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold text-zinc-300 whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Sortierung wechseln"
-                >
-                  <ArrowUpDown className="h-2.5 w-2.5" />
-                  {sortLabel}
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <div
+                    className="studio-well flex items-center gap-0.5 rounded-lg p-0.5"
+                    role="group"
+                    aria-label="Medien-Ansicht"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setMediaViewMode('list')}
+                      className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                        viewMode === 'list' ? 'studio-tab-active' : 'text-zinc-500 hover:text-zinc-200'
+                      }`}
+                      title="Listenansicht"
+                      aria-label="Listenansicht"
+                    >
+                      <List className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMediaViewMode('grid')}
+                      className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                        viewMode === 'grid' ? 'studio-tab-active' : 'text-zinc-500 hover:text-zinc-200'
+                      }`}
+                      title="Kachelansicht"
+                      aria-label="Kachelansicht"
+                    >
+                      <LayoutGrid className="h-3 w-3" />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={cycleSort}
+                    className="studio-btn flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold text-zinc-300 whitespace-nowrap shrink-0 cursor-pointer"
+                    title="Sortierung wechseln"
+                  >
+                    <ArrowUpDown className="h-2.5 w-2.5" />
+                    {sortLabel}
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -439,6 +506,136 @@ export const MediaBin: React.FC<MediaBinProps> = ({
             ) : filteredMedia.length === 0 ? (
               <div className="studio-well rounded-xl p-4 text-center text-[11px] text-zinc-500">
                 Keine Treffer für diesen Filter.
+              </div>
+            ) : viewMode === 'grid' ? (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(122px,1fr))] gap-2">
+                {filteredMedia.map((asset) => (
+                  <div
+                    key={asset.id}
+                    draggable={false}
+                    onPointerDown={(e) => startPointerDrag(e, makeMediaDragPayload(asset))}
+                    onDoubleClick={() => onAddMediaToTimeline(asset)}
+                    className="studio-surface group flex cursor-grab active:cursor-grabbing flex-col overflow-hidden rounded-xl transition-transform duration-150 hover:-translate-y-0.5 touch-none"
+                    title="In eine Timeline-Spur ziehen oder doppelklicken"
+                  >
+                    <div
+                      className={`relative aspect-video w-full overflow-hidden flex items-center justify-center shadow-[inset_0_2px_6px_rgba(0,0,0,0.6)] pointer-events-none ${
+                        asset.type === 'video' ? 'bg-[#171929]' : asset.type === 'image' ? 'bg-[#2a1f2d]' : 'bg-[#122220]'
+                      }`}
+                    >
+                      {asset.thumbnailUrl || asset.type === 'image' ? (
+                        <img
+                          src={asset.thumbnailUrl || asset.url}
+                          alt={asset.name}
+                          draggable={false}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : asset.type === 'video' ? (
+                        <Film className="h-6 w-6 text-indigo-300/70" />
+                      ) : (
+                        <Music className="h-6 w-6 text-teal-300/80" />
+                      )}
+                      <span className="absolute bottom-1 right-1 rounded-md bg-black/75 px-1 font-mono text-[9px] tabular-nums text-zinc-100">
+                        {asset.type === 'image' ? 'BILD' : formatDurationShort(asset.duration)}
+                      </span>
+                      <div className="pointer-events-auto absolute right-1 top-1 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onAddMediaToTimeline(asset);
+                          }}
+                          className="flex h-6 w-6 items-center justify-center rounded-md bg-black/70 text-zinc-100 hover:bg-black cursor-pointer"
+                          title="Zur Timeline hinzufügen"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteMedia(asset);
+                          }}
+                          className="flex h-6 w-6 items-center justify-center rounded-md bg-black/70 text-zinc-300 hover:bg-black hover:text-rose-400 cursor-pointer"
+                          title="Aus Medienlager entfernen"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="space-y-1 p-2">
+                      <p className="truncate text-[11px] font-semibold text-zinc-100">{asset.name}</p>
+                      <p className="truncate font-mono text-[9.5px] tabular-nums text-zinc-500">
+                        {(asset.type === 'video' || asset.type === 'image') && asset.width > 0
+                          ? `${asset.width}×${asset.height}`
+                          : asset.type === 'image'
+                            ? 'Bild'
+                            : 'Audio'}
+                        {' · '}
+                        {formatBytes(asset.size)}
+                      </p>
+                      {asset.offline && (
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-rose-500/20 px-1.5 py-0.5 text-[9px] font-bold text-rose-300">
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                            Offline
+                          </span>
+                          {onRelinkMedia && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                relinkTargetRef.current = asset;
+                                relinkInputRef.current?.click();
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                              title="Fehlende Datei neu verknüpfen"
+                            >
+                              <Link2 className="h-2.5 w-2.5" />
+                              Link
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {!asset.offline && asset.type === 'video' && (
+                        <div className="pt-0.5">
+                          {asset.proxyStatus === 'generating' ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[9px] font-medium tabular-nums text-indigo-200">
+                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              {asset.proxyProgress ?? 0}%
+                            </span>
+                          ) : asset.proxyStatus === 'ready' ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteProxy(asset);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300 hover:bg-rose-500/15 hover:text-rose-200 transition-colors cursor-pointer"
+                              title="720p All-Intra Proxy aktiv (Klicken zum Löschen)"
+                            >
+                              <Zap className="h-2.5 w-2.5" />
+                              Proxy aktiv
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onGenerateProxy(asset);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#12121b] px-1.5 py-0.5 font-mono text-[9px] font-medium text-zinc-400 hover:bg-indigo-500/20 hover:text-indigo-200 transition-colors cursor-pointer"
+                              title="720p All-Intra Proxy erzeugen"
+                            >
+                              <Zap className="h-2.5 w-2.5" />
+                              All-I Proxy
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             ) : (
               <div className="space-y-2">
