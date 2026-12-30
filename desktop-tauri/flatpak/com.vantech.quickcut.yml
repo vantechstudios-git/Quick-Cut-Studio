@@ -13,9 +13,16 @@ finish-args:
   - --device=dri
   - --filesystem=home
 
+build-options:
+  strip: false
+  no-debuginfo: true
+
 modules:
   - name: quickcut-studio
     buildsystem: simple
+    build-options:
+      strip: false
+      no-debuginfo: true
     build-commands:
       # Extract Tauri .deb built on Debian Bookworm into /app
       - ar x quickcut.deb

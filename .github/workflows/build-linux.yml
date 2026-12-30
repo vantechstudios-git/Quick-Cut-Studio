@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install system build dependencies
         run: |
@@ -29,7 +29,7 @@ jobs:
             libjavascriptcoregtk-4.1-dev libsoup-3.0-dev patchelf ffmpeg git
 
       - name: Setup Node.js 22 LTS
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -44,7 +44,7 @@ jobs:
           ./build-linux.sh --skip-deps --deb-only
 
       - name: Upload .deb artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: quickcut-linux-deb
           path: desktop-tauri/src-tauri/target/release/bundle/deb/*.deb
@@ -57,10 +57,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Download .deb artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: quickcut-linux-deb
           path: deb-in
@@ -68,7 +68,7 @@ jobs:
       - name: Install flatpak & flatpak-builder
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder binutils xz-utils tar curl
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils binutils xz-utils tar curl
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y flathub org.gnome.Platform//47 org.gnome.Sdk//47
 
@@ -109,7 +109,7 @@ jobs:
           flatpak build-bundle repo QuickCutStudio-x86_64.flatpak com.vantech.quickcut
 
       - name: Upload .flatpak artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: quickcut-linux-flatpak
           path: desktop-tauri/flatpak/QuickCutStudio-x86_64.flatpak
