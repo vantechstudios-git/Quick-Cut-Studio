@@ -195,6 +195,31 @@ function buildAssFileContent(
         ? `\\N{\\fs${subFsPx}}${escapeAssText(p.subtitle!)}`
         : '';
 
+      if (p.shadow) {
+        if (!p.shadow.enabled || (p.shadow.opacity ?? 0) <= 0.005) {
+          tags += `\\shad0\\4a&HFF&`;
+        } else {
+          const refScale = Math.min(width, height) / 1080;
+          const rawHex = (p.shadow.color || '#000000').replace('#', '').trim();
+          const hexFull =
+            rawHex.length === 3
+              ? rawHex.split('').map((c) => c + c).join('')
+              : rawHex.replace(/[^0-9a-fA-F]/g, '').padEnd(6, '0').slice(0, 6);
+          const rH = hexFull.slice(0, 2).toUpperCase();
+          const gH = hexFull.slice(2, 4).toUpperCase();
+          const bH = hexFull.slice(4, 6).toUpperCase();
+          const alphaHex = Math.max(0, Math.min(255, Math.round((1 - Math.max(0, Math.min(1, p.shadow.opacity ?? 0.65))) * 255)))
+            .toString(16)
+            .padStart(2, '0')
+            .toUpperCase();
+          const xSh = Math.round((p.shadow.offsetX ?? 0) * refScale);
+          const ySh = Math.round((p.shadow.offsetY ?? 14) * refScale);
+          const blurAss = Math.max(0, Math.min(40, Math.round((p.shadow.blur ?? 32) * refScale * 0.35)));
+          tags += `\\xshad${xSh}\\yshad${ySh}\\4c&H${bH}${gH}${rH}&\\4a&H${alphaHex}&`;
+          if (blurAss > 0) tags += `\\blur${blurAss}`;
+        }
+      }
+
       events.push(
         `Dialogue: 2,${formatAssTime(p.start)},${formatAssTime(p.end)},${styleName},,0,0,0,,{${tags}}${escapeAssText(p.text)}${subLine}`
       );

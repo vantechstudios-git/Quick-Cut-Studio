@@ -149,24 +149,23 @@
     0 4px 12px rgba(0, 0, 0, 0.42),
     0 1px 2px rgba(0, 0, 0, 0.32),
     inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 0.14s ease,
+  transition: background-color 0.14s ease,
     box-shadow 0.14s ease,
-    color 0.14s ease;
+    color 0.14s ease,
+    border-color 0.14s ease;
 }
 
 .studio-btn:hover:not(:disabled) {
   background-color: var(--qc-btn-hover);
   color: #ffffff;
-  transform: translateY(-1px);
   box-shadow:
-    0 7px 18px rgba(0, 0, 0, 0.5),
+    0 6px 16px rgba(0, 0, 0, 0.5),
     0 2px 5px rgba(0, 0, 0, 0.36),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .studio-btn:active:not(:disabled) {
-  transform: translateY(0) scale(0.97);
+  transform: scale(0.97);
   box-shadow:
     0 2px 5px rgba(0, 0, 0, 0.45),
     inset 0 2px 5px rgba(0, 0, 0, 0.45);
@@ -179,22 +178,25 @@
     0 8px 22px var(--qc-accent-glow),
     0 3px 8px rgba(0, 0, 0, 0.45),
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
-  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
-    filter 0.14s ease,
-    box-shadow 0.14s ease;
+  transition: background 0.14s ease,
+    box-shadow 0.14s ease,
+    color 0.14s ease;
 }
 
 .studio-btn-primary:hover:not(:disabled) {
-  filter: brightness(1.06);
-  transform: translateY(-1px);
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--qc-accent) 88%, #ffffff 12%) 0%,
+    var(--qc-accent) 100%
+  );
   box-shadow:
-    0 11px 28px var(--qc-accent-glow),
+    0 10px 26px var(--qc-accent-glow),
     0 4px 10px rgba(0, 0, 0, 0.5),
-    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    inset 0 1px 0 rgba(255, 255, 255, 0.3);
 }
 
 .studio-btn-primary:active:not(:disabled) {
-  transform: translateY(0) scale(0.97);
+  transform: scale(0.97);
 }
 
 .studio-btn-active {
@@ -481,17 +483,15 @@
     0 6px 16px rgba(0, 0, 0, 0.55),
     0 2px 4px rgba(0, 0, 0, 0.4),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 0.2s ease,
+  transition: box-shadow 0.2s ease,
     background 0.2s ease;
 }
 
 .qc-logo-tile:hover {
-  transform: translateY(-1px) scale(1.04);
   box-shadow:
     0 8px 20px rgba(0, 0, 0, 0.62),
     0 0 0 1px var(--qc-accent-ring),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 .qc-accent-text {
@@ -510,6 +510,7 @@
   z-index: 60;
   overflow: visible !important;
   clip-path: none !important;
+  isolation: isolate;
 }
 
 .studio-popover {
@@ -914,8 +915,7 @@ html[data-reduced-motion="true"] *::after {
   color: #a1a1b5;
   background-color: rgba(255, 255, 255, 0.03);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 0.14s ease,
+  transition: background-color 0.14s ease,
     color 0.14s ease,
     box-shadow 0.14s ease;
   cursor: pointer;
@@ -924,12 +924,11 @@ html[data-reduced-motion="true"] *::after {
 .qc-win-btn:hover {
   color: #f4f4f8;
   background-color: var(--qc-btn-hover);
-  transform: translateY(-1px);
-  box-shadow: 0 5px 12px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .qc-win-btn:active {
-  transform: translateY(0) scale(0.92);
+  transform: scale(0.94);
 }
 
 .qc-win-close:hover {
@@ -1032,7 +1031,6 @@ html[data-design-style="square"] .studio-btn {
 }
 html[data-design-style="square"] .studio-btn:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--qc-accent) 70%, #ffffff 30%);
-  transform: translate(-1px, -1px);
   box-shadow: 3px 3px 0 color-mix(in srgb, var(--qc-accent) 38%, #000000);
 }
 html[data-design-style="square"] .studio-btn-active,
@@ -1493,7 +1491,7 @@ html[data-design-style="win7"] .qc-win-btn.qc-win-close {
 }
 html[data-design-style="win7"] .qc-win-btn:hover {
   transform: none;
-  filter: brightness(1.18);
+  background-color: rgba(255, 255, 255, 0.18) !important;
 }
 html[data-design-style="win7"] .qc-app-shell {
   --qc-outer-pad: 9px;
@@ -3348,3 +3346,35 @@ html[data-qc-dragging="true"] * {
   width: 38%;
   animation: qc-indeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
+
+/* ---- Linux WebKitGTK / Tauri anti-flicker stability overrides ---- */
+html[data-platform="linux"] .qc-header {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background-color: var(--qc-panel-bg);
+}
+
+html[data-platform="linux"] .studio-panel,
+html[data-platform="linux"] .studio-popover {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html[data-platform="linux"] .qc-header .studio-btn,
+html[data-platform="linux"] .qc-header .studio-btn-primary,
+html[data-platform="linux"] .qc-header .studio-btn-active,
+html[data-platform="linux"] .qc-header .qc-win-btn,
+html[data-platform="linux"] .qc-header .qc-logo-tile {
+  transform: none !important;
+  filter: none !important;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease !important;
+}
+
+html[data-platform="linux"] .qc-header .studio-btn:hover:not(:disabled),
+html[data-platform="linux"] .qc-header .studio-btn-primary:hover:not(:disabled),
+html[data-platform="linux"] .qc-header .qc-win-btn:hover,
+html[data-platform="linux"] .qc-header .qc-logo-tile:hover {
+  transform: none !important;
+  filter: none !important;
+}
+

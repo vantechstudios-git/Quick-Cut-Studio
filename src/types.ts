@@ -150,6 +150,23 @@ export interface ClipKeyframe {
   easing: KeyframeEasing;
 }
 
+export interface KeyframePrefabEntry {
+  time: number; // seconds relative to clip start
+  tNorm: number; // 0 .. 1 normalized to sourceDuration
+  property: KeyframeProperty;
+  value: number;
+  easing: KeyframeEasing;
+}
+
+export interface KeyframePrefab {
+  id: string;
+  name: string;
+  sourceDuration: number;
+  properties: KeyframeProperty[];
+  keyframes: KeyframePrefabEntry[];
+  createdAt: string;
+}
+
 export interface AudioFxSettings {
   pan: number; // -1 (L) .. 1 (R)
   bass: number; // -12 .. +12 dB
@@ -603,6 +620,7 @@ export interface PopupItem {
   animDuration: number;
   animation: PopupAnimationId;
   theme: PopupThemeId;
+  shadow?: ClipShadowSettings;
   groupId?: string;
 }
 

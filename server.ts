@@ -37,6 +37,7 @@ import {
 import { importExternalProject } from './server/importers';
 import { registerProToolRoutes } from './server/proTools';
 import { registerAudioRecorderRoutes } from './server/audioRecorder';
+import { registerKeyframePrefabRoutes } from './server/keyframePrefabs';
 
 ensureDataDirs();
 
@@ -157,6 +158,7 @@ app.use((req, res, next) => {
 
 registerProToolRoutes(app);
 registerAudioRecorderRoutes(app);
+registerKeyframePrefabRoutes(app);
 
 // ---- Capabilities & Health ----
 app.get('/api/capabilities', async (_req: Request, res: Response) => {

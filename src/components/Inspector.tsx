@@ -1,5 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
+  Check,
   ChevronLeft,
   ChevronRight,
   Crop,
@@ -12,6 +14,7 @@ import {
   Loader2,
   Magnet,
   Music,
+  Pencil,
   Plus,
   RotateCcw,
   Snowflake,
@@ -22,6 +25,7 @@ import {
   Volume2,
   VolumeX,
   Wand2,
+  X,
 } from 'lucide-react';
 import {
   AUDIO_FX_PRESETS,
@@ -55,6 +59,7 @@ import type {
   ColorWheelValues,
   CustomEffectDef,
   KeyframeEasing,
+  KeyframePrefab,
   KeyframeProperty,
   LutRef,
   MaskShape,
@@ -91,6 +96,10 @@ import {
   type KeyframeDiamondState,
 } from '../utils/animations';
 import { startPointerDrag } from '../utils/dnd';
+import {
+  KEYFRAME_PROPERTY_LABELS,
+  type KeyframePrefabApplyMode,
+} from '../utils/keyframePrefabs';
 import { downloadTextFile, parseSrt, serializeSrt } from '../utils/upload';
 
 export type InspectorTab =
@@ -127,6 +136,11 @@ interface InspectorProps {
   onSelectSubtitle: (id: string | null) => void;
   customEffects?: CustomEffectDef[];
   luts?: LutRef[];
+  keyframePrefabs?: KeyframePrefab[];
+  onSaveKeyframePrefab?: (clipId: string, name: string) => Promise<boolean>;
+  onApplyKeyframePrefab?: (prefab: KeyframePrefab, mode: KeyframePrefabApplyMode) => void;
+  onRenameKeyframePrefab?: (id: string, name: string) => Promise<boolean>;
+  onDeleteKeyframePrefab?: (id: string) => Promise<void>;
   proBusy?: boolean;
   proTask?: { kind: 'freeze' | 'reverse' | 'stabilize'; clipId: string; label: string } | null;
   onUploadLut?: (file: File) => void;
@@ -435,6 +449,11 @@ export const Inspector: React.FC<InspectorProps> = ({
   onSelectSubtitle,
   customEffects = [],
   luts = [],
+  keyframePrefabs = [],
+  onSaveKeyframePrefab,
+  onApplyKeyframePrefab,
+  onRenameKeyframePrefab,
+  onDeleteKeyframePrefab,
   proBusy = false,
   proTask = null,
   onUploadLut,
@@ -447,6 +466,11 @@ export const Inspector: React.FC<InspectorProps> = ({
   const [transCat, setTransCat] = useState<TransitionCategory>('basis');
   const [kfProp, setKfProp] = useState<KeyframeProperty>('scale');
   const [kfEasing, setKfEasing] = useState<KeyframeEasing>('ease-in-out');
+  const [prefabNameDraft, setPrefabNameDraft] = useState('');
+  const [prefabApplyMode, setPrefabApplyMode] = useState<KeyframePrefabApplyMode>('scale');
+  const [prefabBusy, setPrefabBusy] = useState(false);
+  const [editingPrefabId, setEditingPrefabId] = useState<string | null>(null);
+  const [editingPrefabName, setEditingPrefabName] = useState('');
   const [showTemplates, setShowTemplates] = useState(true);
   const [colorSubTab, setColorSubTab] = useState<'basic' | 'chroma' | 'pro'>('basic');
   const [sliderSnapEnabled, setSliderSnapEnabled] = useState<boolean>(() => {
@@ -1246,6 +1270,218 @@ export const Inspector: React.FC<InspectorProps> = ({
                   Schwenk L → R
                 </button>
               </div>
+            </div>
+
+            {/* Cross-project user Keyframe-Prefabs (no built-in templates) */}
+            <div className="studio-surface space-y-2.5 rounded-xl p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
+                  <Bookmark className="h-3.5 w-3.5 text-amber-300" />
+                  Keyframe-Prefabs
+                  {keyframePrefabs.length > 0 && (
+                    <span className="font-mono text-[10px] tabular-nums text-zinc-400">
+                      ({keyframePrefabs.length})
+                    </span>
+                  )}
+                </span>
+                {keyframePrefabs.length > 0 && (
+                  <div className="studio-well flex items-center rounded-lg p-0.5 text-[9px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setPrefabApplyMode('scale')}
+                      className={`rounded-md px-1.5 py-0.5 cursor-pointer ${
+                        prefabApplyMode === 'scale'
+                          ? 'bg-zinc-700/90 text-zinc-100'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title="Keyframes proportional auf die Ziel-Clip-Länge skalieren"
+                    >
+                      Skalieren
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrefabApplyMode('exact')}
+                      className={`rounded-md px-1.5 py-0.5 cursor-pointer ${
+                        prefabApplyMode === 'exact'
+                          ? 'bg-zinc-700/90 text-zinc-100'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                      title="Originale Zeitabstände in Sekunden übernehmen"
+                    >
+                      Original
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Save current clip's keyframes as a reusable prefab */}
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={prefabNameDraft}
+                  maxLength={80}
+                  onChange={(e) => setPrefabNameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === 'Enter' &&
+                      !prefabBusy &&
+                      prefabNameDraft.trim() &&
+                      (vClip.keyframes?.length ?? 0) > 0 &&
+                      onSaveKeyframePrefab
+                    ) {
+                      e.preventDefault();
+                      setPrefabBusy(true);
+                      void onSaveKeyframePrefab(vClip.id, prefabNameDraft).then((ok) => {
+                        if (ok) setPrefabNameDraft('');
+                        setPrefabBusy(false);
+                      });
+                    }
+                  }}
+                  placeholder="Prefab-Name…"
+                  className="studio-well min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-100 placeholder:text-zinc-500 outline-none focus:ring-1 focus:ring-[var(--qc-accent)]"
+                  aria-label="Name für neues Keyframe-Prefab"
+                />
+                <button
+                  type="button"
+                  disabled={
+                    prefabBusy ||
+                    !prefabNameDraft.trim() ||
+                    (vClip.keyframes?.length ?? 0) === 0 ||
+                    !onSaveKeyframePrefab
+                  }
+                  onClick={() => {
+                    if (!onSaveKeyframePrefab) return;
+                    setPrefabBusy(true);
+                    void onSaveKeyframePrefab(vClip.id, prefabNameDraft).then((ok) => {
+                      if (ok) setPrefabNameDraft('');
+                      setPrefabBusy(false);
+                    });
+                  }}
+                  className="studio-btn shrink-0 rounded-lg px-2.5 py-1.5 text-[10px] font-semibold cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                  title={
+                    (vClip.keyframes?.length ?? 0) === 0
+                      ? 'Setze zuerst mindestens einen Keyframe auf diesem Clip'
+                      : `Alle ${vClip.keyframes?.length ?? 0} Keyframes projektübergreifend speichern`
+                  }
+                >
+                  Speichern
+                </button>
+              </div>
+
+              {keyframePrefabs.length === 0 ? (
+                <p className="text-[10.5px] leading-relaxed text-zinc-500">
+                  Noch keine Prefabs gespeichert. Deine gespeicherten Keyframes stehen hier projektübergreifend bereit.
+                </p>
+              ) : (
+                <div className="max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
+                  {keyframePrefabs.map((prefab) => {
+                    const isEditing = editingPrefabId === prefab.id;
+                    const propSummary = prefab.properties
+                      .map((p) => KEYFRAME_PROPERTY_LABELS[p] ?? p)
+                      .join(', ');
+                    return (
+                      <div
+                        key={prefab.id}
+                        className="studio-well rounded-lg px-2.5 py-2 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          {isEditing ? (
+                            <div className="flex min-w-0 flex-1 items-center gap-1">
+                              <input
+                                type="text"
+                                autoFocus
+                                maxLength={80}
+                                value={editingPrefabName}
+                                onChange={(e) => setEditingPrefabName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && editingPrefabName.trim() && onRenameKeyframePrefab) {
+                                    e.preventDefault();
+                                    void onRenameKeyframePrefab(prefab.id, editingPrefabName).then((ok) => {
+                                      if (ok) setEditingPrefabId(null);
+                                    });
+                                  } else if (e.key === 'Escape') {
+                                    setEditingPrefabId(null);
+                                  }
+                                }}
+                                className="min-w-0 flex-1 rounded bg-black/50 px-1.5 py-0.5 text-[11px] text-zinc-100 outline-none ring-1 ring-[var(--qc-accent)]"
+                                aria-label="Prefab umbenennen"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!editingPrefabName.trim() || !onRenameKeyframePrefab) return;
+                                  void onRenameKeyframePrefab(prefab.id, editingPrefabName).then((ok) => {
+                                    if (ok) setEditingPrefabId(null);
+                                  });
+                                }}
+                                className="text-emerald-400 hover:text-emerald-300 cursor-pointer p-0.5"
+                                title="Name speichern"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingPrefabId(null)}
+                                className="text-zinc-500 hover:text-zinc-300 cursor-pointer p-0.5"
+                                title="Abbrechen"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-[11px] font-semibold text-zinc-100">
+                                  {prefab.name}
+                                </div>
+                                <div className="truncate text-[9.5px] text-zinc-400">
+                                  {prefab.keyframes.length} Keys · {propSummary} ·{' '}
+                                  <span className="font-mono tabular-nums">
+                                    {prefab.sourceDuration.toFixed(1)}s
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => onApplyKeyframePrefab?.(prefab, prefabApplyMode)}
+                                  className="studio-btn rounded-md px-2 py-1 text-[10px] font-semibold cursor-pointer"
+                                  title={
+                                    selectedClipCount > 1
+                                      ? `Auf ${selectedClipCount} ausgewählte Clips anwenden`
+                                      : 'Auf ausgewählten Clip anwenden (überschreibt nur die enthaltenen Eigenschaften)'
+                                  }
+                                >
+                                  Anwenden
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingPrefabId(prefab.id);
+                                    setEditingPrefabName(prefab.name);
+                                  }}
+                                  className="rounded p-1 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                                  title="Umbenennen"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void onDeleteKeyframePrefab?.(prefab.id)}
+                                  className="rounded p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
+                                  title="Prefab löschen"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="studio-surface space-y-3 rounded-xl p-3">
@@ -3180,6 +3416,166 @@ export const Inspector: React.FC<InspectorProps> = ({
                     precision={2}
                     onChange={(animDuration) => onUpdatePopup(selectedPopup.id, { animDuration }, false)}
                   />
+
+                  {/* Pop-up Schattierung */}
+                  {(() => {
+                    const pShadow: ClipShadowSettings = {
+                      ...DEFAULT_CLIP_SHADOW,
+                      ...(selectedPopup.shadow ?? {}),
+                    };
+                    const updatePopupShadow = (patch: Partial<ClipShadowSettings>, record = false) =>
+                      onUpdatePopup(selectedPopup.id, { shadow: { ...pShadow, ...patch } }, record);
+                    const activePresetId = pShadow.enabled
+                      ? CLIP_SHADOW_PRESETS.find(
+                          (pr) =>
+                            pr.settings.color.toLowerCase() === pShadow.color.toLowerCase() &&
+                            Math.abs(pr.settings.opacity - pShadow.opacity) < 0.02 &&
+                            Math.abs(pr.settings.blur - pShadow.blur) < 1 &&
+                            Math.abs(pr.settings.offsetX - pShadow.offsetX) < 1 &&
+                            Math.abs(pr.settings.offsetY - pShadow.offsetY) < 1 &&
+                            Math.abs(pr.settings.spread - pShadow.spread) < 1
+                        )?.id
+                      : undefined;
+                    return (
+                      <div className="space-y-2.5 border-t border-white/10 pt-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
+                            <Layers className="h-3.5 w-3.5 text-[var(--qc-accent)]" />
+                            Schattierung
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {pShadow.enabled && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdatePopup(selectedPopup.id, { shadow: { ...DEFAULT_CLIP_SHADOW, enabled: true } }, true)
+                                }
+                                className="rounded px-1.5 py-0.5 text-[10px] font-medium text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 cursor-pointer"
+                                title="Schatten auf Standardwerte zurücksetzen"
+                              >
+                                Reset
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => updatePopupShadow({ enabled: !pShadow.enabled }, true)}
+                              className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase cursor-pointer ${
+                                pShadow.enabled ? 'bg-[var(--qc-accent)] text-white' : 'bg-zinc-800 text-zinc-400'
+                              }`}
+                            >
+                              {pShadow.enabled ? 'Aktiv' : 'Aus'}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-5 gap-1">
+                          {CLIP_SHADOW_PRESETS.map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() =>
+                                onUpdatePopup(
+                                  selectedPopup.id,
+                                  { shadow: { enabled: true, ...preset.settings } },
+                                  true
+                                )
+                              }
+                              className={`rounded-lg px-1 py-1 text-[10px] font-semibold transition cursor-pointer ${
+                                activePresetId === preset.id ? 'studio-btn-active' : 'studio-btn text-zinc-300'
+                              }`}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {pShadow.enabled && (
+                          <div className="space-y-2 pt-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-medium text-zinc-300">Farbe</span>
+                              <div className="flex items-center gap-1.5">
+                                {['#000000', '#0f172a', '#ffffff', '#38bdf8', '#f59e0b'].map((hex) => (
+                                  <button
+                                    key={hex}
+                                    type="button"
+                                    onClick={() => updatePopupShadow({ color: hex }, true)}
+                                    className={`h-4.5 w-4.5 rounded-md border transition cursor-pointer ${
+                                      pShadow.color.toLowerCase() === hex
+                                        ? 'border-white ring-1 ring-[var(--qc-accent)]'
+                                        : 'border-white/20 hover:border-white/50'
+                                    }`}
+                                    style={{ backgroundColor: hex }}
+                                    title={hex}
+                                  />
+                                ))}
+                                <input
+                                  type="color"
+                                  value={pShadow.color}
+                                  onChange={(e) => updatePopupShadow({ color: e.target.value }, false)}
+                                  onBlur={(e) => updatePopupShadow({ color: e.target.value }, true)}
+                                  className="h-5 w-6 cursor-pointer rounded border border-white/15 bg-transparent p-0"
+                                  title="Eigene Schattenfarbe wählen"
+                                />
+                              </div>
+                            </div>
+
+                            <SliderRow
+                              label="Deckkraft"
+                              valueLabel={`${Math.round(pShadow.opacity * 100)}%`}
+                              min={0}
+                              max={1}
+                              step={0.01}
+                              value={pShadow.opacity}
+                              onStart={onSnapshotHistory}
+                              onChange={(opacity) => updatePopupShadow({ opacity }, false)}
+                            />
+                            <SliderRow
+                              label="Weichheit"
+                              valueLabel={`${Math.round(pShadow.blur)} px`}
+                              min={0}
+                              max={120}
+                              step={1}
+                              value={pShadow.blur}
+                              onStart={onSnapshotHistory}
+                              onChange={(blur) => updatePopupShadow({ blur }, false)}
+                            />
+                            <div className="grid grid-cols-2 gap-2">
+                              <SliderRow
+                                label="Versatz X"
+                                valueLabel={`${Math.round(pShadow.offsetX)} px`}
+                                min={-150}
+                                max={150}
+                                step={1}
+                                value={pShadow.offsetX}
+                                onStart={onSnapshotHistory}
+                                onChange={(offsetX) => updatePopupShadow({ offsetX }, false)}
+                              />
+                              <SliderRow
+                                label="Versatz Y"
+                                valueLabel={`${Math.round(pShadow.offsetY)} px`}
+                                min={-150}
+                                max={150}
+                                step={1}
+                                value={pShadow.offsetY}
+                                onStart={onSnapshotHistory}
+                                onChange={(offsetY) => updatePopupShadow({ offsetY }, false)}
+                              />
+                            </div>
+                            <SliderRow
+                              label="Ausbreitung"
+                              valueLabel={`${Math.round(pShadow.spread)} px`}
+                              min={0}
+                              max={80}
+                              step={1}
+                              value={pShadow.spread}
+                              onStart={onSnapshotHistory}
+                              onChange={(spread) => updatePopupShadow({ spread }, false)}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>

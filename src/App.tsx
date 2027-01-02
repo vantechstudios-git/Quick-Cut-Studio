@@ -118,6 +118,7 @@ import type {
   ExportFps,
   ExportResolution,
   FitMode,
+  KeyframePrefab,
   LutRef,
   MediaAsset,
   PopupItem,
@@ -142,7 +143,7 @@ import {
 } from './utils/dnd';
 import {
   isDesktopApp,
-  windowClose,
+  windowForceClose,
   windowIsFullscreen,
   windowIsMaximized,
   windowMinimize,
@@ -151,6 +152,17 @@ import {
   windowToggleMaximize,
 } from './utils/desktopWindow';
 import { uploadFileInChunks } from './utils/upload';
+import {
+  applyKeyframePrefabToClip,
+  buildKeyframePrefabPayload,
+  createKeyframePrefabApi,
+  deleteKeyframePrefabApi,
+  fetchKeyframePrefabs,
+  loadCachedKeyframePrefabs,
+  renameKeyframePrefabApi,
+  saveCachedKeyframePrefabs,
+  type KeyframePrefabApplyMode,
+} from './utils/keyframePrefabs';
 
 const makeInitialProject = (defaults?: Pick<AppSettings['workflow'], 'defaultAspectRatio' | 'defaultFitMode'>): ProjectState => ({
   id: 'proj_main',
@@ -228,6 +240,36 @@ const makeAudioClip = (asset: MediaAsset, trackId: string, start: number): Audio
   fadeOutSec: 0.8,
 });
 
+function getProjectDirtySignature(p: ProjectState): string {
+  return JSON.stringify({
+    id: p.id,
+    name: p.name,
+    aspectRatio: p.aspectRatio,
+    fitMode: p.fitMode,
+    resolution: p.resolution,
+    customWidth: p.customWidth,
+    customHeight: p.customHeight,
+    fps: p.fps,
+    tracks: p.tracks,
+    clips: p.clips,
+    subtitles: p.subtitles,
+    popups: p.popups,
+    markers: p.markers,
+    inPoint: p.inPoint,
+    outPoint: p.outPoint,
+    luts: p.luts,
+    media: p.media.map((m) => ({
+      id: m.id,
+      name: m.name,
+      serverFile: m.serverFile,
+      type: m.type,
+      duration: m.duration,
+      isLinked: m.isLinked,
+      sourcePath: m.sourcePath,
+    })),
+  });
+}
+
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadAppSettings());
   const settingsRef = useRef(settings);
@@ -241,6 +283,12 @@ export default function App() {
   const [splashRevealing, setSplashRevealing] = useState(false);
   const [seekVersion, setSeekVersion] = useState(0);
   const settingsCloseTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof navigator !== 'undefined' && /linux/i.test(navigator.userAgent || navigator.platform || '')) {
+      document.documentElement.dataset.platform = 'linux';
+    }
+  }, []);
 
   const [project, setProject] = useState<ProjectState>(() =>
     makeInitialProject({
@@ -271,6 +319,9 @@ export default function App() {
   const [autoCutOpen, setAutoCutOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [luts, setLuts] = useState<LutRef[]>([]);
+  const [keyframePrefabs, setKeyframePrefabs] = useState<KeyframePrefab[]>(() =>
+    loadCachedKeyframePrefabs()
+  );
   const [proBusy, setProBusy] = useState(false);
   const [proTask, setProTask] = useState<{
     kind: 'freeze' | 'reverse' | 'stabilize';
@@ -310,6 +361,11 @@ export default function App() {
   const [saveAsName, setSaveAsName] = useState('');
   const [saveAsMode, setSaveAsMode] = useState<'archive' | 'refs'>('refs');
   const [newProjectConfirmOpen, setNewProjectConfirmOpen] = useState(false);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const savedSignatureRef = useRef<string | null>(null);
+  const [isDirty, setIsDirty] = useState(false);
+  const isDirtyRef = useRef(false);
+  isDirtyRef.current = isDirty;
   const [externalImportOpen, setExternalImportOpen] = useState(false);
   const [reportViewOnly, setReportViewOnly] = useState(false);
   const [lastImportReport, setLastImportReport] = useState<ProjectImportResult | null>(null);
@@ -663,6 +719,9 @@ export default function App() {
         if (Array.isArray(data?.luts)) setLuts(data.luts);
       })
       .catch(() => {});
+    void fetchKeyframePrefabs().then((list) => {
+      if (list) setKeyframePrefabs(list);
+    });
   }, []);
 
   // Playback RAF clock: yields to PreviewCanvas master video/audio element when playing or buffering
@@ -2582,6 +2641,116 @@ export default function App() {
     [selectedClipIds, showToast, updateClip]
   );
 
+  const handleSaveKeyframePrefab = useCallback(
+    async (clipId: string, name: string): Promise<boolean> => {
+      const cleanName = name.trim();
+      if (!cleanName) {
+        showToast('Bitte gib einen Namen für das Prefab ein.', 'error');
+        return false;
+      }
+      const clip = projectRef.current.clips.find(
+        (c): c is VideoClip => c.id === clipId && c.kind === 'video'
+      );
+      if (!clip || (clip.keyframes?.length ?? 0) === 0) {
+        showToast('Dieser Clip hat noch keine Keyframes zum Speichern.', 'error');
+        return false;
+      }
+      try {
+        const payload = buildKeyframePrefabPayload(clip, cleanName);
+        const created = await createKeyframePrefabApi(payload);
+        setKeyframePrefabs((prev) => {
+          const next = [created, ...prev.filter((p) => p.id !== created.id)];
+          saveCachedKeyframePrefabs(next);
+          return next;
+        });
+        showToast(`Keyframe-Prefab „${created.name}“ gespeichert.`);
+        return true;
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Keyframe-Prefab konnte nicht gespeichert werden.',
+          'error'
+        );
+        return false;
+      }
+    },
+    [showToast]
+  );
+
+  const handleApplyKeyframePrefab = useCallback(
+    (prefab: KeyframePrefab, mode: KeyframePrefabApplyMode) => {
+      const targetSet = new Set(selectedClipIds);
+      const targets = projectRef.current.clips.filter(
+        (c): c is VideoClip => c.kind === 'video' && targetSet.has(c.id)
+      );
+      if (targets.length === 0) {
+        showToast('Bitte wähle zuerst mindestens einen Video- oder Bild-Clip aus.', 'error');
+        return;
+      }
+      snapshotHistory();
+      setProject((prev) => ({
+        ...prev,
+        clips: prev.clips.map((c) => {
+          if (c.kind !== 'video' || !targetSet.has(c.id)) return c;
+          return {
+            ...c,
+            keyframes: applyKeyframePrefabToClip(c, prefab, mode),
+          };
+        }),
+      }));
+      setRenderVersion((v) => v + 1);
+      showToast(
+        targets.length === 1
+          ? `Prefab „${prefab.name}“ angewendet.`
+          : `Prefab „${prefab.name}“ auf ${targets.length} Clips angewendet.`
+      );
+    },
+    [selectedClipIds, showToast, snapshotHistory]
+  );
+
+  const handleRenameKeyframePrefab = useCallback(
+    async (id: string, name: string): Promise<boolean> => {
+      const cleanName = name.trim();
+      if (!cleanName) return false;
+      try {
+        const updated = await renameKeyframePrefabApi(id, cleanName);
+        setKeyframePrefabs((prev) => {
+          const next = prev.map((p) => (p.id === id ? updated : p));
+          saveCachedKeyframePrefabs(next);
+          return next;
+        });
+        return true;
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Prefab konnte nicht umbenannt werden.',
+          'error'
+        );
+        return false;
+      }
+    },
+    [showToast]
+  );
+
+  const handleDeleteKeyframePrefab = useCallback(
+    async (id: string): Promise<void> => {
+      const target = keyframePrefabs.find((p) => p.id === id);
+      try {
+        await deleteKeyframePrefabApi(id);
+        setKeyframePrefabs((prev) => {
+          const next = prev.filter((p) => p.id !== id);
+          saveCachedKeyframePrefabs(next);
+          return next;
+        });
+        if (target) showToast(`Prefab „${target.name}“ gelöscht.`);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Prefab konnte nicht gelöscht werden.',
+          'error'
+        );
+      }
+    },
+    [keyframePrefabs, showToast]
+  );
+
   const handleFreezeFrame = useCallback(
     async (clipId: string) => {
       const clip = projectRef.current.clips.find((c): c is VideoClip => c.id === clipId && c.kind === 'video');
@@ -3304,11 +3473,61 @@ export default function App() {
     }
   }, [loadMenuOpen, fetchSavedProjects]);
 
+  const markProjectSaved = useCallback((p: ProjectState) => {
+    savedSignatureRef.current = getProjectDirtySignature(p);
+    isDirtyRef.current = false;
+    setIsDirty(false);
+  }, []);
+
+  // Initialize baseline signature once on mount and update isDirty whenever project changes
+  useEffect(() => {
+    const sig = getProjectDirtySignature(project);
+    if (savedSignatureRef.current === null) {
+      savedSignatureRef.current = sig;
+      setIsDirty(false);
+      return;
+    }
+    const dirty = sig !== savedSignatureRef.current;
+    isDirtyRef.current = dirty;
+    setIsDirty(dirty);
+  }, [project]);
+
+  const handleRequestAppClose = useCallback(() => {
+    if (isDirtyRef.current) {
+      setCloseConfirmOpen(true);
+      return;
+    }
+    if (isDesktopApp()) {
+      void windowForceClose();
+    } else {
+      window.close();
+    }
+  }, []);
+
+  // Guard browser unload/reload & native Tauri OS window close when there are unsaved changes
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!isDirtyRef.current) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    const onTauriCloseRequested = () => {
+      handleRequestAppClose();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('qc-close-requested', onTauriCloseRequested);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('qc-close-requested', onTauriCloseRequested);
+    };
+  }, [handleRequestAppClose]);
+
   const executeNewProject = useCallback(() => {
     const fresh = makeInitialProject(settingsRef.current.workflow);
     fresh.id = `proj_${Date.now()}`;
     snapshotHistory();
     setProject(fresh);
+    markProjectSaved(fresh);
     setSelectedClipIds([]);
     setSelectedPopupId(null);
     setSelectedSubtitleId(null);
@@ -3318,7 +3537,7 @@ export default function App() {
     setLoadMenuOpen(false);
     seekTo(0);
     showToast('Neues Projekt erstellt.');
-  }, [seekTo, showToast, snapshotHistory]);
+  }, [markProjectSaved, seekTo, showToast, snapshotHistory]);
 
   const handleNewProject = useCallback(() => {
     setSaveMenuOpen(false);
@@ -3333,7 +3552,7 @@ export default function App() {
   }, [executeNewProject]);
 
   const handleSaveProjectToLibrary = useCallback(
-    async (overrideName?: string) => {
+    async (overrideName?: string): Promise<boolean> => {
       const targetName = (overrideName ?? projectRef.current.name).trim() || 'Mein Projekt';
       setIsSavingLibrary(true);
       try {
@@ -3358,6 +3577,7 @@ export default function App() {
         if (targetName !== projectRef.current.name) {
           setProject((prev) => ({ ...prev, name: targetName }));
         }
+        markProjectSaved(nextProject);
         setSaveMenuOpen(false);
         setSaveAsOpen(false);
         void fetchSavedProjects();
@@ -3366,13 +3586,15 @@ export default function App() {
             ? `Projekt „${targetName}“ überschrieben.`
             : `Projekt „${targetName}“ gespeichert.`
         );
+        return true;
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.', 'error');
+        return false;
       } finally {
         setIsSavingLibrary(false);
       }
     },
-    [fetchSavedProjects, showToast]
+    [fetchSavedProjects, markProjectSaved, showToast]
   );
 
   const handleOpenLibraryProject = useCallback(
@@ -3389,6 +3611,7 @@ export default function App() {
         }
         snapshotHistory();
         setProject(data.project);
+        markProjectSaved(data.project);
         setSelectedClipIds([]);
         setSelectedPopupId(null);
         setSelectedSubtitleId(null);
@@ -3404,7 +3627,7 @@ export default function App() {
         setIsImportingArchive(false);
       }
     },
-    [handleCheckAvailability, reconcileProxies, seekTo, showToast, snapshotHistory]
+    [handleCheckAvailability, markProjectSaved, reconcileProxies, seekTo, showToast, snapshotHistory]
   );
 
   const handleDeleteLibraryProject = useCallback(
@@ -3496,7 +3719,11 @@ export default function App() {
           URL.revokeObjectURL(url);
         }
         if (effectiveName !== projectRef.current.name) {
-          setProject((prev) => ({ ...prev, name: effectiveName }));
+          const renamed = { ...projectRef.current, name: effectiveName };
+          setProject(renamed);
+          markProjectSaved(renamed);
+        } else {
+          markProjectSaved(projectRef.current);
         }
         setSaveMenuOpen(false);
         setSaveAsOpen(false);
@@ -3511,7 +3738,7 @@ export default function App() {
         setIsArchivingProject(false);
       }
     },
-    [includeAllMediaOnSave, showToast]
+    [includeAllMediaOnSave, markProjectSaved, showToast]
   );
 
   const handleImportProjectArchive = useCallback(
@@ -3530,6 +3757,7 @@ export default function App() {
         const loaded = data.project as ProjectState;
         snapshotHistory();
         setProject(loaded);
+        markProjectSaved(loaded);
         setSelectedClipIds([]);
         setSelectedPopupId(null);
         setSelectedSubtitleId(null);
@@ -3545,7 +3773,7 @@ export default function App() {
         setIsImportingArchive(false);
       }
     },
-    [handleCheckAvailability, reconcileProxies, seekTo, showToast, snapshotHistory]
+    [handleCheckAvailability, markProjectSaved, reconcileProxies, seekTo, showToast, snapshotHistory]
   );
 
   const handleSaveProjectJsonOnly = useCallback(() => {
@@ -3562,9 +3790,10 @@ export default function App() {
     a.download = `${safeStem}.qcsmeta.json`;
     a.click();
     URL.revokeObjectURL(url);
+    markProjectSaved(projectRef.current);
     setSaveMenuOpen(false);
     showToast(`Projektdatei „${safeStem}.qcsmeta.json“ gespeichert.`);
-  }, [showToast]);
+  }, [markProjectSaved, showToast]);
 
   const handleQuickSaveLocal = useCallback(() => {
     try {
@@ -3589,6 +3818,7 @@ export default function App() {
       }
       snapshotHistory();
       setProject(parsed);
+      markProjectSaved(parsed);
       setSaveMenuOpen(false);
       setLoadMenuOpen(false);
       seekTo(0);
@@ -3597,7 +3827,7 @@ export default function App() {
     } catch {
       showToast('Zwischenstand konnte nicht gelesen werden.', 'error');
     }
-  }, [reconcileProxies, seekTo, showToast, snapshotHistory]);
+  }, [markProjectSaved, reconcileProxies, seekTo, showToast, snapshotHistory]);
 
   // Global customizable keyboard shortcuts (all studio features)
   useEffect(() => {
@@ -4128,7 +4358,7 @@ export default function App() {
     onWinMinimize: () => void windowMinimize(),
     onWinToggleMaximize: () =>
       void windowToggleMaximize().then(() => windowIsMaximized().then(setIsWinMaximized)),
-    onWinClose: () => void windowClose(),
+    onWinClose: () => handleRequestAppClose(),
     onHeaderPointerDown: handleHeaderPointerDown,
     onHeaderDoubleClick: handleHeaderDoubleClick,
   };
@@ -4153,6 +4383,7 @@ export default function App() {
         <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
+            data-no-drag="true"
             onClick={toggleSettings}
             title={
               settingsOpen
@@ -4318,14 +4549,24 @@ export default function App() {
             data-no-drag="true"
             disabled={isSavingLibrary}
             onClick={() => void handleSaveProjectToLibrary()}
-            className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg shrink-0 disabled:opacity-50 cursor-pointer"
-            title={`Sofort speichern (${formatHotkeyDisplay(hotkeys.saveProject)})`}
+            className="studio-btn relative flex h-8 w-8 items-center justify-center rounded-lg shrink-0 disabled:opacity-50 cursor-pointer"
+            title={
+              isDirty
+                ? `Ungespeicherte Änderungen – Sofort speichern (${formatHotkeyDisplay(hotkeys.saveProject)})`
+                : `Sofort speichern (${formatHotkeyDisplay(hotkeys.saveProject)})`
+            }
             aria-label="Projekt sofort speichern"
           >
             {isSavingLibrary ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <Save className="h-3.5 w-3.5" />
+            )}
+            {isDirty && !isSavingLibrary && (
+              <span
+                className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-400 ring-1 ring-black/60"
+                title="Ungespeicherte Änderungen"
+              />
             )}
           </button>
 
@@ -4943,6 +5184,7 @@ export default function App() {
 
             <button
               type="button"
+              data-no-drag="true"
               onClick={undo}
               disabled={!canUndo}
               className="studio-btn flex h-8 w-8 items-center justify-center rounded-lg disabled:opacity-35 cursor-pointer"
@@ -4954,6 +5196,7 @@ export default function App() {
             {mimicBtnLayout === 'capcut' && (
               <button
                 type="button"
+                data-no-drag="true"
                 onClick={() => setShortcutsOpen(true)}
                 className="qc-capcut-shortcut studio-btn hidden md:flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-zinc-200 whitespace-nowrap shrink-0 cursor-pointer"
                 title="Tastenkürzel anzeigen (?)"
@@ -4965,6 +5208,7 @@ export default function App() {
 
             <button
               type="button"
+              data-no-drag="true"
               onClick={() => setExportOpen(true)}
               className="qc-export-btn studio-btn-primary ml-1 flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
             >
@@ -5029,7 +5273,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => void windowClose()}
+              onClick={() => handleRequestAppClose()}
               title="Schließen"
               aria-label="Fenster schließen"
               className="qc-win-btn qc-win-close"
@@ -5193,6 +5437,11 @@ export default function App() {
             onSelectSubtitle={setSelectedSubtitleId}
             customEffects={allEffects}
             luts={luts}
+            keyframePrefabs={keyframePrefabs}
+            onSaveKeyframePrefab={handleSaveKeyframePrefab}
+            onApplyKeyframePrefab={handleApplyKeyframePrefab}
+            onRenameKeyframePrefab={handleRenameKeyframePrefab}
+            onDeleteKeyframePrefab={handleDeleteKeyframePrefab}
             proBusy={proBusy}
             proTask={proTask}
             onUploadLut={(f) => void handleUploadLut(f)}
@@ -6228,6 +6477,63 @@ export default function App() {
                   className="studio-btn-primary rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer"
                 >
                   Ohne Speichern neu
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Unsaved Changes Close Confirmation Modal */}
+        {closeConfirmOpen && (
+          <div className="fixed inset-0 z-[210] flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+            <div className="studio-popover w-full max-w-sm rounded-2xl p-5 space-y-4">
+              <div className="space-y-1">
+                <h2 className="text-sm font-bold text-zinc-100">Ungespeicherte Änderungen</h2>
+                <p className="text-[11px] text-zinc-400">
+                  Das Projekt „{project.name}“ enthält ungespeicherte Änderungen. Möchtest du sie vor dem Schließen speichern?
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCloseConfirmOpen(false)}
+                  className="studio-btn rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                >
+                  Abbrechen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCloseConfirmOpen(false);
+                    isDirtyRef.current = false;
+                    setIsDirty(false);
+                    if (isDesktopApp()) {
+                      void windowForceClose();
+                    } else {
+                      window.close();
+                    }
+                  }}
+                  className="studio-btn rounded-xl px-3 py-1.5 text-xs font-semibold text-rose-300 cursor-pointer"
+                >
+                  Nicht speichern
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingLibrary}
+                  onClick={async () => {
+                    const ok = await handleSaveProjectToLibrary();
+                    if (ok) {
+                      setCloseConfirmOpen(false);
+                      if (isDesktopApp()) {
+                        void windowForceClose();
+                      } else {
+                        window.close();
+                      }
+                    }
+                  }}
+                  className="studio-btn-primary rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {isSavingLibrary ? 'Speichert…' : 'Speichern & Schließen'}
                 </button>
               </div>
             </div>

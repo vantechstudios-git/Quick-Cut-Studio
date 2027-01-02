@@ -2005,6 +2005,9 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
         p.template === 'subscribe' ||
         p.template === 'sticker';
 
+      const basePopMat = ctx.getTransform();
+      const popShadowBackingScale = Math.hypot(basePopMat.a, basePopMat.b) || 1;
+
       ctx.save();
       ctx.globalAlpha = Math.max(0, Math.min(1, state.opacity));
       ctx.translate(x, y);
@@ -2027,10 +2030,46 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       const boxH = fsPx + (subText ? gapY + subFsPx : 0) + padY * 2;
       const r = isPill ? boxH / 2 : 10;
 
-      // Soft studio drop shadow
-      ctx.shadowColor = 'rgba(0,0,0,0.48)';
-      ctx.shadowBlur = 18;
-      ctx.shadowOffsetY = 6;
+      // Configurable pop-up drop shadow (falls back to subtle studio shadow when unset)
+      const popSh = p.shadow;
+      if (popSh && popSh.enabled && (popSh.opacity ?? 0) > 0.005) {
+        const refScale = Math.min(cw, ch) / 1080;
+        const rawHex = (popSh.color || '#000000').replace('#', '').trim();
+        const hexFull = rawHex.length === 3 ? rawHex.split('').map((c: string) => c + c).join('') : rawHex.padEnd(6, '0').slice(0, 6);
+        const rCol = parseInt(hexFull.slice(0, 2), 16) || 0;
+        const gCol = parseInt(hexFull.slice(2, 4), 16) || 0;
+        const bCol = parseInt(hexFull.slice(4, 6), 16) || 0;
+        const shAlpha = Math.max(0, Math.min(1, popSh.opacity ?? 0.65));
+        const shBlurPx = Math.max(0, (popSh.blur ?? 32) * refScale * popShadowBackingScale);
+        const shOffXPx = (popSh.offsetX ?? 0) * refScale * popShadowBackingScale;
+        const shOffYPx = (popSh.offsetY ?? 14) * refScale * popShadowBackingScale;
+        const shSpreadLogical = Math.max(0, (popSh.spread ?? 0) * refScale);
+
+        if (shSpreadLogical >= 0.5) {
+          ctx.save();
+          ctx.shadowColor = `rgba(${rCol},${gCol},${bCol},${shAlpha.toFixed(3)})`;
+          ctx.shadowBlur = shBlurPx;
+          ctx.shadowOffsetX = shOffXPx;
+          ctx.shadowOffsetY = shOffYPx;
+          ctx.beginPath();
+          const sw = boxW + shSpreadLogical * 2;
+          const shh = boxH + shSpreadLogical * 2;
+          const sr = Math.min(Math.min(sw, shh) / 2, r + shSpreadLogical);
+          ctx.roundRect(-sw / 2, -shh / 2, sw, shh, sr);
+          ctx.fillStyle = `rgba(${rCol},${gCol},${bCol},${shAlpha.toFixed(3)})`;
+          ctx.fill();
+          ctx.restore();
+        } else {
+          ctx.shadowColor = `rgba(${rCol},${gCol},${bCol},${shAlpha.toFixed(3)})`;
+          ctx.shadowBlur = shBlurPx;
+          ctx.shadowOffsetX = shOffXPx;
+          ctx.shadowOffsetY = shOffYPx;
+        }
+      } else if (!popSh) {
+        ctx.shadowColor = 'rgba(0,0,0,0.48)';
+        ctx.shadowBlur = 18 * popShadowBackingScale;
+        ctx.shadowOffsetY = 6 * popShadowBackingScale;
+      }
 
       ctx.beginPath();
       ctx.roundRect(-boxW / 2, -boxH / 2, boxW, boxH, r);
@@ -2038,6 +2077,9 @@ export const PreviewCanvas = React.forwardRef<PreviewCanvasHandle, PreviewCanvas
       ctx.fill();
 
       ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 0;
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = theme.border;
       ctx.stroke();

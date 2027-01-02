@@ -49,6 +49,20 @@ export async function windowClose(): Promise<void> {
   }
 }
 
+export async function windowForceClose(): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return;
+  try {
+    await invoke('force_close_window');
+  } catch {
+    try {
+      await invoke('plugin:window|close');
+    } catch {
+      // ignore outside Tauri runtime
+    }
+  }
+}
+
 export async function windowStartDragging(): Promise<void> {
   const invoke = getTauriInvoke();
   if (!invoke) return;

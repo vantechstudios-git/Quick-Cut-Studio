@@ -3,6 +3,7 @@
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -11,6 +12,15 @@ use tauri::{DragDropEvent, Manager, RunEvent, Url, WindowEvent};
 const STUDIO_PORT: u16 = 3000;
 
 struct BackendState(Mutex<Option<Child>>);
+struct ForceCloseState(AtomicBool);
+
+#[tauri::command]
+fn force_close_window(app: tauri::AppHandle) {
+    app.state::<ForceCloseState>().0.store(true, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close();
+    }
+}
 
 fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
     candidates.iter().find(|p| p.exists()).cloned()
@@ -141,9 +151,32 @@ fn json_escape(input: &str) -> String {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
     let app = tauri::Builder::default()
         .manage(BackendState(Mutex::new(None)))
+        .manage(ForceCloseState(AtomicBool::new(false)))
+        .invoke_handler(tauri::generate_handler![force_close_window])
         .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let allow = window
+                    .app_handle()
+                    .state::<ForceCloseState>()
+                    .0
+                    .load(Ordering::SeqCst);
+                if !allow {
+                    api.prevent_close();
+                    if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                        let _ = webview.eval(
+                            "window.dispatchEvent(new CustomEvent('qc-close-requested'));",
+                        );
+                    }
+                }
+                return;
+            }
             if let WindowEvent::DragDrop(drop_event) = event {
                 let Some(webview) = window.app_handle().get_webview_window(window.label()) else {
                     return;
